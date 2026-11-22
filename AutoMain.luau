@@ -1,0 +1,970 @@
+--[[
+    AutoMain.luau — Standalone Anime Adventures Lobby & Match Lifecycle Engine
+    Handles Auto Join (Story, Legend, Raid, Mansion, Challenge, Daily, Portal, Artifact),
+    Join Last Act / Room, World Skip, Auto Join Other Portals, Auto Delete Portals,
+    Wave Triggers (Vote Lose / Leave), and End-Match Loop (Replay / Next Story /
+    Next Room / Next Portal / Return Lobby / Claim Clear Rewards).
+
+    Uses verified client_to_server endpoints and native game Data/Session structures.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TeleportService = game:GetService("TeleportService")
+
+local LocalPlayer = Players.LocalPlayer
+local LOBBY_PLACE_ID = 8304191830
+
+local AutoMain = {}
+
+local DEFAULT_CONFIG = {
+    TickRate = 0.45,
+    RetryDelay = 4.0,
+    DryRun = false,
+
+    -- Mode Selection
+    ModeKind = "Story", -- Story | Legend | Raid | Mansion | Challenge | DailyChallenge | Portal | Artifact
+    WorldId = "aot",
+    Act = 1,
+    LevelId = "",
+    Difficulty = "Normal", -- Normal | Hard | Nightmare
+    FriendsOnly = true,
+    FindMatch = false,
+
+    -- Story / Mansion Progression Helpers
+    JoinLastAct = false,
+    WorldSkip = false,
+    MansionRoom = 1,
+    MansionDifficulty = "Hard",
+    JoinLastRoom = false,
+
+    -- Lobby Join Controls
+    AutoJoin = false,
+    AutoStartLobby = true,
+
+    -- Portal Controls
+    PortalUUID = "",
+    PortalItemFilter = "",
+    PortalMinTier = 0,
+    PortalMaxTier = 0,
+    PortalHighFirst = true,
+    AutoJoinOtherPortals = false,
+    JoinMinTier = 0,
+    JoinMaxTier = 0,
+    JoinHighestFirst = true,
+    AutoDeletePortals = false,
+    PortalDeleteMaxTier = 0,
+    PortalDeleteFilter = "",
+
+    -- Artifact Clear Rewards
+    AutoClaimClearRewards = false,
+    ArtifactRewardLevelId = "",
+    ArtifactRewardDifficulty = "Hard",
+    ArtifactRewardIds = {},
+
+    -- In-Match Wave Triggers
+    VoteLoseAtWave = false,
+    VoteLoseWave = 15,
+    AutoLeaveAtWave = false,
+    LeaveWave = 20,
+
+    -- Match Finished Actions
+    AutoReplay = false,
+    AutoNextStory = false,
+    AutoNextRoom = false,
+    AutoNextPortal = false,
+    AutoLeave = false,
+}
+
+local state = {
+    running = false,
+    thread = nil,
+    cfg = nil,
+    status = "Idle",
+    lastError = nil,
+    nextJoinAt = 0,
+    nextPortalDeleteAt = 0,
+    joinedLobby = nil,
+    lockedLevel = nil,
+    matchFlags = {},
+    mapMarker = nil,
+    cachedSession = nil,
+    cachedData = nil,
+    deletedUuids = {},
+}
+
+local function mergeConfig(userCfg)
+    local cfg = {}
+    for k, v in pairs(DEFAULT_CONFIG) do
+        if type(v) == "table" then
+            local cp = {}
+            for sk, sv in pairs(v) do cp[sk] = sv end
+            cfg[k] = cp
+        else
+            cfg[k] = v
+        end
+    end
+    if type(userCfg) == "table" then
+        for k, v in pairs(userCfg) do
+            if type(v) == "table" and type(cfg[k]) == "table" then
+                local cp = {}
+                for sk, sv in pairs(v) do cp[sk] = sv end
+                cfg[k] = cp
+            else
+                cfg[k] = v
+            end
+        end
+    end
+    return cfg
+end
+
+local function readValue(parent, name, fallback)
+    local obj = parent and parent:FindFirstChild(name)
+    if obj and obj:IsA("ValueBase") then
+        local ok, val = pcall(function() return obj.Value end)
+        if ok then return val end
+    end
+    return fallback
+end
+
+local function invokeRemote(remote, ...)
+    if not remote then return false, "remote_missing" end
+    local args = table.pack(...)
+    return pcall(function()
+        if remote:IsA("RemoteFunction") then
+            return remote:InvokeServer(table.unpack(args, 1, args.n))
+        elseif remote:IsA("RemoteEvent") then
+            remote:FireServer(table.unpack(args, 1, args.n))
+            return true
+        end
+        return false, "unsupported_remote"
+    end)
+end
+
+local function getRemotes()
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local function r(name)
+        return ep and ep:FindFirstChild(name) or nil
+    end
+    return {
+        JoinLobby = r("request_join_lobby"),
+        LeaveLobby = r("request_leave_lobby"),
+        LockLevel = r("request_lock_level"),
+        StartGame = r("request_start_game") or r("start_lobby"),
+        Matchmaking = r("request_matchmaking"),
+        LeaveMatchmaking = r("leave_matchmaking"),
+        Mansion = r("request_start_infinite_tower"),
+        MansionNext = r("request_start_infinite_tower_from_game"),
+        OpenArtifact = r("open_portal_level_new"),
+        UsePortal = r("use_portal"),
+        WorldSkip = r("lobby_world_skip"),
+        VoteStart = r("vote_start"),
+        VoteSkip = r("vote_wave_skip"),
+        VoteLose = r("vote_lose_game"),
+        FinishedVote = r("set_game_finished_vote"),
+        BackToLobby = r("teleport_back_to_lobby"),
+        DeleteItem = r("delete_unique_item"),
+        ClaimClear = r("claim_first_clear_rewards"),
+    }
+end
+
+local function loadGameData()
+    if state.cachedData and state.cachedData.Worlds then
+        return state.cachedData
+    end
+    local out = {
+        Loader = nil,
+        Worlds = {},
+        WorldLevelOrder = {},
+        Levels = {},
+        Items = {},
+        ProgressionServiceCore = nil,
+        InfiniteTowerServiceCore = nil,
+    }
+    local src = ReplicatedStorage:FindFirstChild("src")
+    local dataFolder = src and src:FindFirstChild("Data")
+    local loaderMod = src and src:FindFirstChild("Loader")
+    if loaderMod then
+        local okL, L = pcall(require, loaderMod)
+        if okL and type(L) == "table" then
+            out.Loader = L
+        end
+    end
+
+    local function fetchData(name)
+        if dataFolder then
+            local m = dataFolder:FindFirstChild(name)
+            if m and m:IsA("ModuleScript") then
+                local ok, res = pcall(require, m)
+                if ok and type(res) == "table" then return res end
+            end
+        end
+        if out.Loader and type(out.Loader.load_data) == "function" then
+            local ok, res = pcall(out.Loader.load_data, nil, name)
+            if ok and type(res) == "table" then return res end
+        end
+        return nil
+    end
+
+    out.Worlds = fetchData("Worlds") or {}
+    out.WorldLevelOrder = fetchData("WorldLevelOrder") or {}
+    out.Levels = fetchData("Levels") or {}
+    out.Items = fetchData("Items") or {}
+
+    if out.Loader and type(out.Loader.load_core_service) == "function" then
+        local okP, psc = pcall(out.Loader.load_core_service, nil, "ProgressionServiceCore")
+        if okP and type(psc) == "table" then
+            out.ProgressionServiceCore = psc
+        end
+        local okI, itc = pcall(out.Loader.load_core_service, nil, "InfiniteTowerServiceCore")
+        if okI and type(itc) == "table" then
+            out.InfiniteTowerServiceCore = itc
+        end
+    end
+
+    if next(out.Worlds) ~= nil then
+        state.cachedData = out
+    end
+    return out
+end
+
+local function getSession()
+    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data then
+        return state.cachedSession
+    end
+    if type(filtergc) == "function" then
+        pcall(function()
+            local s = filtergc("table", { Keys = { "profile_data", "collection", "inventory" } }, true)
+            if type(s) == "table" and type(s.profile_data) == "table" then
+                state.cachedSession = s
+            end
+        end)
+    end
+    if not state.cachedSession and type(getgc) == "function" then
+        pcall(function()
+            for _, obj in ipairs(getgc(true)) do
+                if type(obj) == "table" then
+                    local ld = rawget(obj, "level_data")
+                    if type(ld) == "table" and rawget(ld, "completed_story_levels") then
+                        state.cachedSession = { profile_data = obj }
+                        break
+                    end
+                end
+            end
+        end)
+    end
+    return state.cachedSession
+end
+
+function AutoMain.IsLobby()
+    local data = loadGameData()
+    if data.Loader and data.Loader.IsLobby ~= nil then
+        return data.Loader.IsLobby == true
+    end
+    return game.PlaceId == LOBBY_PLACE_ID
+end
+
+function AutoMain.GetWave()
+    local obj = workspace:FindFirstChild("_wave_num")
+    if obj and obj:IsA("ValueBase") then
+        local n = tonumber(obj.Value)
+        if n then return math.floor(n) end
+    end
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local wavesGui = pgui and pgui:FindFirstChild("Waves")
+    if wavesGui and (not wavesGui:IsA("LayerCollector") or wavesGui.Enabled) then
+        local wn = wavesGui:FindFirstChild("WaveNumber", true)
+        if wn and wn:IsA("TextLabel") then
+            local n = tonumber(wn.Text:match("(%d+)"))
+            if n then return n end
+        end
+    end
+    return 0
+end
+
+local function getOwnedPortals()
+    local portals = {}
+    local sess = getSession()
+    local data = loadGameData()
+    local itemsData = data.Items or {}
+
+    local inv = sess and sess.inventory and sess.inventory.inventory_profile_data
+    local uniqueItems = inv and inv.unique_items
+    if type(uniqueItems) ~= "table" then
+        return portals
+    end
+
+    for key, item in pairs(uniqueItems) do
+        if type(item) == "table" then
+            local uuid = tostring(item.uuid or key)
+            local iid = tostring(item.item_id or item.id or "")
+            local def = itemsData[iid]
+            local displayName = (type(def) == "table" and def.name) or iid
+            local tier = tonumber(item._portal_depth or item.portal_depth or 0) or 0
+            local looksPortal = tier > 0
+                or iid:lower():find("portal", 1, true) ~= nil
+                or tostring(displayName):lower():find("portal", 1, true) ~= nil
+            if looksPortal and uuid ~= "" and not state.deletedUuids[uuid] then
+                table.insert(portals, {
+                    uuid = uuid,
+                    itemId = iid,
+                    name = tostring(displayName),
+                    tier = tier,
+                })
+            end
+        end
+    end
+
+    table.sort(portals, function(a, b)
+        if a.tier ~= b.tier then return a.tier > b.tier end
+        return a.name < b.name
+    end)
+    return portals
+end
+
+local function findNextStoryAct()
+    local data = loadGameData()
+    local sess = getSession()
+    local profile = sess and sess.profile_data
+    local lvlData = profile and rawget(profile, "level_data")
+    if type(lvlData) ~= "table" or not data.Worlds then return nil end
+
+    local completedLevels = lvlData.completed_story_levels or {}
+    local storyOrder = data.WorldLevelOrder and data.WorldLevelOrder.WORLD_ORDER
+    if type(storyOrder) ~= "table" or #storyOrder == 0 then
+        storyOrder = {}
+        for wid, w in pairs(data.Worlds) do
+            if type(w) == "table" and not w.legend_stage and not w.raid_world then
+                table.insert(storyOrder, wid)
+            end
+        end
+        table.sort(storyOrder)
+    end
+
+    local lastUnlocked = nil
+    for _, worldId in ipairs(storyOrder) do
+        local wInfo = data.Worlds[worldId]
+        if type(wInfo) == "table" and not wInfo.legend_stage and not wInfo.raid_world then
+            local unlocked = true
+            if data.ProgressionServiceCore and type(data.ProgressionServiceCore.check_if_unlocked_world) == "function" then
+                local okU, uRes = pcall(data.ProgressionServiceCore.check_if_unlocked_world, lvlData, worldId)
+                if okU then unlocked = (uRes == true) end
+            end
+            if unlocked then
+                local acts = {}
+                for k, lvl in pairs(wInfo.levels or {}) do
+                    if type(lvl) == "table" and not lvl.is_infinite and not lvl.is_raid then
+                        local actNum = tonumber(k)
+                            or tonumber(tostring(lvl.id):match("_(%d+)$"))
+                            or tonumber(tostring(lvl.id):match("(%d+)$"))
+                        if actNum then
+                            local c = completedLevels[lvl.id]
+                            local cleared = (type(c) == "table" and (tonumber(c.times_completed) or 0) > 0)
+                            table.insert(acts, { act = actNum, id = lvl.id, cleared = cleared })
+                        end
+                    end
+                end
+                table.sort(acts, function(a, b) return a.act < b.act end)
+                for _, entry in ipairs(acts) do
+                    lastUnlocked = {
+                        worldId = worldId,
+                        worldName = tostring(wInfo.name or worldId),
+                        act = entry.act,
+                        levelId = entry.id,
+                    }
+                    if not entry.cleared then
+                        return lastUnlocked
+                    end
+                end
+            end
+        end
+    end
+    return lastUnlocked
+end
+
+local function findFurthestMansionRoom()
+    local sess = getSession()
+    local profile = sess and sess.profile_data
+    if type(profile) ~= "table" then return nil end
+
+    local best = nil
+    local function consider(val)
+        local n = tonumber(val)
+        if n and n >= 1 then
+            best = best and math.max(best, math.floor(n)) or math.floor(n)
+        end
+    end
+
+    local lvlData = rawget(profile, "level_data")
+    local lvlTower = type(lvlData) == "table" and rawget(lvlData, "infinite_tower")
+    if type(lvlTower) == "table" then
+        consider(rawget(lvlTower, "floor_reached"))
+    end
+    for _, key in ipairs({ "infinite_tower_room", "mansion_room", "highest_room", "furthest_room" }) do
+        consider(rawget(profile, key))
+    end
+    local towerData = rawget(profile, "infinite_tower_data") or rawget(profile, "infinite_tower")
+    if type(towerData) == "table" then
+        for _, key in ipairs({ "floor_reached", "highest_room", "max_room", "furthest_room", "room", "current_room" }) do
+            consider(rawget(towerData, key))
+        end
+        local completed = rawget(towerData, "completed_rooms") or rawget(towerData, "rooms")
+        if type(completed) == "table" then
+            for rk, rv in pairs(completed) do
+                if rv then consider(tonumber(rk) and (tonumber(rk) + 1) or nil) end
+            end
+        end
+    end
+    return best
+end
+
+function AutoMain.GetCatalog()
+    local data = loadGameData()
+    local story, legend, raid, artifacts = {}, {}, {}, {}
+    local seenStory = {}
+
+    local order = (data.WorldLevelOrder and data.WorldLevelOrder.WORLD_ORDER) or {}
+    for _, wid in ipairs(order) do
+        local w = data.Worlds[wid]
+        if type(w) == "table" and not w.legend_stage and not w.raid_world then
+            seenStory[wid] = true
+            local maxAct = 0
+            for k, lvl in pairs(w.levels or {}) do
+                if type(lvl) == "table" and not lvl.is_infinite then
+                    local n = tonumber(k)
+                    if n and n > maxAct then maxAct = n end
+                end
+            end
+            table.insert(story, { id = wid, name = tostring(w.name or wid), acts = maxAct > 0 and maxAct or 6 })
+        end
+    end
+
+    for wid, w in pairs(data.Worlds) do
+        if type(w) == "table" then
+            local maxAct = 0
+            for k, lvl in pairs(w.levels or {}) do
+                if type(lvl) == "table" and not lvl.is_infinite then
+                    local n = tonumber(k)
+                    if n and n > maxAct then maxAct = n end
+                end
+            end
+            local rec = { id = wid, name = tostring(w.name or wid), acts = maxAct > 0 and maxAct or 3 }
+            if w.legend_stage or wid:lower():find("legend", 1, true) then
+                table.insert(legend, rec)
+            elseif w.raid_world or wid:lower():find("raid", 1, true) then
+                table.insert(raid, rec)
+            elseif not seenStory[wid] and maxAct > 0 then
+                table.insert(story, rec)
+            end
+        end
+    end
+
+    table.sort(legend, function(a, b) return a.name < b.name end)
+    table.sort(raid, function(a, b) return a.name < b.name end)
+
+    for lid, ldef in pairs(data.Levels) do
+        if type(ldef) == "table" then
+            local lower = tostring(lid):lower()
+            if lower:find("artifact", 1, true) or ldef.is_artifact then
+                table.insert(artifacts, { id = lid, name = tostring(ldef.name or lid) })
+            end
+        end
+    end
+    table.sort(artifacts, function(a, b) return a.name < b.name end)
+
+    return {
+        StoryWorlds = story,
+        LegendWorlds = legend,
+        RaidWorlds = raid,
+        ArtifactLevels = artifacts,
+        OwnedPortals = getOwnedPortals(),
+        NextStoryAct = findNextStoryAct(),
+        FurthestMansionRoom = findFurthestMansionRoom(),
+    }
+end
+
+local function resolveLevelId(cfg)
+    if type(cfg.LevelId) == "string" and cfg.LevelId ~= "" then
+        return cfg.LevelId
+    end
+    if cfg.ModeKind == "Challenge" then
+        return "__NORMAL_CHALLENGE"
+    elseif cfg.ModeKind == "DailyChallenge" then
+        return "__DAILY_CHALLENGE"
+    elseif cfg.ModeKind == "Portal" then
+        return nil
+    elseif cfg.ModeKind == "Mansion" then
+        local room = tonumber(cfg.MansionRoom) or 1
+        if cfg.JoinLastRoom then
+            room = findFurthestMansionRoom() or room
+        end
+        local diff = cfg.MansionDifficulty or "Hard"
+        local data = loadGameData()
+        local itc = data.InfiniteTowerServiceCore
+        if itc and type(itc.make_room_id) == "function" then
+            local okId, roomId = pcall(itc.make_room_id, room, diff)
+            if okId and roomId then
+                return tostring(roomId), "mansion", room
+            end
+        end
+        return string.format("mansion_%d_%s", room, diff), "mansion", room
+    end
+    if cfg.ModeKind == "Story" and cfg.JoinLastAct then
+        local nxt = findNextStoryAct()
+        if nxt and nxt.levelId then
+            return nxt.levelId, nxt.worldId, nxt.act
+        end
+    end
+    local data = loadGameData()
+    local world = cfg.WorldId and data.Worlds[cfg.WorldId]
+    if type(world) == "table" and type(world.levels) == "table" then
+        local act = tonumber(cfg.Act) or 1
+        local entry = world.levels[act] or world.levels[tostring(act)]
+        if type(entry) == "table" and entry.id then
+            return tostring(entry.id), cfg.WorldId, act
+        elseif type(entry) == "string" then
+            return entry, cfg.WorldId, act
+        end
+    end
+    return nil
+end
+
+local function pickOwnedPortal(cfg)
+    if type(cfg.PortalUUID) == "string" and cfg.PortalUUID ~= "" then
+        return { uuid = cfg.PortalUUID, name = "Configured Portal", tier = 0 }
+    end
+    local portals = getOwnedPortals()
+    local minT = tonumber(cfg.PortalMinTier) or 0
+    local maxT = tonumber(cfg.PortalMaxTier) or 0
+    local filter = tostring(cfg.PortalItemFilter or ""):lower()
+
+    local matches = {}
+    for _, p in ipairs(portals) do
+        local tierOk = (minT <= 0 or p.tier >= minT) and (maxT <= 0 or p.tier <= maxT)
+        local nameOk = (filter == "")
+            or p.itemId:lower():find(filter, 1, true) ~= nil
+            or p.name:lower():find(filter, 1, true) ~= nil
+        if tierOk and nameOk then
+            table.insert(matches, p)
+        end
+    end
+
+    table.sort(matches, function(a, b)
+        if a.tier ~= b.tier then
+            if cfg.PortalHighFirst ~= false then return a.tier > b.tier end
+            return a.tier < b.tier
+        end
+        return a.name < b.name
+    end)
+    return matches[1]
+end
+
+local function lobbyRootForKind(kind)
+    if kind == "Story" then
+        return workspace:FindFirstChild("_LOBBIES") and workspace._LOBBIES:FindFirstChild("Story")
+    elseif kind == "Legend" then
+        local maps = workspace:FindFirstChild("_MAPS") and workspace._MAPS:FindFirstChild("Maps")
+        if maps and #maps:GetChildren() > 0 then
+            return maps
+        end
+        return workspace:FindFirstChild("_LOBBIES") and workspace._LOBBIES:FindFirstChild("Story")
+    elseif kind == "Raid" then
+        return workspace:FindFirstChild("_RAID") and workspace._RAID:FindFirstChild("Raid")
+    elseif kind == "Challenge" then
+        return workspace:FindFirstChild("_CHALLENGES") and workspace._CHALLENGES:FindFirstChild("Challenges")
+    elseif kind == "DailyChallenge" then
+        return workspace:FindFirstChild("_CHALLENGES") and workspace._CHALLENGES:FindFirstChild("DailyChallenge")
+    elseif kind == "PortalLobby" then
+        return workspace:FindFirstChild("_PORTALS") and workspace._PORTALS:FindFirstChild("Lobbies")
+    end
+    return nil
+end
+
+local function findEmptyLobby(kind)
+    local root = lobbyRootForKind(kind)
+    if not root then return nil end
+    local candidates = {}
+    for _, lobby in ipairs(root:GetChildren()) do
+        if lobby:IsA("Model") then
+            local locked = readValue(lobby, "Locked", false)
+            local active = readValue(lobby, "Active", false)
+            local tp = readValue(lobby, "Teleporting", false)
+            local owner = readValue(lobby, "Owner", nil)
+            if not locked and not active and not tp and owner == nil then
+                table.insert(candidates, lobby)
+            end
+        end
+    end
+    table.sort(candidates, function(a, b) return a.Name < b.Name end)
+    return candidates[1]
+end
+
+local function act(cfg, label, remote, ...)
+    state.status = label
+    if cfg.DryRun then
+        return true, "dry_run"
+    end
+    local ok, res = invokeRemote(remote, ...)
+    if not ok then
+        state.lastError = tostring(res)
+    end
+    return ok, res
+end
+
+local function joinNormalPod(cfg, remotes, kind, levelId)
+    if cfg.FindMatch then
+        return act(cfg, "Matchmaking: " .. tostring(levelId), remotes.Matchmaking, levelId)
+    end
+    local lobby = (state.joinedLobby and state.joinedLobby.Parent) and state.joinedLobby or findEmptyLobby(kind)
+    if not lobby then
+        state.status = "Waiting empty " .. tostring(kind) .. " pod"
+        return false
+    end
+    if cfg.DryRun then
+        local reqOwner = readValue(lobby, "requires_owner", true)
+        if not reqOwner then
+            state.status = "DryRun: Join " .. lobby.Name .. " (" .. tostring(kind) .. ")"
+        elseif cfg.AutoStartLobby then
+            state.status = "DryRun: " .. lobby.Name .. " -> Lock " .. tostring(levelId) .. " -> Start"
+        else
+            state.status = "DryRun: " .. lobby.Name .. " -> Lock " .. tostring(levelId)
+        end
+        return true
+    end
+    if state.joinedLobby ~= lobby then
+        local ok = act(cfg, "Join " .. lobby.Name, remotes.JoinLobby, lobby.Name)
+        if not ok then return false end
+        state.joinedLobby = lobby
+        task.wait(0.45)
+    end
+    local reqOwner = readValue(lobby, "requires_owner", true)
+    if reqOwner and state.lockedLevel ~= levelId then
+        local diff = cfg.Difficulty or "Normal"
+        local ok = act(cfg, "Lock " .. tostring(levelId), remotes.LockLevel, lobby.Name, levelId, cfg.FriendsOnly == true, diff)
+        if not ok then return false end
+        state.lockedLevel = levelId
+        task.wait(0.45)
+    end
+    if reqOwner and cfg.AutoStartLobby then
+        return act(cfg, "Start " .. lobby.Name, remotes.StartGame, lobby.Name)
+    end
+    return true
+end
+
+local function stepLobbyPortals(cfg, remotes)
+    if cfg.AutoDeletePortals and os.clock() >= state.nextPortalDeleteAt then
+        local maxDel = tonumber(cfg.PortalDeleteMaxTier) or 0
+        local filter = tostring(cfg.PortalDeleteFilter or ""):lower()
+        if maxDel > 0 or filter ~= "" then
+            local portals = getOwnedPortals()
+            for _, p in ipairs(portals) do
+                local tierMatch = (maxDel > 0 and p.tier > 0 and p.tier <= maxDel)
+                local filterMatch = (filter ~= "" and (p.itemId:lower():find(filter, 1, true) ~= nil or p.name:lower():find(filter, 1, true) ~= nil))
+                if (maxDel > 0 and filter ~= "" and tierMatch and filterMatch)
+                    or (maxDel > 0 and filter == "" and tierMatch)
+                    or (maxDel <= 0 and filter ~= "" and filterMatch) then
+                    state.nextPortalDeleteAt = os.clock() + 1.2
+                    state.deletedUuids[p.uuid] = true
+                    act(cfg, "Delete Portal T" .. tostring(p.tier), remotes.DeleteItem, p.uuid)
+                    return true
+                end
+            end
+        end
+    end
+
+    if cfg.AutoJoinOtherPortals and os.clock() >= state.nextJoinAt then
+        local root = lobbyRootForKind("PortalLobby")
+        if root then
+            local minT = tonumber(cfg.JoinMinTier) or 0
+            local maxT = tonumber(cfg.JoinMaxTier) or 0
+            local list = {}
+            for _, lobby in ipairs(root:GetChildren()) do
+                local active = readValue(lobby, "Active", false)
+                local locked = readValue(lobby, "Locked", false)
+                local friendsOnly = readValue(lobby, "FriendsOnly", false)
+                local owner = readValue(lobby, "Owner", nil)
+                local tier = tonumber(readValue(lobby, "portal_depth", 0)) or 0
+                local inRange = (minT <= 0 or tier >= minT) and (maxT <= 0 or tier <= maxT)
+                if active and not locked and not friendsOnly and owner ~= LocalPlayer and inRange then
+                    table.insert(list, { lobby = lobby, tier = tier })
+                end
+            end
+            table.sort(list, function(a, b)
+                if cfg.JoinHighestFirst ~= false then return a.tier > b.tier end
+                return a.tier < b.tier
+            end)
+            if list[1] then
+                state.nextJoinAt = os.clock() + math.max(1.5, tonumber(cfg.RetryDelay) or 4)
+                act(cfg, "Join Portal T" .. tostring(list[1].tier), remotes.JoinLobby, list[1].lobby.Name)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function stepLobbyJoin(cfg, remotes)
+    if cfg.AutoClaimClearRewards and not state.matchFlags.claimedClear then
+        local lvlId = tostring(cfg.ArtifactRewardLevelId or "")
+        if lvlId ~= "" and type(cfg.ArtifactRewardIds) == "table" and #cfg.ArtifactRewardIds > 0 then
+            state.matchFlags.claimedClear = true
+            for _, rid in ipairs(cfg.ArtifactRewardIds) do
+                act(cfg, "Claim Clear Reward", remotes.ClaimClear, lvlId, cfg.ArtifactRewardDifficulty or "Hard", rid)
+                task.wait(0.15)
+            end
+        end
+    end
+
+    if stepLobbyPortals(cfg, remotes) then return end
+    if not cfg.AutoJoin or (not cfg.DryRun and os.clock() < state.nextJoinAt) then return end
+    if not cfg.DryRun then
+        state.nextJoinAt = os.clock() + math.max(1.5, tonumber(cfg.RetryDelay) or 4)
+    end
+
+    local kind = cfg.ModeKind or "Story"
+    if kind == "Mansion" then
+        local room = tonumber(cfg.MansionRoom) or 1
+        if cfg.JoinLastRoom then
+            room = findFurthestMansionRoom() or room
+        end
+        local diff = cfg.MansionDifficulty or "Hard"
+        if cfg.FindMatch then
+            local data = loadGameData()
+            local itc = data.InfiniteTowerServiceCore
+            if itc and type(itc.make_room_id) == "function" then
+                local okId, roomId = pcall(itc.make_room_id, room, diff)
+                if okId and roomId then
+                    act(cfg, "Mansion Match R" .. tostring(room), remotes.Matchmaking, roomId)
+                    return
+                end
+            end
+        end
+        act(cfg, "Start Mansion R" .. tostring(room), remotes.Mansion, room, diff)
+        return
+    elseif kind == "Portal" then
+        local portal = pickOwnedPortal(cfg)
+        if not portal then
+            state.status = "No matching portal in inventory"
+            return
+        end
+        if cfg.FriendsOnly then
+            act(cfg, "Open Portal T" .. tostring(portal.tier), remotes.UsePortal, portal.uuid, { friends_only = true })
+        else
+            act(cfg, "Open Portal T" .. tostring(portal.tier), remotes.UsePortal, portal.uuid)
+        end
+        return
+    elseif kind == "Artifact" then
+        local levelId = resolveLevelId(cfg)
+        if not levelId then
+            state.status = "Missing Artifact LevelId"
+            return
+        end
+        if cfg.FindMatch then
+            act(cfg, "Artifact Matchmaking", remotes.Matchmaking, levelId)
+        else
+            act(cfg, "Open Artifact", remotes.OpenArtifact, levelId, { difficulty = "Hard", friends_only = cfg.FriendsOnly == true })
+        end
+        return
+    elseif kind == "Challenge" or kind == "DailyChallenge" then
+        local cid = (kind == "DailyChallenge") and "__DAILY_CHALLENGE" or "__NORMAL_CHALLENGE"
+        joinNormalPod(cfg, remotes, kind, cid)
+        return
+    end
+
+    -- Story / Legend / Raid
+    if kind == "Story" and cfg.WorldSkip and cfg.WorldId and cfg.WorldId ~= "" and not state.matchFlags.worldSkipped then
+        state.matchFlags.worldSkipped = true
+        act(cfg, "World Skip " .. tostring(cfg.WorldId), remotes.WorldSkip, cfg.WorldId)
+        if not cfg.DryRun then task.wait(0.4) end
+    end
+
+    local levelId = resolveLevelId(cfg)
+    if not levelId then
+        state.status = "Missing LevelId for " .. tostring(kind)
+        return
+    end
+    joinNormalPod(cfg, remotes, kind, levelId)
+end
+
+local function returnToLobby(cfg, remotes, label)
+    local ok = act(cfg, label or "Return Lobby", remotes.BackToLobby)
+    if not cfg.DryRun and not ok then
+        pcall(function()
+            TeleportService:Teleport(LOBBY_PLACE_ID, LocalPlayer)
+        end)
+    end
+end
+
+local function stepInMatch(cfg, remotes)
+    local bases = workspace:FindFirstChild("_BASES")
+    if bases ~= state.mapMarker then
+        state.mapMarker = bases
+        state.matchFlags = {}
+    end
+
+    local wave = AutoMain.GetWave()
+    if cfg.VoteLoseAtWave and wave > 0 and wave >= (tonumber(cfg.VoteLoseWave) or 15) and not state.matchFlags.votedLose then
+        state.matchFlags.votedLose = true
+        act(cfg, "Vote Lose @ W" .. tostring(wave), remotes.VoteLose, true)
+    end
+
+    if cfg.AutoLeaveAtWave and wave > 0 and wave >= (tonumber(cfg.LeaveWave) or 20) and not state.matchFlags.leftWave then
+        state.matchFlags.leftWave = true
+        returnToLobby(cfg, remotes, "Leave @ W" .. tostring(wave))
+        return
+    end
+
+    -- Detect Match Finished via ResultsUI or workspace._DATA.GameFinished
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local resultsGui = pgui and pgui:FindFirstChild("ResultsUI")
+    local resultsOpen = resultsGui and resultsGui:IsA("LayerCollector") and resultsGui.Enabled == true
+    local dataFolder = workspace:FindFirstChild("_DATA")
+    local gameFin = dataFolder and readValue(dataFolder, "GameFinished", false) == true
+
+    if (resultsOpen or gameFin) and not state.matchFlags.resultsDone then
+        if cfg.AutoNextStory then
+            state.matchFlags.resultsDone = true
+            act(cfg, "Vote Next Story", remotes.FinishedVote, "next_story")
+        elseif cfg.AutoNextRoom then
+            state.matchFlags.resultsDone = true
+            local data = loadGameData()
+            local itc = data.InfiniteTowerServiceCore
+            local lvlData = data.Loader and data.Loader.LevelData
+            if itc and type(itc.get_group_replay_room) == "function" and type(lvlData) == "table" then
+                local okG, useGroupReplay = pcall(itc.get_group_replay_room, lvlData, nil)
+                if okG and useGroupReplay then
+                    act(cfg, "Group Next Room", remotes.FinishedVote, "replay")
+                    return
+                end
+            end
+            act(cfg, "Next Mansion Room", remotes.MansionNext)
+        elseif cfg.AutoNextPortal then
+            local portal = pickOwnedPortal(cfg)
+            if portal then
+                state.matchFlags.resultsDone = true
+                act(cfg, "Next Portal T" .. tostring(portal.tier), remotes.FinishedVote, "replay", { item_uuid = portal.uuid })
+            else
+                state.status = "No next portal found"
+                if cfg.AutoLeave then
+                    state.matchFlags.resultsDone = true
+                    returnToLobby(cfg, remotes, "No Portal -> Lobby")
+                end
+            end
+        elseif cfg.AutoReplay then
+            state.matchFlags.resultsDone = true
+            act(cfg, "Vote Replay", remotes.FinishedVote, "replay")
+        elseif cfg.AutoLeave then
+            state.matchFlags.resultsDone = true
+            returnToLobby(cfg, remotes, "Return Lobby")
+        end
+    end
+end
+
+function AutoMain.Step(userCfg)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+    if AutoMain.IsLobby() then
+        stepLobbyJoin(cfg, remotes)
+    else
+        state.joinedLobby = nil
+        state.lockedLevel = nil
+        stepInMatch(cfg, remotes)
+    end
+end
+
+function AutoMain.SetConfig(userCfg)
+    state.cfg = mergeConfig(userCfg)
+    return state.cfg
+end
+
+function AutoMain.TriggerWorldSkip(worldId)
+    local cfg = state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+    local target = worldId or cfg.WorldId
+    if not target or target == "" then return false, "missing_world" end
+    return act(cfg, "World Skip " .. tostring(target), remotes.WorldSkip, target)
+end
+
+function AutoMain.TriggerReturnLobby()
+    local cfg = state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+    return returnToLobby(cfg, remotes, "Manual Return Lobby")
+end
+
+function AutoMain.DryCheck(userCfg)
+    local cfg = mergeConfig(userCfg or state.cfg)
+    local isLobby = AutoMain.IsLobby()
+    local levelId, resolvedWorld, resolvedAct = resolveLevelId(cfg)
+    local portal = pickOwnedPortal(cfg)
+    local furthestRoom = findFurthestMansionRoom()
+    return {
+        isLobby = isLobby,
+        mode = cfg.ModeKind,
+        levelId = levelId,
+        worldId = resolvedWorld or cfg.WorldId,
+        act = resolvedAct or cfg.Act,
+        portal = portal,
+        furthestRoom = furthestRoom,
+        wave = AutoMain.GetWave(),
+    }
+end
+
+function AutoMain.GetStatus()
+    local cfg = state.cfg or DEFAULT_CONFIG
+    local levelId = resolveLevelId(cfg)
+    return {
+        running = state.running,
+        status = state.status,
+        lastError = state.lastError,
+        isLobby = AutoMain.IsLobby(),
+        mode = cfg.ModeKind,
+        levelId = levelId,
+        lobby = state.joinedLobby and state.joinedLobby.Name or nil,
+        wave = AutoMain.GetWave(),
+    }
+end
+
+function AutoMain.Start(userCfg)
+    AutoMain.Stop()
+    state.cfg = mergeConfig(userCfg)
+    state.running = true
+    state.status = AutoMain.IsLobby() and "Lobby Active" or "Match Active"
+    state.lastError = nil
+    state.nextJoinAt = 0
+    state.joinedLobby = nil
+    state.lockedLevel = nil
+    state.matchFlags = {}
+
+    state.thread = task.spawn(function()
+        while state.running do
+            local activeCfg = state.cfg or DEFAULT_CONFIG
+            local ok, err = pcall(AutoMain.Step, activeCfg)
+            if not ok then
+                state.lastError = tostring(err)
+                state.status = "Error"
+                warn("[AutoMain]", err)
+            end
+            task.wait(math.max(0.15, tonumber(activeCfg.TickRate) or 0.45))
+        end
+    end)
+    return AutoMain
+end
+
+function AutoMain.Stop()
+    state.running = false
+    state.status = "Idle"
+    if state.thread then
+        pcall(task.cancel, state.thread)
+        state.thread = nil
+    end
+end
+
+if type(getgenv) == "function" then
+    pcall(function()
+        local g = getgenv()
+        if type(g) == "table" then g._AM_ENGINE = AutoMain end
+    end)
+end
+
+return AutoMain

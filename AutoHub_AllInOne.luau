@@ -155,6 +155,7 @@ local DEFAULT_CONFIG = {
     SpawnGap = 6.0,
     MinRoadOffset = 3.0,
     PlaceFarms = true,
+    AutoPlace = true,
     FarmsBeforeAttackers = true,
     HybridPreferHill = false,
     FaceRoad = true,
@@ -1143,7 +1144,7 @@ function AutoPlace.Step(cfg)
     stepBuffs(core, cfg, placed)
     stepTargetPriority(core, cfg, equipped, placed)
 
-    if core.SpawnRF then
+    if cfg.AutoPlace ~= false and core.SpawnRF then
         for _, unitEntry in ipairs(equipped) do
             if unitEntry.isFarm and not cfg.PlaceFarms then
                 continue
@@ -2368,6 +2369,7 @@ local AutoMain, mainEngineError = loadEngineModule(
 
 local function makeDefaultPlaceCfg()
     return {
+        AutoPlace = false,
         TargetPathPos = 0.20,
         AreaRadius = 18,
         SpotStep = 2,
@@ -2378,10 +2380,10 @@ local function makeDefaultPlaceCfg()
         FarmsBeforeAttackers = true,
         HybridPreferHill = false,
         FaceRoad = true,
-        AutoUpgrade = true,
+        AutoUpgrade = false,
         UpgradeFarmsFirst = true,
-        AutoStart = true,
-        AutoSkip = true,
+        AutoStart = false,
+        AutoSkip = false,
         PlaceDelay = 0.35,
         TickInterval = 0.25,
         SlotEnabled = { true, true, true, true, true, true },
@@ -2455,8 +2457,7 @@ local function makeDefaultMetaCfg()
         Profile = "Default",
         AutoSave = true,
         AutoLoadTeleport = true,
-        AutoResumePlace = false,
-        AutoResumeMain = false,
+        AutoResume = true,
     }
 end
 
@@ -2684,6 +2685,13 @@ local function applyLoadedPayload(decoded)
             end
         end
     end
+    if tonumber(decoded.version) == 2 then
+        -- Reset v2 lobby-test automation flags so fresh v3 XT-style starts cleanly under user toggles
+        placeCfg.AutoPlace = false
+        placeCfg.AutoUpgrade = false
+        placeCfg.AutoStart = false
+        placeCfg.AutoSkip = false
+    end
     ENV._AP_AUTOLOAD_TELEPORT = metaCfg.AutoLoadTeleport
     return true
 end
@@ -2701,7 +2709,7 @@ local function saveConfigToDisk(profileOverride)
     placeOut.SlotTarget = encodeSlotMap(placeCfg.SlotTarget)
 
     local payload = {
-        version = 2,
+        version = 3,
         place = placeOut,
         main = copyShallowDeep(mainCfg),
         meta = copyShallowDeep(metaCfg),
@@ -2847,12 +2855,10 @@ local footer = new("Frame", {
 corner(footer, 9)
 stroke(footer)
 
-UI.startPlaceBtn = button(footer, "▶  START PLACE", UDim2.fromOffset(8, 8), UDim2.fromOffset(176, 44), C.purple, Color3.new(1, 1, 1), 12)
-UI.startMainBtn = button(footer, "▶  START MAIN", UDim2.fromOffset(192, 8), UDim2.fromOffset(154, 44), C.raised, C.cyan, 12)
-stroke(UI.startMainBtn, C.cyan, 1, 0.35)
-UI.dryRunBtn = button(footer, "◎  DRY RUN", UDim2.fromOffset(354, 8), UDim2.fromOffset(122, 44), C.raised, C.text, 12)
-stroke(UI.dryRunBtn, C.border, 1)
-UI.footerHint = label(footer, "Ready", { 484, 8, 0, 104, 0, 44 }, 10, C.muted, FONT)
+UI.dryRunBtn = button(footer, "◎  DRY RUN TEST", UDim2.fromOffset(8, 8), UDim2.fromOffset(185, 44), C.purple, Color3.new(1, 1, 1), 12)
+UI.footer3DBtn = button(footer, "◎  SHOW 3D", UDim2.fromOffset(201, 8), UDim2.fromOffset(132, 44), C.raised, C.cyan, 12)
+stroke(UI.footer3DBtn, C.cyan, 1, 0.35)
+UI.footerHint = label(footer, "Ready — toggle features directly", { 345, 8, 0, 242, 0, 44 }, 10, C.muted, FONT)
 UI.footerHint.TextWrapped = true
 UI.footerHint.TextTruncate = Enum.TextTruncate.None
 
@@ -2932,14 +2938,39 @@ local function setSummary(result)
 end
 
 local function updateFooterButtons()
-    UI.startPlaceBtn.Text = S.placeRunning and "■  STOP PLACE" or "▶  START PLACE"
-    animate(UI.startPlaceBtn, { BackgroundColor3 = S.placeRunning and C.red or C.purple }, 0.16)
+    if UI.footer3DBtn then
+        UI.footer3DBtn.Text = S.preview3D and "×  CLEAR 3D" or "◎  SHOW 3D"
+        animate(UI.footer3DBtn, {
+            BackgroundColor3 = S.preview3D and Color3.fromRGB(28, 45, 62) or C.raised,
+            TextColor3 = S.preview3D and Color3.new(1, 1, 1) or C.cyan,
+        }, 0.16)
+    end
+end
 
-    UI.startMainBtn.Text = S.mainRunning and "■  STOP MAIN" or "▶  START MAIN"
-    animate(UI.startMainBtn, {
-        BackgroundColor3 = S.mainRunning and C.red or C.raised,
-        TextColor3 = S.mainRunning and Color3.new(1, 1, 1) or C.cyan,
-    }, 0.16)
+local function shouldPlaceEngineRun()
+    return placeCfg.AutoPlace == true
+        or placeCfg.AutoUpgrade == true
+        or placeCfg.AutoStart == true
+        or placeCfg.AutoSkip == true
+        or placeCfg.AutoCommander == true
+        or placeCfg.AutoWindsong == true
+        or placeCfg.AutoElfy == true
+        or placeCfg.AutoSellFarmsAtWave == true
+        or placeCfg.AutoSellAllAtWave == true
+end
+
+local function shouldMainEngineRun()
+    return mainCfg.AutoJoin == true
+        or mainCfg.AutoJoinOtherPortals == true
+        or mainCfg.AutoDeletePortals == true
+        or mainCfg.AutoClaimClearRewards == true
+        or mainCfg.VoteLoseAtWave == true
+        or mainCfg.AutoLeaveAtWave == true
+        or mainCfg.AutoReplay == true
+        or mainCfg.AutoNextStory == true
+        or mainCfg.AutoNextRoom == true
+        or mainCfg.AutoNextPortal == true
+        or mainCfg.AutoLeave == true
 end
 
 local function scheduleAutoSave()
@@ -2953,37 +2984,76 @@ local function scheduleAutoSave()
 end
 
 local function syncEnginesLive()
-    if AutoMain and type(AutoMain.SetConfig) == "function" then
-        pcall(AutoMain.SetConfig, mainCfg)
-    end
-    if not S.placeRunning or not AutoPlace then return end
-    if S.previewBusy then
-        showMessage("Queued until preview ends")
-        return
-    end
-    if type(AutoPlace.SetConfig) == "function" then
-        pcall(AutoPlace.SetConfig, placeCfg)
-        showMessage("Config applied live")
-        return
-    end
-    S.restartRevision += 1
-    local myRev = S.restartRevision
-    showMessage("Updating engine…")
-    task.delay(0.28, function()
-        if S.disposed or not S.placeRunning or myRev ~= S.restartRevision then return end
-        local ok, err = pcall(function()
-            AutoPlace.Stop()
-            AutoPlace.Start(placeCfg)
-        end)
-        if not ok then
-            S.placeRunning = false
-            showMessage("Restart failed")
-            warn("[AP UI] Restart failed:", err)
-            updateFooterButtons()
-        else
-            showMessage("Configuration applied")
+    -- Sync AutoMain automatically from Main / End-Match / Wave toggles
+    local wantMain = shouldMainEngineRun()
+    if AutoMain then
+        if type(AutoMain.SetConfig) == "function" then
+            pcall(AutoMain.SetConfig, mainCfg)
         end
-    end)
+        if wantMain and not S.mainRunning then
+            local ok, err = pcall(AutoMain.Start, mainCfg)
+            if ok then
+                S.mainRunning = true
+                showMessage("Main active")
+            else
+                warn("[AP UI] AutoMain start failed:", err)
+                showMessage("Main error")
+            end
+        elseif not wantMain and S.mainRunning then
+            pcall(AutoMain.Stop)
+            S.mainRunning = false
+            showMessage("Main stopped")
+        elseif wantMain and S.mainRunning then
+            showMessage("Main updated")
+        end
+        if UI.refreshMainBanner then pcall(UI.refreshMainBanner) end
+    end
+
+    -- Sync AutoPlacement automatically from Placement / Upgrade / Buff / Sell toggles
+    local wantPlace = shouldPlaceEngineRun()
+    if AutoPlace then
+        if S.previewBusy then
+            showMessage("Queued until preview ends")
+            return
+        end
+        if wantPlace and not S.placeRunning then
+            local ok, err = pcall(AutoPlace.Start, placeCfg)
+            if ok then
+                S.placeRunning = true
+                showMessage(matchAvailable() and "Auto Play active" or "Waiting for match")
+            else
+                warn("[AP UI] AutoPlace start failed:", err)
+                showMessage("Place error")
+            end
+        elseif not wantPlace and S.placeRunning then
+            pcall(AutoPlace.Stop)
+            S.placeRunning = false
+            showMessage("Auto Play stopped")
+        elseif wantPlace and S.placeRunning then
+            if type(AutoPlace.SetConfig) == "function" then
+                pcall(AutoPlace.SetConfig, placeCfg)
+                showMessage("Config applied live")
+            else
+                S.restartRevision += 1
+                local myRev = S.restartRevision
+                showMessage("Updating engine…")
+                task.delay(0.28, function()
+                    if S.disposed or not S.placeRunning or myRev ~= S.restartRevision then return end
+                    local ok, err = pcall(function()
+                        AutoPlace.Stop()
+                        AutoPlace.Start(placeCfg)
+                    end)
+                    if not ok then
+                        S.placeRunning = false
+                        showMessage("Restart failed")
+                        warn("[AP UI] Restart failed:", err)
+                    else
+                        showMessage("Configuration applied")
+                    end
+                end)
+            end
+        end
+    end
 end
 
 local function onConfigChanged(invalidateSummary)
@@ -3617,9 +3687,39 @@ end
 -- ============================================================================
 -- TAB 2: PLACEMENT
 -- ============================================================================
+local function toggle3DPreview(forceOn)
+    if forceOn == false or (forceOn == nil and S.preview3D) then
+        S.preview3D = false
+        placeCfg.Preview3D = false
+        if AutoPlace and type(AutoPlace.ClearPreview3D) == "function" then
+            pcall(AutoPlace.ClearPreview3D)
+        end
+        updateFooterButtons()
+        showMessage("3D markers cleared")
+        return
+    end
+    if not AutoPlace or type(AutoPlace.ShowPreview3D) ~= "function" then
+        showMessage("3D Preview unavailable")
+        return
+    end
+    if not matchAvailable() then
+        showMessage("3D Preview: enter a match")
+        return
+    end
+    S.preview3D = true
+    placeCfg.Preview3D = true
+    updateFooterButtons()
+    showMessage("Rendering 3D markers…")
+    refresh3DPreviewIfActive()
+end
+
 local function buildPlacementTab()
     local page = tabPages[2]
-    section(page, "PLACEMENT SETTINGS", "Positioning, spacing, 3D preview and timing")
+    section(page, "PLACEMENT SETTINGS", "Enable Auto Place or customize grid & spacing")
+
+    makeToggle(page, "Auto Place Units", "Automatically scan map & place units using settings below",
+        function() return placeCfg.AutoPlace end,
+        function(v) placeCfg.AutoPlace = v end)
 
     -- 3D Map Preview Card
     local p3dCard = new("Frame", {
@@ -3635,28 +3735,8 @@ local function buildPlacementTab()
     local clear3dBtn = button(p3dCard, "CLEAR", UDim2.new(1, -58, 0, 11), UDim2.fromOffset(48, 28), C.card, C.muted, 10)
     stroke(clear3dBtn)
 
-    addConnection(p3dBtn.MouseButton1Click, function()
-        if not AutoPlace or type(AutoPlace.ShowPreview3D) ~= "function" then
-            showMessage("3D Preview unavailable")
-            return
-        end
-        if not matchAvailable() then
-            showMessage("3D Preview: enter a match")
-            return
-        end
-        S.preview3D = true
-        placeCfg.Preview3D = true
-        showMessage("Rendering 3D markers…")
-        refresh3DPreviewIfActive()
-    end)
-    addConnection(clear3dBtn.MouseButton1Click, function()
-        S.preview3D = false
-        placeCfg.Preview3D = false
-        if AutoPlace and type(AutoPlace.ClearPreview3D) == "function" then
-            pcall(AutoPlace.ClearPreview3D)
-        end
-        showMessage("3D markers cleared")
-    end)
+    addConnection(p3dBtn.MouseButton1Click, function() toggle3DPreview(true) end)
+    addConnection(clear3dBtn.MouseButton1Click, function() toggle3DPreview(false) end)
 
     for _, entry in ipairs({
         { "Place Farms", "Include economy units", "PlaceFarms" },
@@ -4109,13 +4189,9 @@ local function buildConfigTab()
         end,
         { accent = C.cyan })
 
-    makeToggle(page, "Auto-Resume Placement On Load", "Auto-start AutoPlace after teleport",
-        function() return metaCfg.AutoResumePlace end,
-        function(v) metaCfg.AutoResumePlace = v end)
-
-    makeToggle(page, "Auto-Resume Main On Load", "Auto-start AutoMain after teleport",
-        function() return metaCfg.AutoResumeMain end,
-        function(v) metaCfg.AutoResumeMain = v end)
+    makeToggle(page, "Auto-Resume Active Features", "Auto-start enabled toggles after teleport/load",
+        function() return metaCfg.AutoResume end,
+        function(v) metaCfg.AutoResume = v end)
 
     local requeueBtn = button(page, "RE-QUEUE TELEPORT LOADER NOW", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 34), C.raised, C.cyan, 11)
     stroke(requeueBtn, C.cyan, 1, 0.45)
@@ -4230,6 +4306,7 @@ addConnection(modal3DBtn.MouseButton1Click, function()
     end
     S.preview3D = true
     placeCfg.Preview3D = true
+    updateFooterButtons()
     showMessage("Rendering 3D markers…")
     task.spawn(function()
         local ok, res = pcall(AutoPlace.ShowPreview3D, placeCfg, lastDryRunResult)
@@ -4363,73 +4440,10 @@ local function runDryRun()
 end
 
 -- ============================================================================
--- FOOTER ENGINE CONTROLS & WINDOW VISIBILITY
+-- FOOTER QUICK ACTIONS & WINDOW VISIBILITY
 -- ============================================================================
-local function togglePlaceEngine(forceState)
-    if S.previewBusy then
-        showMessage("Preview running…")
-        return
-    end
-    if not AutoPlace then
-        showMessage("AutoPlacement missing")
-        warn("[AP UI]", placeEngineError or "AutoPlacement.luau missing")
-        return
-    end
-    local target = (forceState ~= nil) and forceState or (not S.placeRunning)
-    S.restartRevision += 1
-    if not target then
-        local ok, err = pcall(AutoPlace.Stop)
-        if ok then
-            S.placeRunning = false
-            showMessage("Place stopped")
-        else
-            warn("[AP UI] Stop failed:", err)
-        end
-    else
-        local ok, err = pcall(AutoPlace.Start, placeCfg)
-        if ok then
-            S.placeRunning = true
-            showMessage(matchAvailable() and "Place running" or "Waiting for match")
-        else
-            showMessage("Place start failed")
-            warn("[AP UI] Start failed:", err)
-        end
-    end
-    updateFooterButtons()
-end
-
-local function toggleMainEngine(forceState)
-    if not AutoMain then
-        showMessage("AutoMain missing")
-        warn("[AP UI]", mainEngineError or "AutoMain.luau missing")
-        return
-    end
-    local target = (forceState ~= nil) and forceState or (not S.mainRunning)
-    if not target then
-        local ok, err = pcall(AutoMain.Stop)
-        if ok then
-            S.mainRunning = false
-            showMessage("Main stopped")
-        else
-            warn("[AP UI] Main stop failed:", err)
-        end
-    else
-        local ok, err = pcall(AutoMain.Start, mainCfg)
-        if ok then
-            S.mainRunning = true
-            showMessage("Main running")
-        else
-            showMessage("Main start failed")
-            warn("[AP UI] Main start failed:", err)
-        end
-    end
-    updateFooterButtons()
-    if UI.refreshMainBanner then pcall(UI.refreshMainBanner) end
-end
-
 addConnection(UI.dryRunBtn.MouseButton1Click, runDryRun)
-addConnection(UI.startPlaceBtn.MouseButton1Click, function() togglePlaceEngine() end)
-addConnection(UI.startMainBtn.MouseButton1Click, function() toggleMainEngine() end)
+addConnection(UI.footer3DBtn.MouseButton1Click, function() toggle3DPreview() end)
 
 local function setVisible(show)
     S.visible = show
@@ -4582,15 +4596,10 @@ else
     showMessage("Hub ready")
 end
 
--- Auto-resume engines if configured in saved JSON
-if metaCfg.AutoResumePlace and AutoPlace then
-    task.delay(0.5, function()
-        if not S.disposed then togglePlaceEngine(true) end
-    end)
-end
-if metaCfg.AutoResumeMain and AutoMain then
-    task.delay(0.6, function()
-        if not S.disposed then toggleMainEngine(true) end
+-- Auto-resume active toggles automatically on load (XT-style)
+if metaCfg.AutoResume ~= false then
+    task.delay(0.45, function()
+        if not S.disposed then syncEnginesLive() end
     end)
 end
 

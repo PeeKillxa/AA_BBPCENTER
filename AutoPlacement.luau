@@ -45,6 +45,7 @@ local DEFAULT_CONFIG = {
     SpawnGap = 6.0,
     MinRoadOffset = 3.0,
     PlaceFarms = true,
+    AutoPlace = true,
     FarmsBeforeAttackers = true,
     HybridPreferHill = false,
     FaceRoad = true,
@@ -1033,7 +1034,7 @@ function AutoPlace.Step(cfg)
     stepBuffs(core, cfg, placed)
     stepTargetPriority(core, cfg, equipped, placed)
 
-    if core.SpawnRF then
+    if cfg.AutoPlace ~= false and core.SpawnRF then
         for _, unitEntry in ipairs(equipped) do
             if unitEntry.isFarm and not cfg.PlaceFarms then
                 continue

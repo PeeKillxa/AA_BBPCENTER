@@ -18,6 +18,7 @@
 
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GuiService = game:GetService("GuiService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
@@ -199,7 +200,7 @@ local S = {
     disposed = false,
     placeRunning = false,
     mainRunning = false,
-    visible = true,
+    visible = false,
     minimized = false,
     currentTab = 1,
     configRevision = 0,
@@ -284,12 +285,54 @@ local function button(parent, text, position, size, bg, textColor, textSize)
     return b
 end
 
-local function animate(obj, goal, seconds)
+local function cancelAnimation(obj)
+    local tween = tweens[obj]
+    if not tween then return end
+    tweens[obj] = nil
+    tween:Cancel()
+end
+
+local function animate(obj, goal, seconds, onFinished, direction)
     if S.disposed or not obj or not obj.Parent then return end
-    if tweens[obj] then pcall(function() tweens[obj]:Cancel() end) end
-    local tween = TweenService:Create(obj, TweenInfo.new(seconds or 0.16, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), goal)
+    cancelAnimation(obj)
+    if GuiService.ReducedMotionEnabled then
+        for property, value in pairs(goal) do obj[property] = value end
+        if onFinished then onFinished() end
+        return
+    end
+    local tweenInfo = TweenInfo.new(seconds or 0.16, Enum.EasingStyle.Cubic, direction or Enum.EasingDirection.Out)
+    local tween = TweenService:Create(obj, tweenInfo, goal)
     tweens[obj] = tween
+    tween.Completed:Once(function(state)
+        if S.disposed or tweens[obj] ~= tween then return end
+        tweens[obj] = nil
+        if state == Enum.PlaybackState.Completed and onFinished then onFinished() end
+    end)
     tween:Play()
+end
+
+local function addButtonFeedback(control)
+    control.AutoButtonColor = false
+    local highlight = new("Frame", {
+        BackgroundColor3 = C.text, BackgroundTransparency = 1, BorderSizePixel = 0,
+        Size = UDim2.fromScale(1, 1), ZIndex = control.ZIndex,
+    }, control)
+    corner(highlight, 8)
+    local hovered = false
+    addConnection(control.MouseEnter, function()
+        hovered = true
+        animate(highlight, { BackgroundTransparency = 0.93 }, 0.16)
+    end)
+    addConnection(control.MouseLeave, function()
+        hovered = false
+        animate(highlight, { BackgroundTransparency = 1 }, 0.20)
+    end)
+    addConnection(control.MouseButton1Down, function()
+        animate(highlight, { BackgroundTransparency = 0.80 }, 0.10)
+    end)
+    addConnection(control.MouseButton1Up, function()
+        animate(highlight, { BackgroundTransparency = hovered and 0.93 or 1 }, 0.18)
+    end)
 end
 
 local function prettyNumber(n)
@@ -479,13 +522,15 @@ local main = new("Frame", {
     Name = "Window",
     BackgroundColor3 = C.base,
     BorderSizePixel = 0,
-    AnchorPoint = Vector2.new(0.5, 0.5),
-    Position = UDim2.fromScale(0.5, 0.5),
+    AnchorPoint = Vector2.new(0.5, 0),
+    Position = UDim2.new(0.5, 0, 0.5, -HEIGHT / 2),
     Size = UDim2.fromOffset(WIDTH, HEIGHT),
     ClipsDescendants = true,
+    Visible = false,
 }, root)
 corner(main, 16)
 stroke(main, C.border)
+local windowScale = new("UIScale", { Name = "WindowScale" }, main)
 
 local header = new("Frame", {
     Name = "TitleBar", BackgroundColor3 = C.header,
@@ -568,10 +613,21 @@ UI.pill = button(root, "Open Auto Hub", UDim2.new(1, -130, 0.55, 0), UDim2.fromO
 UI.pill.Name = "OpenHub"
 UI.pill.Visible = false
 stroke(UI.pill, C.focus)
+local pillScale = new("UIScale", { Name = "LauncherScale" }, UI.pill)
 
 local tabTitles = { "Lobby & Join", "Placement", "Match & Buffs", "Unit Slots", "Settings" }
 local compactTitles = { "Lobby", "Place", "Match", "Units", "Settings" }
-local tabButtons, tabPages, tabIndicators = {}, {}, {}
+local tabButtons, tabPages = {}, {}
+local pagePosition = UDim2.fromOffset(4, 4)
+local tabFade = new("Frame", {
+    Name = "TabFade", BackgroundColor3 = C.header, BackgroundTransparency = 1,
+    BorderSizePixel = 0, Position = pagePosition, Size = UDim2.new(1, -8, 1, -8),
+    Interactable = false, ZIndex = 3,
+}, pane)
+local tabIndicator = new("Frame", {
+    Name = "SelectedIndicator", BackgroundColor3 = C.purple, BorderSizePixel = 0, ZIndex = 2,
+}, sidebar)
+corner(tabIndicator, 2)
 
 for i, title in ipairs(tabTitles) do
     local b = button(sidebar, title, UDim2.fromOffset(0, 0), UDim2.fromOffset(0, 0),
@@ -579,16 +635,12 @@ for i, title in ipairs(tabTitles) do
     b.Name = "Navigate" .. i
     b.LayoutOrder = i
     tabButtons[i] = b
-    tabIndicators[i] = new("Frame", {
-        Name = "SelectedIndicator", BackgroundColor3 = C.purple, BorderSizePixel = 0, Visible = i == 1,
-    }, b)
-    corner(tabIndicators[i], 2)
     new("UIPadding", {}, b)
 
     local scroll = new("ScrollingFrame", {
         Name = "Tab" .. i,
         BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(4, 4), Size = UDim2.new(1, -8, 1, -8),
+        Position = pagePosition, Size = UDim2.new(1, -8, 1, -8),
         ScrollBarThickness = 5, ScrollBarImageColor3 = C.dim,
         ScrollingDirection = Enum.ScrollingDirection.Y, VerticalScrollBarInset = Enum.ScrollBarInset.Always,
         CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
@@ -606,14 +658,29 @@ end
 
 local function clampWindowPosition(x, y, width, height)
     local viewport = root.AbsoluteSize
-    local halfWidth, halfHeight = width / 2, height / 2
+    local halfWidth = width / 2
     return UDim2.fromOffset(
         math.clamp(x, halfWidth, math.max(halfWidth, viewport.X - halfWidth)),
-        math.clamp(y, halfHeight, math.max(halfHeight, viewport.Y - halfHeight))
+        math.clamp(y, 0, math.max(0, viewport.Y - height))
     )
 end
 
-local function layoutWindow()
+local function positionTabIndicator(animated)
+    local horizontal = S.horizontalTabs
+    local index = S.currentTab
+    local position = horizontal and UDim2.new((index - 0.5) / #tabTitles, 0, 0, 40)
+        or UDim2.fromOffset(14, 18 + (index - 1) * 49)
+    tabIndicator.AnchorPoint = horizontal and Vector2.new(0.5, 0) or Vector2.zero
+    tabIndicator.Size = horizontal and UDim2.new(0.5 / #tabTitles, -4, 0, 2) or UDim2.fromOffset(3, 22)
+    if animated then
+        animate(tabIndicator, { Position = position }, 0.28, nil, Enum.EasingDirection.InOut)
+    else
+        cancelAnimation(tabIndicator)
+        tabIndicator.Position = position
+    end
+end
+
+local function layoutWindow(animated)
     local viewport = root.AbsoluteSize
     local width = math.max(1, math.min(WIDTH, viewport.X - 20))
     local height = math.max(1, math.min(HEIGHT, viewport.Y - 20))
@@ -623,15 +690,29 @@ local function layoutWindow()
     local headerHeight = stackMetrics and 104 or 68
     local footerHeight = stackActions and 88 or 62
     local windowHeight = S.minimized and headerHeight or height
-    main.Size = UDim2.fromOffset(width, windowHeight)
+    local windowSize = UDim2.fromOffset(width, windowHeight)
+    local position = UDim2.new(0.5, 0, 0.5, -height / 2)
     if S.windowPosition then
-        main.Position = clampWindowPosition(S.windowPosition.X, S.windowPosition.Y, width, windowHeight)
+        position = clampWindowPosition(S.windowPosition.X, S.windowPosition.Y, width, windowHeight)
+    end
+    S.horizontalTabs = horizontalTabs
+    if animated then
+        body.Visible = true
+        body.Interactable = not S.minimized
+        animate(main, { Size = windowSize, Position = position }, 0.32, function()
+            body.Visible = not S.minimized
+        end, Enum.EasingDirection.InOut)
+    else
+        cancelAnimation(main)
+        main.Size = windowSize
+        main.Position = position
+        body.Visible = not S.minimized
+        body.Interactable = not S.minimized
     end
 
     header.Size = UDim2.new(1, 0, 0, headerHeight)
     body.Position = UDim2.fromOffset(0, headerHeight)
-    body.Size = UDim2.new(1, 0, 1, -headerHeight)
-    body.Visible = not S.minimized
+    body.Size = UDim2.new(1, 0, 0, math.max(0, height - headerHeight))
 
     UI.statusBadge.Position = stackMetrics and UDim2.fromOffset(16, 60) or UDim2.new(1, -429, 0, 16)
     UI.statusBadge.Size = stackMetrics and UDim2.new(0.33, -16, 0, 36) or UDim2.fromOffset(126, 36)
@@ -653,10 +734,8 @@ local function layoutWindow()
         b.Position = horizontalTabs and UDim2.new((i - 1) / #tabButtons, 4, 0, 4)
             or UDim2.fromOffset(8, 8 + (i - 1) * 49)
         b.Size = horizontalTabs and UDim2.new(1 / #tabButtons, -8, 0, 40) or UDim2.new(1, -16, 0, 42)
-        -- The button's left padding also offsets the indicator.
-        tabIndicators[i].Position = horizontalTabs and UDim2.new(0.25, 0, 1, -4) or UDim2.fromOffset(-12, 10)
-        tabIndicators[i].Size = horizontalTabs and UDim2.new(0.5, 0, 0, 2) or UDim2.fromOffset(3, 22)
     end
+    positionTabIndicator(false)
 
     footer.Size = UDim2.new(1, -24, 0, footerHeight)
     UI.dryRunBtn.Size = stackActions and UDim2.new(0.5, -14, 0, 40) or UDim2.fromOffset(142, 42)
@@ -891,12 +970,18 @@ end
 addConnection(header.InputBegan, function(input)
     if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
     local originPos = input.Position
-    local start = main.AbsolutePosition - root.AbsolutePosition + main.AbsoluteSize / 2
+    local start
     capture(input, function(pos)
-        if S.disposed then return end
-        local x = start.X + pos.X - originPos.X
-        local y = start.Y + pos.Y - originPos.Y
-        local position = clampWindowPosition(x, y, main.AbsoluteSize.X, main.AbsoluteSize.Y)
+        if S.disposed or not S.visible then return end
+        local delta = pos - originPos
+        if not start then
+            if delta.Magnitude < 3 then return end
+            if tweens[main] then layoutWindow() end
+            cancelAnimation(windowScale)
+            windowScale.Scale = 1
+            start = main.AbsolutePosition - root.AbsolutePosition + Vector2.new(main.Size.X.Offset / 2, 0)
+        end
+        local position = clampWindowPosition(start.X + delta.X, start.Y + delta.Y, main.Size.X.Offset, main.Size.Y.Offset)
         S.windowPosition = Vector2.new(position.X.Offset, position.Y.Offset)
         main.Position = position
     end)
@@ -930,19 +1015,55 @@ local function controlCard(parent, height, flat)
     return card
 end
 
+local function bindControlFeedback(control, outline, restingColor)
+    local hovered, focused, held = false, false, false
+    local function repaint()
+        if not control.Selectable then held = false end
+        local color = restingColor
+        if control.Selectable and (hovered or focused) then color = C.surfaceHover end
+        if held then color = C.accentSurface end
+        animate(control, { BackgroundColor3 = color }, held and 0.10 or 0.18)
+        animate(outline, { Color = focused and control.Selectable and C.focus or C.border }, 0.18)
+    end
+    addConnection(control.MouseEnter, function()
+        hovered = true
+        repaint()
+    end)
+    addConnection(control.MouseLeave, function()
+        hovered = false
+        held = false
+        repaint()
+    end)
+    addConnection(control.MouseButton1Down, function()
+        held = true
+        repaint()
+    end)
+    addConnection(control.MouseButton1Up, function()
+        held = false
+        repaint()
+    end)
+    addConnection(control.SelectionGained, function()
+        focused = true
+        repaint()
+    end)
+    addConnection(control.SelectionLost, function()
+        focused = false
+        repaint()
+    end)
+    addConnection(control:GetPropertyChangedSignal("Selectable"), repaint)
+end
+
 local function controlButton(parent, text, position, size, textSize)
     local control = button(parent, text, position, size, C.card, C.text, textSize)
     control.AutoButtonColor = false
-    local outline = stroke(control)
-    addConnection(control.MouseEnter, function()
-        if control.Selectable then
-            control.BackgroundColor3 = C.surfaceHover
-        end
-    end)
-    addConnection(control.MouseLeave, function() control.BackgroundColor3 = C.card end)
-    addConnection(control.SelectionGained, function() outline.Color = C.focus end)
-    addConnection(control.SelectionLost, function() outline.Color = C.border end)
+    bindControlFeedback(control, stroke(control), C.card)
     return control
+end
+
+local function revealValue(value)
+    cancelAnimation(value)
+    value.TextTransparency = 0.34
+    animate(value, { TextTransparency = 0 }, 0.24)
 end
 
 local function switchIndicator(parent, position, accent)
@@ -959,28 +1080,40 @@ local function switchIndicator(parent, position, accent)
         Size = UDim2.fromOffset(48, 24),
     }, indicator)
     corner(track, 20)
+    local halo = stroke(track, accent, 1, 1)
     local dot = new("Frame", {
         BackgroundColor3 = C.muted,
         BorderSizePixel = 0,
+        AnchorPoint = Vector2.new(0.5, 0.5),
         Size = UDim2.fromOffset(16, 16),
-        Position = UDim2.fromOffset(4, 4),
+        Position = UDim2.fromOffset(12, 12),
     }, track)
     corner(dot, 10)
+    local lastState
     return function(on, animated)
+        if lastState == on then return end
+        lastState = on
         status.Text = on and "ON" or "OFF"
-        status.TextColor3 = on and accent or C.muted
-        local propsTrack = { BackgroundColor3 = on and accent or C.border }
-        local propsDot = {
-            BackgroundColor3 = on and C.onAccent or C.muted,
-            Position = UDim2.fromOffset(on and 28 or 4, 4),
-        }
+        local textColor = on and accent or C.muted
+        local fillColor = on and accent or C.border
+        local dotColor = on and C.onAccent or C.muted
+        local dotPosition = UDim2.fromOffset(on and 36 or 12, 12)
+        local haloFade = on and 0.6 or 1
         if animated then
-            animate(track, propsTrack)
-            animate(dot, propsDot)
+            animate(status, { TextColor3 = textColor }, 0.19)
+            animate(track, { BackgroundColor3 = fillColor }, 0.20)
+            animate(halo, { Transparency = haloFade }, 0.23)
+            animate(dot, { BackgroundColor3 = dotColor, Position = dotPosition }, 0.25)
         else
-            track.BackgroundColor3 = propsTrack.BackgroundColor3
-            dot.BackgroundColor3 = propsDot.BackgroundColor3
-            dot.Position = propsDot.Position
+            cancelAnimation(status)
+            cancelAnimation(track)
+            cancelAnimation(halo)
+            cancelAnimation(dot)
+            status.TextColor3 = textColor
+            track.BackgroundColor3 = fillColor
+            halo.Transparency = haloFade
+            dot.BackgroundColor3 = dotColor
+            dot.Position = dotPosition
         end
     end
 end
@@ -1025,10 +1158,7 @@ local function makeToggle(parent, title, description, read, write, opts)
         paintSwitch(read() == true, animated)
     end
 
-    addConnection(row.MouseEnter, function() row.BackgroundColor3 = C.surfaceHover end)
-    addConnection(row.MouseLeave, function() row.BackgroundColor3 = C.raised end)
-    addConnection(row.SelectionGained, function() outline.Color = C.focus end)
-    addConnection(row.SelectionLost, function() outline.Color = C.border end)
+    bindControlFeedback(row, outline, C.raised)
     repaint(false)
     table.insert(repainters, function() repaint(false) end)
     addConnection(row.Activated, function()
@@ -1076,6 +1206,14 @@ local function makeSlider(parent, title, lo, hi, step, read, write, formatValue,
     local function isEnabled()
         return not opts.isEnabled or opts.isEnabled()
     end
+    local hovered = false
+    local function emphasizeThumb(emphasized)
+        local diameter = emphasized and 19 or 16
+        animate(thumb, {
+            Size = UDim2.fromOffset(diameter, diameter),
+            BackgroundColor3 = emphasized and C.focus or C.text,
+        }, 0.17)
+    end
     local function paint()
         local value = read()
         local display = value
@@ -1087,6 +1225,10 @@ local function makeSlider(parent, title, lo, hi, step, read, write, formatValue,
         valueLabel.Text = enabled and formatValue(display) or (opts.disabledText and opts.disabledText() or "Global")
         valueLabel.TextColor3 = enabled and C.focus or C.muted
         hit.Active = enabled
+        if not enabled and hovered then
+            hovered = false
+            emphasizeThumb(false)
+        end
         local opacity = enabled and 0 or 0.55
         fill.BackgroundTransparency = opacity
         thumb.BackgroundTransparency = opacity
@@ -1094,6 +1236,18 @@ local function makeSlider(parent, title, lo, hi, step, read, write, formatValue,
     paint()
     table.insert(repainters, paint)
 
+    addConnection(hit.MouseEnter, function()
+        if isEnabled() then
+            hovered = true
+            emphasizeThumb(true)
+        end
+    end)
+    addConnection(hit.MouseLeave, function()
+        if hovered then
+            hovered = false
+            emphasizeThumb(false)
+        end
+    end)
     addConnection(hit.InputBegan, function(input)
         if not isEnabled() then return end
         local changedDuring = false
@@ -1144,6 +1298,7 @@ local function makeStepper(parent, caption, lo, hi, read, write, opts)
         if updated ~= read() then
             write(updated)
             paint()
+            revealValue(valueLbl)
             onConfigCommit(opts.invalidateSummary == true)
         end
     end
@@ -1172,16 +1327,20 @@ local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
         valLbl.Text = tostring(getLabel())
     end
     table.insert(repainters, paint)
-    addConnection(prevBtn.Activated, function()
-        onStep(-1)
+    local function stepValue(delta)
+        local previous = valLbl.Text
+        onStep(delta)
         paint()
+        if valLbl.Text ~= previous then
+            cancelAnimation(valLbl)
+            valLbl.Position = UDim2.fromOffset(50 + delta * 6, 0)
+            valLbl.TextTransparency = 0.34
+            animate(valLbl, { Position = UDim2.fromOffset(50, 0), TextTransparency = 0 }, 0.24)
+        end
         if opts.commit ~= false then onConfigCommit(false) end
-    end)
-    addConnection(nextBtn.Activated, function()
-        onStep(1)
-        paint()
-        if opts.commit ~= false then onConfigCommit(false) end
-    end)
+    end
+    addConnection(prevBtn.Activated, function() stepValue(-1) end)
+    addConnection(nextBtn.Activated, function() stepValue(1) end)
     return card, paint, subLbl
 end
 
@@ -1228,6 +1387,7 @@ local function makeWaveRuleCard(parent, title, desc, readOn, writeOn, readWave, 
         if nxt ~= readWave() then
             writeWave(nxt)
             paint(false)
+            revealValue(wVal)
             onConfigCommit(false)
         end
     end
@@ -1256,9 +1416,13 @@ local function makeTextInputCard(parent, title, placeholder, read, write)
         end
     end
     table.insert(repainters, paint)
-    addConnection(box.Focused, function() outline.Color = C.focus end)
+    addConnection(box.Focused, function()
+        animate(outline, { Color = C.focus }, 0.19)
+        animate(box, { BackgroundColor3 = C.surfaceHover }, 0.19)
+    end)
     addConnection(box.FocusLost, function()
-        outline.Color = C.border
+        animate(outline, { Color = C.border }, 0.19)
+        animate(box, { BackgroundColor3 = C.card }, 0.19)
         local cleaned = tostring(box.Text or ""):match("^%s*(.-)%s*$") or ""
         box.Text = cleaned
         if read() ~= cleaned then
@@ -2092,20 +2256,32 @@ buildSlotsTab()
 buildConfigTab()
 
 local function selectTab(which)
+    local previous = S.currentTab
     S.currentTab = which
-    for i = 1, #tabTitles do
-        tabPages[i].Visible = (i == which)
-        tabIndicators[i].Visible = (i == which)
-        animate(tabButtons[i], {
-            BackgroundColor3 = i == which and C.accentSurface or C.header,
-            TextColor3 = i == which and C.purple or C.muted,
-        }, 0.16)
+    if previous ~= which then
+        local outgoing, incoming = tabPages[previous], tabPages[which]
+        outgoing.Visible = false
+        cancelAnimation(outgoing)
+        outgoing.Position = pagePosition
+
+        local offset = which > previous and 26 or -26
+        incoming.Position = pagePosition + UDim2.fromOffset(offset, 0)
+        incoming.Visible = true
+        animate(incoming, { Position = pagePosition }, 0.28)
+        cancelAnimation(tabFade)
+        tabFade.BackgroundTransparency = 0.66
+        animate(tabFade, { BackgroundTransparency = 1 }, 0.24)
+        positionTabIndicator(true)
+
+        animate(tabButtons[previous], { BackgroundColor3 = C.header, TextColor3 = C.muted }, 0.23)
+        animate(tabButtons[which], { BackgroundColor3 = C.accentSurface, TextColor3 = C.purple }, 0.23)
     end
     if which == 1 then refreshCatalog() end
     if which == 4 then refreshSlots() end
 end
 
 for i, btn in ipairs(tabButtons) do
+    addButtonFeedback(btn)
     addConnection(btn.Activated, function() selectTab(i) end)
 end
 
@@ -2123,6 +2299,7 @@ local dialog = new("Frame", {
     AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
     Size = UDim2.new(1, -24, 1, -24), ZIndex = 21,
 }, overlay)
+local dialogScale = new("UIScale", { Name = "DialogScale" }, dialog)
 new("UISizeConstraint", { MaxSize = Vector2.new(560, 420) }, dialog)
 corner(dialog, 14)
 stroke(dialog)
@@ -2186,11 +2363,29 @@ local function clearPreview()
     previewList.CanvasPosition = Vector2.zero
 end
 
-local function openPreview()
-    overlay.Visible = true
+local function setPreviewVisible(show)
+    if S.modalOpen == show then return end
+    S.modalOpen = show
+    dialog.Interactable = show
+    if show then
+        if not overlay.Visible then
+            dialogScale.Scale = 0.90
+            overlay.BackgroundTransparency = 1
+            overlay.Visible = true
+        end
+        animate(dialogScale, { Scale = 1 }, 0.32)
+        animate(overlay, { BackgroundTransparency = 0.38 }, 0.24)
+    else
+        animate(dialogScale, { Scale = 0.94 }, 0.18, nil, Enum.EasingDirection.In)
+        animate(overlay, { BackgroundTransparency = 1 }, 0.18, function()
+            overlay.Visible = false
+        end, Enum.EasingDirection.In)
+    end
 end
 
-addConnection(closePreview.Activated, function() overlay.Visible = false end)
+addButtonFeedback(closePreview)
+addButtonFeedback(modal3DBtn)
+addConnection(closePreview.Activated, function() setPreviewVisible(false) end)
 addConnection(modal3DBtn.Activated, function()
     if not AutoPlace or type(AutoPlace.ShowPreview3D) ~= "function" then
         showMessage("3D Preview unavailable")
@@ -2218,7 +2413,7 @@ end)
 
 local function runDryRun()
     if not AutoPlace then
-        openPreview()
+        setPreviewVisible(true)
         clearPreview()
         previewMeta.Text = "ENGINE UNAVAILABLE"
         appendPreviewLine("Load AutoPlacement.luau before testing", "", true)
@@ -2226,10 +2421,10 @@ local function runDryRun()
         return
     end
     if S.previewBusy then
-        openPreview()
+        setPreviewVisible(true)
         return
     end
-    openPreview()
+    setPreviewVisible(true)
     clearPreview()
     if not matchAvailable() then
         previewMeta.Text = "MATCH DATA NOT READY"
@@ -2338,21 +2533,39 @@ end
 -- ============================================================================
 -- FOOTER QUICK ACTIONS & WINDOW VISIBILITY
 -- ============================================================================
+for _, control in ipairs({ UI.dryRunBtn, UI.footer3DBtn, UI.pill, UI.hideButton, UI.minimizeButton }) do
+    addButtonFeedback(control)
+end
 addConnection(UI.dryRunBtn.Activated, runDryRun)
 addConnection(UI.footer3DBtn.Activated, function() toggle3DPreview() end)
 
 local function setVisible(show)
+    if S.visible == show then return end
     S.visible = show
-    main.Visible = show
-    UI.pill.Visible = not show
-    if not show then overlay.Visible = false end
+    main.Interactable = show
+    if show then
+        UI.pill.Visible = false
+        if not main.Visible then
+            windowScale.Scale = 0.90
+            main.Visible = true
+        end
+        animate(windowScale, { Scale = 1 }, 0.34)
+    else
+        if S.modalOpen then setPreviewVisible(false) end
+        animate(windowScale, { Scale = 0.94 }, 0.18, function()
+            main.Visible = false
+            pillScale.Scale = 0.88
+            UI.pill.Visible = true
+            animate(pillScale, { Scale = 1 }, 0.24)
+        end, Enum.EasingDirection.In)
+    end
 end
 addConnection(UI.pill.Activated, function() setVisible(true) end)
 addConnection(UI.hideButton.Activated, function() setVisible(false) end)
 addConnection(UI.minimizeButton.Activated, function()
     S.minimized = not S.minimized
     UI.minimizeButton.Text = S.minimized and "+" or "−"
-    layoutWindow()
+    layoutWindow(true)
 end)
 addConnection(UserInputService.InputBegan, function(input)
     if input.KeyCode == Enum.KeyCode.RightControl and not UserInputService:GetFocusedTextBox() then
@@ -2467,6 +2680,7 @@ local function cleanup()
     for _, conn in ipairs(chipConnections) do pcall(function() conn:Disconnect() end) end
     table.clear(chipConnections)
     for _, tween in pairs(tweens) do pcall(function() tween:Cancel() end) end
+    table.clear(tweens)
     if root then pcall(function() root:Destroy() end) end
     if ENV._AP_UI_CLEANUP == cleanup then ENV._AP_UI_CLEANUP = nil end
 end
@@ -2476,6 +2690,7 @@ addConnection(root.Destroying, cleanup)
 refreshCatalog()
 refreshHeader()
 updateFooterButtons()
+setVisible(true)
 
 if not AutoPlace and not AutoMain then
     showMessage("Engines missing; see output")

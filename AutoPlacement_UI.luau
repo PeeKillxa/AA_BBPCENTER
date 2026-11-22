@@ -173,23 +173,27 @@ local DIFFS = { "Normal", "Hard", "Nightmare" }
 local TARGETS = { "Default", "First", "Last", "Strongest", "Closest", "Boss" }
 
 local C = {
-    base = Color3.fromRGB(12, 13, 18),
-    card = Color3.fromRGB(21, 23, 34),
-    header = Color3.fromRGB(17, 19, 28),
-    raised = Color3.fromRGB(29, 31, 46),
-    border = Color3.fromRGB(39, 42, 58),
-    purple = Color3.fromRGB(168, 85, 247),
-    cyan = Color3.fromRGB(56, 189, 248),
-    text = Color3.fromRGB(235, 239, 252),
-    muted = Color3.fromRGB(150, 156, 179),
-    dim = Color3.fromRGB(108, 114, 137),
-    green = Color3.fromRGB(74, 222, 128),
-    red = Color3.fromRGB(248, 113, 113),
-    gold = Color3.fromRGB(250, 204, 21),
+    base = Color3.fromRGB(15, 19, 27),
+    card = Color3.fromRGB(24, 30, 41),
+    header = Color3.fromRGB(19, 24, 34),
+    raised = Color3.fromRGB(35, 44, 60),
+    surfaceHover = Color3.fromRGB(44, 55, 74),
+    border = Color3.fromRGB(51, 63, 80),
+    purple = Color3.fromRGB(175, 176, 255),
+    focus = Color3.fromRGB(192, 193, 255),
+    accentSurface = Color3.fromRGB(47, 48, 78),
+    onAccent = Color3.fromRGB(20, 22, 47),
+    cyan = Color3.fromRGB(132, 221, 230),
+    text = Color3.fromRGB(242, 245, 253),
+    muted = Color3.fromRGB(180, 193, 213),
+    dim = Color3.fromRGB(151, 165, 188),
+    green = Color3.fromRGB(124, 227, 175),
+    red = Color3.fromRGB(255, 152, 162),
+    gold = Color3.fromRGB(251, 210, 126),
 }
 local FONT = Enum.Font.GothamMedium
 local BOLD = Enum.Font.GothamBold
-local WIDTH, HEIGHT, MINI_HEIGHT = 620, 436, 65
+local WIDTH, HEIGHT = 860, 600
 
 local S = {
     disposed = false,
@@ -265,7 +269,7 @@ end
 
 local function button(parent, text, position, size, bg, textColor, textSize)
     local b = new("TextButton", {
-        AutoButtonColor = false,
+        AutoButtonColor = true,
         BackgroundColor3 = bg or C.raised,
         BorderSizePixel = 0,
         Position = position,
@@ -274,6 +278,7 @@ local function button(parent, text, position, size, bg, textColor, textSize)
         TextColor3 = textColor or C.text,
         TextSize = textSize or 12,
         Font = BOLD,
+        TextTruncate = Enum.TextTruncate.AtEnd,
     }, parent)
     corner(b, 8)
     return b
@@ -479,131 +484,190 @@ local main = new("Frame", {
     Size = UDim2.fromOffset(WIDTH, HEIGHT),
     ClipsDescendants = true,
 }, root)
-corner(main, 12)
-stroke(main, C.border, 1.2)
-local mainScale = new("UIScale", { Scale = 1 }, main)
-local function adaptScale()
-    local camera = workspace.CurrentCamera
-    local vp = camera and camera.ViewportSize
-    if vp then
-        mainScale.Scale = math.min(1, (vp.X - 24) / WIDTH, (vp.Y - 24) / HEIGHT)
-    end
-end
-adaptScale()
-
-local accentLine = new("Frame", {
-    BackgroundColor3 = C.purple, BorderSizePixel = 0,
-    Size = UDim2.new(1, 0, 0, 2), ZIndex = 2,
-}, main)
-new("UIGradient", { Color = ColorSequence.new({
-    ColorSequenceKeypoint.new(0, C.purple),
-    ColorSequenceKeypoint.new(1, C.cyan),
-}) }, accentLine)
+corner(main, 16)
+stroke(main, C.border)
 
 local header = new("Frame", {
     Name = "TitleBar", BackgroundColor3 = C.header,
-    BorderSizePixel = 0, Position = UDim2.fromOffset(0, 2),
-    Size = UDim2.new(1, 0, 0, 62), Active = true,
+    BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 68), Active = true,
 }, main)
-label(header, "ANIME  /  AUTO HUB", { 16, 9, 0, 206, 0, 23 }, 15, C.text, BOLD)
-label(header, "MAIN & PLACEMENT CONTROL CENTER", { 17, 34, 0, 210, 0, 16 }, 9, C.dim, FONT)
+corner(header, 16)
+new("Frame", {
+    BackgroundColor3 = C.header, BorderSizePixel = 0,
+    Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromScale(1, 0.5),
+}, header)
+local monogram = label(header, "AA", { 16, 14, 0, 40, 0, 40 }, 16, C.onAccent, BOLD, Enum.TextXAlignment.Center)
+monogram.BackgroundTransparency = 0
+monogram.BackgroundColor3 = C.purple
+corner(monogram, 11)
+label(header, "Auto Hub", { 68, 10, 0, 132, 0, 28 }, 22, C.text, BOLD)
+label(header, "Anime Adventures", { 69, 38, 0, 131, 0, 16 }, 11, C.muted, FONT)
+new("Frame", {
+    BackgroundColor3 = C.border, BorderSizePixel = 0,
+    Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1),
+}, header)
 
 UI.statusBadge = new("Frame", {
-    BackgroundColor3 = C.raised, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(230, 17), Size = UDim2.fromOffset(110, 28),
+    Name = "EngineStatus", BackgroundColor3 = C.raised, BorderSizePixel = 0,
+    Size = UDim2.fromOffset(126, 36),
 }, header)
-corner(UI.statusBadge, 8)
+corner(UI.statusBadge, 9)
 UI.statusDot = new("Frame", {
     BackgroundColor3 = C.dim, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(10, 11), Size = UDim2.fromOffset(6, 6),
+    Position = UDim2.fromOffset(10, 14), Size = UDim2.fromOffset(8, 8),
 }, UI.statusBadge)
-corner(UI.statusDot, 8)
-UI.statusLabel = label(UI.statusBadge, "Idle", { 22, 2, 0, 82, 0, 24 }, 11, C.muted, BOLD)
+corner(UI.statusDot, 4)
+UI.statusLabel = label(UI.statusBadge, "Idle", { 25, 0, 1, -31, 1, 0 }, 12, C.muted, BOLD)
 
-UI.yenLabel = label(header, "¥ 0", { 350, 12, 0, 105, 0, 24 }, 14, C.text, BOLD)
-label(header, "AVAILABLE YEN", { 351, 35, 0, 105, 0, 15 }, 9, C.dim, FONT)
-UI.spotCountLabel = label(header, "— SPOTS", { 464, 11, 0, 112, 0, 23 }, 12, C.cyan, BOLD)
-UI.spotDetailLabel = label(header, "G —  /  H —  /  P —", { 464, 34, 0, 112, 0, 16 }, 9, C.dim, FONT)
+local yen = new("Frame", { BackgroundTransparency = 1 }, header)
+UI.yenLabel = label(yen, "¥ 0", { 0, 0, 1, 0, 0, 22 }, 15, C.text, BOLD)
+label(yen, "Available yen", { 0, 22, 1, 0, 0, 14 }, 10, C.muted)
+local spots = new("Frame", { BackgroundTransparency = 1 }, header)
+UI.spotCountLabel = label(spots, "Spots  —", { 0, 0, 1, 0, 0, 22 }, 14, C.cyan, BOLD)
+UI.spotDetailLabel = label(spots, "G — / H — / P —", { 0, 22, 1, 0, 0, 14 }, 10, C.muted)
 
-UI.minimizeButton = button(header, "−", UDim2.fromOffset(585, 4), UDim2.fromOffset(27, 24), C.raised, C.muted, 18)
-UI.minimizeButton.ZIndex = 3
+UI.minimizeButton = button(header, "−", UDim2.new(1, -84, 0, 16), UDim2.fromOffset(32, 36), C.raised, C.text, 19)
+UI.minimizeButton.Name = "Minimize"
+UI.hideButton = button(header, "×", UDim2.new(1, -46, 0, 16), UDim2.fromOffset(32, 36), C.raised, C.text, 19)
+UI.hideButton.Name = "HideHub"
 
-local body = new("Frame", {
-    BackgroundTransparency = 1, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(0, 66), Size = UDim2.new(1, 0, 1, -66),
-}, main)
-
+local body = new("Frame", { Name = "Workspace", BackgroundTransparency = 1, BorderSizePixel = 0 }, main)
 local sidebar = new("Frame", {
-    BackgroundColor3 = C.card, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(12, 10), Size = UDim2.fromOffset(152, 276),
+    Name = "Navigation", BackgroundColor3 = C.header, BorderSizePixel = 0,
 }, body)
-corner(sidebar, 10)
+corner(sidebar, 12)
 stroke(sidebar)
-label(sidebar, "WORKSPACE", { 13, 10, 0, 124, 0, 18 }, 10, C.dim, BOLD)
-label(sidebar, "RCTRL  ·  SHOW/HIDE", { 13, 250, 0, 126, 0, 18 }, 9, C.dim, FONT)
+local keyboardHint = label(sidebar, "Right Ctrl to show or hide", { 14, 0, 1, -24, 0, 20 }, 10, C.dim)
+keyboardHint.AnchorPoint = Vector2.new(0, 1)
+keyboardHint.Position = UDim2.new(0, 14, 1, -12)
 
 local pane = new("Frame", {
-    Name = "ContentPane", BackgroundColor3 = C.card, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(174, 10), Size = UDim2.fromOffset(434, 276),
+    Name = "ContentPane", BackgroundColor3 = C.header, BorderSizePixel = 0,
     ClipsDescendants = true,
 }, body)
-corner(pane, 10)
+corner(pane, 12)
 stroke(pane)
 
 local footer = new("Frame", {
-    BackgroundColor3 = C.header, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(12, 296), Size = UDim2.fromOffset(596, 60),
+    Name = "Actions", BackgroundColor3 = C.header, BorderSizePixel = 0,
+    AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -12),
 }, body)
-corner(footer, 9)
+corner(footer, 12)
 stroke(footer)
 
-UI.dryRunBtn = button(footer, "◎  DRY RUN TEST", UDim2.fromOffset(8, 8), UDim2.fromOffset(185, 44), C.purple, Color3.new(1, 1, 1), 12)
-UI.footer3DBtn = button(footer, "◎  SHOW 3D", UDim2.fromOffset(201, 8), UDim2.fromOffset(132, 44), C.raised, C.cyan, 12)
-stroke(UI.footer3DBtn, C.cyan, 1, 0.35)
-UI.footerHint = label(footer, "Ready — toggle features directly", { 345, 8, 0, 242, 0, 44 }, 10, C.muted, FONT)
+UI.dryRunBtn = button(footer, "Dry run preview", UDim2.fromOffset(10, 10), UDim2.fromOffset(142, 42), C.purple, C.onAccent, 13)
+UI.dryRunBtn.Name = "DryRun"
+UI.footer3DBtn = button(footer, "Show 3D", UDim2.fromOffset(160, 10), UDim2.fromOffset(114, 42), C.raised, C.cyan, 13)
+UI.footer3DBtn.Name = "Preview3D"
+stroke(UI.footer3DBtn)
+UI.footerHint = label(footer, "Ready", { 290, 8, 1, -302, 0, 46 }, 12, C.muted)
+UI.footerHint.Name = "Feedback"
 UI.footerHint.TextWrapped = true
-UI.footerHint.TextTruncate = Enum.TextTruncate.None
 
-UI.pill = button(root, "AP", UDim2.new(1, -66, 0.55, 0), UDim2.fromOffset(49, 37), C.purple, Color3.new(1, 1, 1), 14)
+UI.pill = button(root, "Open Auto Hub", UDim2.new(1, -130, 0.55, 0), UDim2.fromOffset(118, 40), C.purple, C.onAccent, 12)
+UI.pill.Name = "OpenHub"
 UI.pill.Visible = false
-stroke(UI.pill, C.border)
+stroke(UI.pill, C.focus)
 
-local tabTitles = { "Main & Join", "Placement", "Match & Buffs", "Unit Slots (1–6)", "Config & Auto" }
-local tabIcons = { "▶", "◎", "⚙", "▦", "•" }
-local tabButtons, tabPages = {}, {}
+local tabTitles = { "Lobby & Join", "Placement", "Match & Buffs", "Unit Slots", "Settings" }
+local compactTitles = { "Lobby", "Place", "Match", "Units", "Settings" }
+local tabButtons, tabPages, tabIndicators = {}, {}, {}
 
-for i = 1, #tabTitles do
-    local b = button(
-        sidebar,
-        tabIcons[i] .. "  " .. tabTitles[i],
-        UDim2.fromOffset(8, 34 + (i - 1) * 42),
-        UDim2.fromOffset(136, 36),
-        i == 1 and C.raised or C.card,
-        i == 1 and C.text or C.muted,
-        11
-    )
-    b.TextXAlignment = Enum.TextXAlignment.Left
-    new("UIPadding", { PaddingLeft = UDim.new(0, 10) }, b)
+for i, title in ipairs(tabTitles) do
+    local b = button(sidebar, title, UDim2.fromOffset(0, 0), UDim2.fromOffset(0, 0),
+        i == 1 and C.accentSurface or C.header, i == 1 and C.purple or C.muted, 13)
+    b.Name = "Navigate" .. i
+    b.LayoutOrder = i
     tabButtons[i] = b
+    tabIndicators[i] = new("Frame", {
+        Name = "SelectedIndicator", BackgroundColor3 = C.purple, BorderSizePixel = 0, Visible = i == 1,
+    }, b)
+    corner(tabIndicators[i], 2)
+    new("UIPadding", {}, b)
 
     local scroll = new("ScrollingFrame", {
         Name = "Tab" .. i,
         BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(5, 6), Size = UDim2.new(1, -10, 1, -12),
-        ScrollBarThickness = 3, ScrollBarImageColor3 = C.purple,
-        ScrollingDirection = Enum.ScrollingDirection.Y,
+        Position = UDim2.fromOffset(4, 4), Size = UDim2.new(1, -8, 1, -8),
+        ScrollBarThickness = 5, ScrollBarImageColor3 = C.dim,
+        ScrollingDirection = Enum.ScrollingDirection.Y, VerticalScrollBarInset = Enum.ScrollBarInset.Always,
         CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
         Visible = i == 1,
     }, pane)
     new("UIPadding", {
-        PaddingLeft = UDim.new(0, 5), PaddingRight = UDim.new(0, 8),
-        PaddingTop = UDim.new(0, 4), PaddingBottom = UDim.new(0, 10),
+        PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
+        PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 12),
     }, scroll)
     new("UIListLayout", {
-        Padding = UDim.new(0, 7), SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
     }, scroll)
     tabPages[i] = scroll
 end
+
+local function clampWindowPosition(x, y, width, height)
+    local viewport = root.AbsoluteSize
+    local halfWidth, halfHeight = width / 2, height / 2
+    return UDim2.fromOffset(
+        math.clamp(x, halfWidth, math.max(halfWidth, viewport.X - halfWidth)),
+        math.clamp(y, halfHeight, math.max(halfHeight, viewport.Y - halfHeight))
+    )
+end
+
+local function layoutWindow()
+    local viewport = root.AbsoluteSize
+    local width = math.max(1, math.min(WIDTH, viewport.X - 20))
+    local height = math.max(1, math.min(HEIGHT, viewport.Y - 20))
+    local stackMetrics = width < 660
+    local horizontalTabs = stackMetrics or height < 420
+    local stackActions = width < 496
+    local headerHeight = stackMetrics and 104 or 68
+    local footerHeight = stackActions and 88 or 62
+    local windowHeight = S.minimized and headerHeight or height
+    main.Size = UDim2.fromOffset(width, windowHeight)
+    if S.windowPosition then
+        main.Position = clampWindowPosition(S.windowPosition.X, S.windowPosition.Y, width, windowHeight)
+    end
+
+    header.Size = UDim2.new(1, 0, 0, headerHeight)
+    body.Position = UDim2.fromOffset(0, headerHeight)
+    body.Size = UDim2.new(1, 0, 1, -headerHeight)
+    body.Visible = not S.minimized
+
+    UI.statusBadge.Position = stackMetrics and UDim2.fromOffset(16, 60) or UDim2.new(1, -429, 0, 16)
+    UI.statusBadge.Size = stackMetrics and UDim2.new(0.33, -16, 0, 36) or UDim2.fromOffset(126, 36)
+    yen.Position = stackMetrics and UDim2.new(0.33, 12, 0, 60) or UDim2.new(1, -282, 0, 16)
+    yen.Size = stackMetrics and UDim2.new(0.28, -12, 0, 36) or UDim2.fromOffset(88, 36)
+    spots.Position = stackMetrics and UDim2.new(0.61, 8, 0, 60) or UDim2.new(1, -180, 0, 16)
+    spots.Size = stackMetrics and UDim2.new(0.39, -24, 0, 36) or UDim2.fromOffset(88, 36)
+
+    sidebar.Position = UDim2.fromOffset(12, 12)
+    sidebar.Size = horizontalTabs and UDim2.new(1, -24, 0, 48) or UDim2.new(0, 164, 1, -footerHeight - 34)
+    pane.Position = horizontalTabs and UDim2.fromOffset(12, 70) or UDim2.fromOffset(188, 12)
+    pane.Size = horizontalTabs and UDim2.new(1, -24, 1, -footerHeight - 92) or UDim2.new(1, -200, 1, -footerHeight - 34)
+    keyboardHint.Visible = not horizontalTabs and height >= 455
+    for i, b in ipairs(tabButtons) do
+        b.Text = stackMetrics and compactTitles[i] or tabTitles[i]
+        b.TextSize = stackMetrics and 12 or 13
+        b.TextXAlignment = horizontalTabs and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
+        b.UIPadding.PaddingLeft = UDim.new(0, horizontalTabs and 0 or 18)
+        b.Position = horizontalTabs and UDim2.new((i - 1) / #tabButtons, 4, 0, 4)
+            or UDim2.fromOffset(8, 8 + (i - 1) * 49)
+        b.Size = horizontalTabs and UDim2.new(1 / #tabButtons, -8, 0, 40) or UDim2.new(1, -16, 0, 42)
+        -- The button's left padding also offsets the indicator.
+        tabIndicators[i].Position = horizontalTabs and UDim2.new(0.25, 0, 1, -4) or UDim2.fromOffset(-12, 10)
+        tabIndicators[i].Size = horizontalTabs and UDim2.new(0.5, 0, 0, 2) or UDim2.fromOffset(3, 22)
+    end
+
+    footer.Size = UDim2.new(1, -24, 0, footerHeight)
+    UI.dryRunBtn.Size = stackActions and UDim2.new(0.5, -14, 0, 40) or UDim2.fromOffset(142, 42)
+    UI.footer3DBtn.Position = stackActions and UDim2.new(0.5, 4, 0, 10) or UDim2.fromOffset(160, 10)
+    UI.footer3DBtn.Size = stackActions and UDim2.new(0.5, -14, 0, 40) or UDim2.fromOffset(114, 42)
+    UI.footerHint.Position = stackActions and UDim2.fromOffset(12, 52) or UDim2.fromOffset(290, 8)
+    UI.footerHint.Size = stackActions and UDim2.new(1, -24, 0, 32) or UDim2.new(1, -302, 0, 46)
+end
+
+layoutWindow()
+addConnection(root:GetPropertyChangedSignal("AbsoluteSize"), layoutWindow)
 
 local uiTasks = {}
 local function restoreUiCapability()
@@ -625,14 +689,14 @@ end
 local function setSummary(result)
     if not result then
         S.lastSummary = nil
-        UI.spotCountLabel.Text = "— SPOTS"
-        UI.spotDetailLabel.Text = "G —  /  H —  /  P —"
+        UI.spotCountLabel.Text = "Spots  —"
+        UI.spotDetailLabel.Text = "G — / H — / P —"
         return
     end
     S.lastSummary = result
-    UI.spotCountLabel.Text = prettyNumber(result.totalSpots) .. " SPOTS"
+    UI.spotCountLabel.Text = prettyNumber(result.totalSpots) .. " spots"
     UI.spotDetailLabel.Text = string.format(
-        "G %s  /  H %s  /  P %s",
+        "G %s / H %s / P %s",
         prettyNumber(result.groundSpots),
         prettyNumber(result.hillSpots),
         prettyNumber(result.plannedCount)
@@ -641,10 +705,10 @@ end
 
 local function updateFooterButtons()
     if UI.footer3DBtn then
-        UI.footer3DBtn.Text = S.preview3D and "×  CLEAR 3D" or "◎  SHOW 3D"
+        UI.footer3DBtn.Text = S.preview3D and "Clear 3D" or "Show 3D"
         animate(UI.footer3DBtn, {
-            BackgroundColor3 = S.preview3D and Color3.fromRGB(28, 45, 62) or C.raised,
-            TextColor3 = S.preview3D and Color3.new(1, 1, 1) or C.cyan,
+            BackgroundColor3 = S.preview3D and C.accentSurface or C.raised,
+            TextColor3 = S.preview3D and C.focus or C.cyan,
         }, 0.16)
     end
 end
@@ -683,6 +747,15 @@ local function scheduleAutoSave()
         if S.disposed or rev ~= S.saveRevision then return end
         saveConfigToDisk()
     end)
+end
+
+local function matchAvailable()
+    local src = ReplicatedStorage:FindFirstChild("src")
+    local endpoints = ReplicatedStorage:FindFirstChild("endpoints")
+    return workspace:FindFirstChild("_BASES") ~= nil
+        and workspace:FindFirstChild("_terrain") ~= nil
+        and src and src:FindFirstChild("Loader") ~= nil
+        and endpoints and endpoints:FindFirstChild("client_to_server") ~= nil
 end
 
 local function syncEnginesLive()
@@ -818,67 +891,147 @@ end
 addConnection(header.InputBegan, function(input)
     if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
     local originPos = input.Position
-    local startX = main.AbsolutePosition.X + main.AbsoluteSize.X / 2
-    local startY = main.AbsolutePosition.Y + main.AbsoluteSize.Y / 2
+    local start = main.AbsolutePosition - root.AbsolutePosition + main.AbsoluteSize / 2
     capture(input, function(pos)
         if S.disposed then return end
-        local vp = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize
-        local x = startX + (pos.X - originPos.X)
-        local y = startY + (pos.Y - originPos.Y)
-        if vp then
-            local halfW = main.AbsoluteSize.X / 2
-            local halfH = main.AbsoluteSize.Y / 2
-            x = math.clamp(x, halfW, math.max(halfW, vp.X - halfW))
-            y = math.clamp(y, halfH, math.max(halfH, vp.Y - halfH))
-        end
-        main.Position = UDim2.fromOffset(x, y)
+        local x = start.X + pos.X - originPos.X
+        local y = start.Y + pos.Y - originPos.Y
+        local position = clampWindowPosition(x, y, main.AbsoluteSize.X, main.AbsoluteSize.Y)
+        S.windowPosition = Vector2.new(position.X.Offset, position.Y.Offset)
+        main.Position = position
     end)
 end)
 
 -- Reusable Widget Builders
 local function section(parent, heading, detail)
-    local h = (detail and detail ~= "") and 38 or 36
-    local box = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, h) }, parent)
-    label(box, heading, { 6, 0, 1, -12, 0, 21 }, 13, C.text, BOLD)
-    if detail and detail ~= "" then
-        label(box, detail, { 6, 20, 1, -12, 0, 15 }, 10, C.dim, FONT)
+    local hasDetail = detail and detail ~= ""
+    local box = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -2, 0, hasDetail and 43 or 36),
+    }, parent)
+    label(box, heading, { 4, 1, 1, -8, 0, 21 }, 14, C.text, BOLD)
+    if hasDetail then
+        label(box, detail, { 4, 22, 1, -8, 0, 17 }, 11, C.muted)
     end
     return box
 end
 
-local function makeToggle(parent, title, description, read, write, opts)
-    opts = opts or {}
+local function controlCard(parent, height, flat)
     local card = new("Frame", {
-        BackgroundColor3 = C.raised, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 46),
+        BackgroundColor3 = C.raised,
+        BackgroundTransparency = flat and 1 or 0,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, -2, 0, height),
     }, parent)
-    corner(card, 8)
-    label(card, title, { 12, 5, 1, -86, 0, 19 }, 11, C.text, BOLD)
-    label(card, description or "", { 12, 24, 1, -86, 0, 15 }, 9, C.muted)
-    local track = button(card, "", UDim2.new(1, -55, 0, 12), UDim2.fromOffset(43, 23), C.border, C.text)
+    if not flat then
+        corner(card, 10)
+        stroke(card)
+    end
+    return card
+end
+
+local function controlButton(parent, text, position, size, textSize)
+    local control = button(parent, text, position, size, C.card, C.text, textSize)
+    control.AutoButtonColor = false
+    local outline = stroke(control)
+    addConnection(control.MouseEnter, function()
+        if control.Selectable then
+            control.BackgroundColor3 = C.surfaceHover
+        end
+    end)
+    addConnection(control.MouseLeave, function() control.BackgroundColor3 = C.card end)
+    addConnection(control.SelectionGained, function() outline.Color = C.focus end)
+    addConnection(control.SelectionLost, function() outline.Color = C.border end)
+    return control
+end
+
+local function switchIndicator(parent, position, accent)
+    local indicator = new("Frame", {
+        BackgroundTransparency = 1,
+        Position = position,
+        Size = UDim2.fromOffset(80, 24),
+    }, parent)
+    local status = label(indicator, "", { 0, 0, 0, 30, 0, 24 }, 10, C.muted, BOLD)
+    local track = new("Frame", {
+        BackgroundColor3 = C.border,
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(32, 0),
+        Size = UDim2.fromOffset(48, 24),
+    }, indicator)
     corner(track, 20)
     local dot = new("Frame", {
-        BackgroundColor3 = C.text, BorderSizePixel = 0,
-        Size = UDim2.fromOffset(17, 17),
-        Position = UDim2.fromOffset(3, 3),
+        BackgroundColor3 = C.muted,
+        BorderSizePixel = 0,
+        Size = UDim2.fromOffset(16, 16),
+        Position = UDim2.fromOffset(4, 4),
     }, track)
     corner(dot, 10)
-    local accent = opts.accent or C.purple
-    local function repaint(animated)
-        local on = read() == true
+    return function(on, animated)
+        status.Text = on and "ON" or "OFF"
+        status.TextColor3 = on and accent or C.muted
         local propsTrack = { BackgroundColor3 = on and accent or C.border }
-        local propsDot = { Position = UDim2.fromOffset(on and 23 or 3, 3) }
+        local propsDot = {
+            BackgroundColor3 = on and C.onAccent or C.muted,
+            Position = UDim2.fromOffset(on and 28 or 4, 4),
+        }
         if animated then
             animate(track, propsTrack)
             animate(dot, propsDot)
         else
             track.BackgroundColor3 = propsTrack.BackgroundColor3
+            dot.BackgroundColor3 = propsDot.BackgroundColor3
             dot.Position = propsDot.Position
         end
     end
+end
+
+local function makeToggle(parent, title, description, read, write, opts)
+    opts = opts or {}
+    local row = new("TextButton", {
+        Name = title,
+        AutomaticSize = Enum.AutomaticSize.Y,
+        AutoButtonColor = false,
+        BackgroundColor3 = C.raised,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, -2, 0, 64),
+        Text = title,
+        TextTransparency = 1,
+    }, parent)
+    corner(row, 10)
+    local outline = stroke(row)
+    local copy = new("Frame", {
+        AutomaticSize = Enum.AutomaticSize.Y,
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(14, 9),
+        Size = UDim2.new(1, -112, 0, 0),
+    }, row)
+    new("UIPadding", { PaddingBottom = UDim.new(0, 9) }, copy)
+    new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, copy)
+    local heading = label(copy, title, { 0, 0, 1, 0, 0, 18 }, 13, C.text, BOLD)
+    heading.AutomaticSize = Enum.AutomaticSize.Y
+    heading.TextWrapped = true
+    heading.TextTruncate = Enum.TextTruncate.None
+    heading.TextYAlignment = Enum.TextYAlignment.Top
+    if description and description ~= "" then
+        local note = label(copy, description, { 0, 0, 1, 0, 0, 15 }, 11, C.muted)
+        note.LayoutOrder = 1
+        note.AutomaticSize = Enum.AutomaticSize.Y
+        note.TextWrapped = true
+        note.TextTruncate = Enum.TextTruncate.None
+        note.TextYAlignment = Enum.TextYAlignment.Top
+    end
+    local paintSwitch = switchIndicator(row, UDim2.new(1, -94, 0.5, -12), opts.accent or C.purple)
+    local function repaint(animated)
+        paintSwitch(read() == true, animated)
+    end
+
+    addConnection(row.MouseEnter, function() row.BackgroundColor3 = C.surfaceHover end)
+    addConnection(row.MouseLeave, function() row.BackgroundColor3 = C.raised end)
+    addConnection(row.SelectionGained, function() outline.Color = C.focus end)
+    addConnection(row.SelectionLost, function() outline.Color = C.border end)
     repaint(false)
     table.insert(repainters, function() repaint(false) end)
-    addConnection(track.MouseButton1Click, function()
+    addConnection(row.Activated, function()
         local nextVal = not read()
         write(nextVal)
         repaint(true)
@@ -887,21 +1040,20 @@ local function makeToggle(parent, title, description, read, write, opts)
             onConfigCommit(opts.invalidateSummary == true)
         end
     end)
-    return card, repaint
+    return row, repaint
 end
 
 local function makeSlider(parent, title, lo, hi, step, read, write, formatValue, opts)
     opts = opts or {}
-    local card = new("Frame", {
-        BackgroundColor3 = C.raised, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, opts.height or 61),
-    }, parent)
-    corner(card, 8)
-    label(card, title, { 12, 5, 1, -108, 0, 20 }, 11, C.text, BOLD)
-    local valueLabel = label(card, "", { 0, 5, 1, -12, 0, 20 }, 11, C.cyan, BOLD, Enum.TextXAlignment.Right)
+    local card = controlCard(parent, opts.height or 65, opts.flat)
+    if not opts.hideTitle then
+        label(card, title, { 14, 8, 1, -126, 0, 20 }, 13, C.text, BOLD)
+    end
+    local valueLabel = label(card, "", { 0, 8, 0, 114, 0, 20 }, 12, C.focus, BOLD, Enum.TextXAlignment.Right)
+    valueLabel.Position = UDim2.new(1, -128, 0, 8)
     local back = new("Frame", {
         BackgroundColor3 = C.border, BorderSizePixel = 0,
-        Position = UDim2.new(0, 15, 0, 44), Size = UDim2.new(1, -30, 0, 5),
+        Position = UDim2.new(0, 20, 1, -17), Size = UDim2.new(1, -40, 0, 6),
     }, card)
     corner(back, 8)
     local fill = new("Frame", {
@@ -912,12 +1064,12 @@ local function makeSlider(parent, title, lo, hi, step, read, write, formatValue,
     local thumb = new("Frame", {
         BackgroundColor3 = C.text, BorderSizePixel = 0,
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(13, 13),
+        Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(16, 16),
     }, back)
     corner(thumb, 20)
     local hit = new("Frame", {
         BackgroundTransparency = 1, BorderSizePixel = 0, Active = true,
-        Position = UDim2.new(0, 7, 0, 31), Size = UDim2.new(1, -14, 0, 29),
+        Position = UDim2.new(0, 9, 1, -28), Size = UDim2.new(1, -18, 0, 28),
         ZIndex = 2,
     }, card)
 
@@ -931,8 +1083,11 @@ local function makeSlider(parent, title, lo, hi, step, read, write, formatValue,
         local t = math.clamp((display - lo) / math.max(0.0001, hi - lo), 0, 1)
         fill.Size = UDim2.fromScale(t, 1)
         thumb.Position = UDim2.fromScale(t, 0.5)
-        valueLabel.Text = isEnabled() and formatValue(display) or (opts.disabledText and opts.disabledText() or "GLOBAL")
-        local opacity = isEnabled() and 0 or 0.55
+        local enabled = isEnabled()
+        valueLabel.Text = enabled and formatValue(display) or (opts.disabledText and opts.disabledText() or "Global")
+        valueLabel.TextColor3 = enabled and C.focus or C.muted
+        hit.Active = enabled
+        local opacity = enabled and 0 or 0.55
         fill.BackgroundTransparency = opacity
         thumb.BackgroundTransparency = opacity
     end
@@ -967,15 +1122,22 @@ local function makeStepper(parent, caption, lo, hi, read, write, opts)
     opts = opts or {}
     local holder = new("Frame", {
         BackgroundTransparency = 1, BorderSizePixel = 0,
-        Size = UDim2.fromOffset(125, 29),
+        Size = UDim2.fromScale(1, 1),
     }, parent)
-    label(holder, caption, { 0, 0, 0, 44, 0, 27 }, 9, C.muted, BOLD)
-    local minus = button(holder, "−", UDim2.fromOffset(46, 2), UDim2.fromOffset(23, 24), C.border, C.text, 13)
-    local valueLbl = label(holder, tostring(read()), { 71, 1, 0, 26, 0, 26 }, 11, C.text, BOLD, Enum.TextXAlignment.Center)
-    local plus = button(holder, "+", UDim2.fromOffset(99, 2), UDim2.fromOffset(23, 24), C.border, C.text, 13)
+    label(holder, caption, { 0, 0, 1, 0, 0, 19 }, 11, C.muted, BOLD)
+    local minus = controlButton(holder, "−", UDim2.fromOffset(0, 22), UDim2.fromOffset(34, 32), 16)
+    local valueLbl = label(holder, tostring(read()), { 38, 22, 1, -76, 0, 32 }, 13, C.text, BOLD, Enum.TextXAlignment.Center)
+    local plus = controlButton(holder, "+", UDim2.new(1, -34, 0, 22), UDim2.fromOffset(34, 32), 16)
     local function paint()
-        valueLbl.Text = tostring(read())
+        local current = read()
+        local value = tonumber(current) or lo
+        valueLbl.Text = tostring(current)
+        minus.Selectable = value > lo
+        minus.TextColor3 = minus.Selectable and C.text or C.dim
+        plus.Selectable = value < hi
+        plus.TextColor3 = plus.Selectable and C.text or C.dim
     end
+    paint()
     table.insert(repainters, paint)
     local function alter(delta)
         local updated = math.clamp((tonumber(read()) or lo) + delta, lo, hi)
@@ -985,38 +1147,37 @@ local function makeStepper(parent, caption, lo, hi, read, write, opts)
             onConfigCommit(opts.invalidateSummary == true)
         end
     end
-    addConnection(minus.MouseButton1Click, function() alter(-1) end)
-    addConnection(plus.MouseButton1Click, function() alter(1) end)
+    addConnection(minus.Activated, function() alter(-1) end)
+    addConnection(plus.Activated, function() alter(1) end)
     return holder, paint
 end
 
 local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
     opts = opts or {}
-    local card = new("Frame", {
-        BackgroundColor3 = C.raised, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 46),
-    }, parent)
-    corner(card, 8)
-    label(card, title, { 12, 5, 0, 170, 0, 19 }, 11, C.text, BOLD)
-    local subLbl = label(card, subtitle or "", { 12, 24, 0, 170, 0, 15 }, 9, C.muted)
-    local prevBtn = button(card, "<", UDim2.new(1, -182, 0, 10), UDim2.fromOffset(26, 26), C.card, C.text, 12)
-    stroke(prevBtn)
-    local valLbl = label(card, tostring(getLabel()), { 0, 10, 1, -44, 0, 26 }, 11, opts.color or C.cyan, BOLD, Enum.TextXAlignment.Center)
-    valLbl.Position = UDim2.new(1, -152, 0, 10)
-    valLbl.Size = UDim2.fromOffset(112, 26)
-    local nextBtn = button(card, ">", UDim2.new(1, -36, 0, 10), UDim2.fromOffset(26, 26), C.card, C.text, 12)
-    stroke(nextBtn)
+    local card = controlCard(parent, 91)
+    label(card, title, { 14, 7, 1, -28, 0, 21 }, 13, C.text, BOLD)
+    local subLbl = label(card, subtitle or "", { 14, 28, 1, -28, 0, 16 }, 11, C.muted)
+    local rail = new("Frame", {
+        BackgroundColor3 = C.card, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(14, 47), Size = UDim2.new(1, -28, 0, 34),
+    }, card)
+    corner(rail, 8)
+    stroke(rail)
+    local prevBtn = controlButton(rail, "‹", UDim2.fromOffset(0, 0), UDim2.fromOffset(42, 34), 20)
+    local valLbl = label(rail, tostring(getLabel()), { 50, 0, 1, -100, 0, 34 }, 12, opts.color or C.focus, BOLD, Enum.TextXAlignment.Center)
+    valLbl.TextWrapped = true
+    local nextBtn = controlButton(rail, "›", UDim2.new(1, -42, 0, 0), UDim2.fromOffset(42, 34), 20)
 
     local function paint()
         valLbl.Text = tostring(getLabel())
     end
     table.insert(repainters, paint)
-    addConnection(prevBtn.MouseButton1Click, function()
+    addConnection(prevBtn.Activated, function()
         onStep(-1)
         paint()
         if opts.commit ~= false then onConfigCommit(false) end
     end)
-    addConnection(nextBtn.MouseButton1Click, function()
+    addConnection(nextBtn.Activated, function()
         onStep(1)
         paint()
         if opts.commit ~= false then onConfigCommit(false) end
@@ -1025,46 +1186,39 @@ local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
 end
 
 local function makeWaveRuleCard(parent, title, desc, readOn, writeOn, readWave, writeWave, minW, maxW)
-    local card = new("Frame", {
-        BackgroundColor3 = C.raised, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 50),
-    }, parent)
-    corner(card, 8)
-    label(card, title, { 12, 6, 0, 185, 0, 19 }, 11, C.text, BOLD)
-    label(card, desc or "", { 12, 26, 0, 185, 0, 15 }, 9, C.muted)
-
+    local card = controlCard(parent, 94)
+    label(card, title, { 14, 7, 1, -28, 0, 21 }, 13, C.text, BOLD)
+    local description = label(card, desc or "", { 14, 28, 1, -28, 0, 18 }, 11, C.muted)
+    description.TextWrapped = true
     local waveBox = new("Frame", {
         BackgroundTransparency = 1,
-        Position = UDim2.new(1, -172, 0, 11),
-        Size = UDim2.fromOffset(108, 28),
+        Position = UDim2.fromOffset(14, 52),
+        Size = UDim2.new(1, -126, 0, 32),
     }, card)
-    local minus = button(waveBox, "−", UDim2.fromOffset(0, 2), UDim2.fromOffset(24, 24), C.border, C.text, 13)
-    local wVal = label(waveBox, "W" .. tostring(readWave()), { 26, 1, 0, 48, 0, 26 }, 11, C.cyan, BOLD, Enum.TextXAlignment.Center)
-    local plus = button(waveBox, "+", UDim2.fromOffset(76, 2), UDim2.fromOffset(24, 24), C.border, C.text, 13)
+    new("UISizeConstraint", { MaxSize = Vector2.new(152, 32) }, waveBox)
+    local minus = controlButton(waveBox, "−", UDim2.fromOffset(0, 0), UDim2.fromOffset(32, 32), 16)
+    local wVal = label(waveBox, "", { 33, 0, 1, -66, 0, 32 }, 11, C.focus, BOLD, Enum.TextXAlignment.Center)
+    local plus = controlButton(waveBox, "+", UDim2.new(1, -32, 0, 0), UDim2.fromOffset(32, 32), 16)
 
-    local track = button(card, "", UDim2.new(1, -55, 0, 14), UDim2.fromOffset(43, 23), C.border, C.text)
-    corner(track, 20)
-    local dot = new("Frame", {
-        BackgroundColor3 = C.text, BorderSizePixel = 0,
-        Size = UDim2.fromOffset(17, 17), Position = UDim2.fromOffset(3, 3),
-    }, track)
-    corner(dot, 10)
+    local switch = controlButton(card, title, UDim2.new(1, -104, 0, 52), UDim2.fromOffset(90, 32), 12)
+    switch.Name = "Toggle rule"
+    switch.TextTransparency = 1
+    local paintSwitch = switchIndicator(switch, UDim2.fromOffset(5, 4), C.purple)
 
     local function paint(anim)
-        local on = readOn() == true
-        wVal.Text = "W" .. tostring(readWave())
-        if anim then
-            animate(track, { BackgroundColor3 = on and C.purple or C.border })
-            animate(dot, { Position = UDim2.fromOffset(on and 23 or 3, 3) })
-        else
-            track.BackgroundColor3 = on and C.purple or C.border
-            dot.Position = UDim2.fromOffset(on and 23 or 3, 3)
-        end
+        local wave = readWave()
+        wVal.Text = "Wave " .. tostring(wave)
+        local value = tonumber(wave) or minW
+        minus.Selectable = value > minW
+        minus.TextColor3 = minus.Selectable and C.text or C.dim
+        plus.Selectable = value < maxW
+        plus.TextColor3 = plus.Selectable and C.text or C.dim
+        paintSwitch(readOn() == true, anim)
     end
     paint(false)
     table.insert(repainters, function() paint(false) end)
 
-    addConnection(track.MouseButton1Click, function()
+    addConnection(switch.Activated, function()
         writeOn(not readOn())
         paint(true)
         onConfigCommit(false)
@@ -1077,36 +1231,36 @@ local function makeWaveRuleCard(parent, title, desc, readOn, writeOn, readWave, 
             onConfigCommit(false)
         end
     end
-    addConnection(minus.MouseButton1Click, function() bump(-1) end)
-    addConnection(plus.MouseButton1Click, function() bump(1) end)
+    addConnection(minus.Activated, function() bump(-1) end)
+    addConnection(plus.Activated, function() bump(1) end)
     return card
 end
 
 local function makeTextInputCard(parent, title, placeholder, read, write)
-    local card = new("Frame", {
-        BackgroundColor3 = C.raised, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 62),
-    }, parent)
-    corner(card, 8)
-    label(card, title, { 12, 6, 1, -24, 0, 18 }, 11, C.text, BOLD)
+    local card = controlCard(parent, 77)
+    label(card, title, { 14, 7, 1, -28, 0, 21 }, 13, C.text, BOLD)
     local box = new("TextBox", {
         BackgroundColor3 = C.card, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(10, 28), Size = UDim2.new(1, -20, 0, 26),
-        PlaceholderText = placeholder, PlaceholderColor3 = C.dim,
+        Position = UDim2.fromOffset(14, 32), Size = UDim2.new(1, -28, 0, 34),
+        PlaceholderText = placeholder, PlaceholderColor3 = C.muted,
         Text = tostring(read() or ""), ClearTextOnFocus = false,
-        TextColor3 = C.text, TextSize = 11, Font = FONT,
+        TextColor3 = C.text, TextSize = 12, Font = FONT,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, card)
-    corner(box, 6)
-    new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, box)
+    corner(box, 8)
+    local outline = stroke(box)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, box)
     local function paint()
         if not box:IsFocused() then
             box.Text = tostring(read() or "")
         end
     end
     table.insert(repainters, paint)
+    addConnection(box.Focused, function() outline.Color = C.focus end)
     addConnection(box.FocusLost, function()
+        outline.Color = C.border
         local cleaned = tostring(box.Text or ""):match("^%s*(.-)%s*$") or ""
+        box.Text = cleaned
         if read() ~= cleaned then
             write(cleaned)
             onConfigCommit(false)
@@ -1118,15 +1272,6 @@ end
 local function percent(v) return string.format("%d%%", math.floor((tonumber(v) or 0) * 100 + 0.5)) end
 local function num2(v) return string.format("%.2f", tonumber(v) or 0) end
 local function studs(v) return string.format("%.1f st", tonumber(v) or 0) end
-
-local function matchAvailable()
-    local src = ReplicatedStorage:FindFirstChild("src")
-    local endpoints = ReplicatedStorage:FindFirstChild("endpoints")
-    return workspace:FindFirstChild("_BASES") ~= nil
-        and workspace:FindFirstChild("_terrain") ~= nil
-        and src and src:FindFirstChild("Loader") ~= nil
-        and endpoints and endpoints:FindFirstChild("client_to_server") ~= nil
-end
 
 local function refreshCatalog()
     if AutoMain and type(AutoMain.GetCatalog) == "function" then
@@ -1163,20 +1308,31 @@ end
 -- ============================================================================
 local function buildMainTab()
     local page = tabPages[1]
-    section(page, "MAIN & AUTO JOIN", "Lobby join, progression, portals and match loop")
+    section(page, "Lobby & stages", "Choose where to join and what to do after a match.")
 
     -- Live Status Banner
     local statusCard = new("Frame", {
-        BackgroundColor3 = C.raised, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 56),
+        Name = "LobbyStatus", BackgroundColor3 = C.accentSurface, BorderSizePixel = 0,
+        Size = UDim2.new(1, -2, 0, 106),
     }, page)
-    corner(statusCard, 8)
-    stroke(statusCard, C.cyan, 1, 0.55)
-    local mainStateLbl = label(statusCard, "MAIN: Idle  •  Lobby", { 12, 6, 1, -110, 0, 20 }, 11, C.cyan, BOLD)
-    local mainDetailLbl = label(statusCard, "Target: —", { 12, 28, 1, -110, 0, 18 }, 10, C.muted, FONT)
-    local refreshCatBtn = button(statusCard, "REFRESH", UDim2.new(1, -88, 0, 14), UDim2.fromOffset(76, 28), C.card, C.text, 10)
-    stroke(refreshCatBtn)
-    addConnection(refreshCatBtn.MouseButton1Click, function()
+    corner(statusCard, 12)
+    stroke(statusCard, C.purple, 1, 0.62)
+    local mainStateLbl = label(statusCard, "Checking lobby status…", { 14, 10, 1, -139, 0, 32 }, 14, C.text, BOLD)
+    mainStateLbl.TextWrapped = true
+    mainStateLbl.TextTruncate = Enum.TextTruncate.None
+    local refreshCatBtn = button(statusCard, "Refresh catalog", UDim2.new(1, -119, 0, 10), UDim2.fromOffset(107, 32), C.raised, C.text, 12)
+    refreshCatBtn.Name = "RefreshCatalog"
+    stroke(refreshCatBtn, C.purple, 1, 0.64)
+    new("Frame", {
+        BackgroundColor3 = C.purple, BackgroundTransparency = 0.78, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(14, 49), Size = UDim2.new(1, -28, 0, 1),
+    }, statusCard)
+    local mainModeLbl = label(statusCard, "Mode: —", { 14, 54, 1, -28, 0, 18 }, 12, C.purple, BOLD)
+    local mainDetailLbl = label(statusCard, "Target: —", { 14, 73, 1, -28, 0, 30 }, 12, C.muted, FONT)
+    mainDetailLbl.TextWrapped = true
+    mainDetailLbl.TextTruncate = Enum.TextTruncate.None
+    mainDetailLbl.TextYAlignment = Enum.TextYAlignment.Top
+    addConnection(refreshCatBtn.Activated, function()
         refreshCatalog()
         repaintAll()
         showMessage("Catalog refreshed")
@@ -1205,18 +1361,23 @@ local function buildMainTab()
     UI.refreshMainBanner = function()
         local st = AutoMain and type(AutoMain.GetStatus) == "function" and select(2, pcall(AutoMain.GetStatus)) or nil
         local check = AutoMain and type(AutoMain.DryCheck) == "function" and select(2, pcall(AutoMain.DryCheck, mainCfg)) or nil
-        local where = (type(st) == "table" and st.isLobby) and "Lobby" or "In-Match"
-        local labelTxt = (type(st) == "table" and st.status) or (AutoMain and "Idle" or "AutoMain Missing")
-        mainStateLbl.Text = "MAIN: " .. tostring(labelTxt) .. "  •  " .. where
+        local where = type(st) == "table" and (st.isLobby and "Lobby" or "Match")
+        local status = (type(st) == "table" and st.status) or (AutoMain and "Idle" or "Engine unavailable")
+        mainStateLbl.Text = where and (where .. "  ·  " .. tostring(status)) or tostring(status)
         local portalsN = (S.catalog and S.catalog.OwnedPortals and #S.catalog.OwnedPortals) or 0
         local targetId = (type(check) == "table" and check.levelId) or mainCfg.WorldId or "—"
         if mainCfg.ModeKind == "Mansion" then
             targetId = "Room " .. tostring((mainCfg.JoinLastRoom and type(check) == "table" and check.furthestRoom) or mainCfg.MansionRoom)
         elseif mainCfg.ModeKind == "Portal" then
-            targetId = (type(check) == "table" and check.portal and (check.portal.name .. " T" .. tostring(check.portal.tier))) or ("Portals: " .. tostring(portalsN))
+            targetId = (type(check) == "table" and check.portal and (check.portal.name .. " T" .. tostring(check.portal.tier))) or "Auto-select portal"
         end
-        mainDetailLbl.Text = string.format("Mode: %s  •  Target: %s  •  Portals: %d", tostring(mainCfg.ModeKind), tostring(targetId), portalsN)
+        mainModeLbl.Text = string.format("%s  ·  %d %s", tostring(mainCfg.ModeKind), portalsN, portalsN == 1 and "portal" or "portals")
+        mainDetailLbl.Text = "Target: " .. tostring(targetId)
     end
+
+    makeToggle(page, "Auto Join", "Join the selected activity automatically",
+        function() return mainCfg.AutoJoin end,
+        function(v) mainCfg.AutoJoin = v end)
 
     -- Mode Selector
     makeSelectorCard(page, "Join Mode", "Target lobby activity", function()
@@ -1304,30 +1465,29 @@ local function buildMainTab()
     end)
 
     for _, spec in ipairs({
-        { "Auto Join Lobby", "Automatically enter & start selected mode", "AutoJoin" },
-        { "Auto Start Pod", "Fire request_start_game after locking level", "AutoStartLobby" },
-        { "Join Last Act (Story)", "Auto-pick furthest uncompleted Story act", "JoinLastAct" },
-        { "Join Last Room (Mansion)", "Auto-pick furthest Infinity Mansion room", "JoinLastRoom" },
-        { "Friends Only", "Lock lobby / portal to friends only", "FriendsOnly" },
-        { "Find Match (Matchmaking)", "Use request_matchmaking instead of solo pod", "FindMatch" },
-        { "World Skip On Join", "Invoke lobby_world_skip for selected world", "WorldSkip" },
+        { "Auto Start Lobby", "Start once the stage is locked in", "AutoStartLobby" },
+        { "Latest Story Act", "Join the furthest uncompleted Story act", "JoinLastAct" },
+        { "Latest Mansion Room", "Join the furthest Infinity Mansion room", "JoinLastRoom" },
+        { "Friends Only", "Limit the lobby or portal to friends", "FriendsOnly" },
+        { "Matchmaking", "Find a group for the selected activity", "FindMatch" },
+        { "Skip World on Join", "Skip the selected world when joining", "WorldSkip" },
     }) do
         makeToggle(page, spec[1], spec[2],
             function() return mainCfg[spec[3]] end,
             function(v) mainCfg[spec[3]] = v end)
     end
 
-    makeTextInputCard(page, "Manual Level ID Override (Optional)", "Leave blank to resolve from World + Act…",
+    makeTextInputCard(page, "Level ID Override", "Leave blank to use the selected world and act",
         function() return mainCfg.LevelId end,
         function(v) mainCfg.LevelId = v end)
 
     -- Quick Lobby Actions Row
-    local quickRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 34) }, page)
-    local skipWorldBtn = button(quickRow, "WORLD SKIP NOW", UDim2.fromOffset(0, 0), UDim2.new(0.49, -3, 1, 0), C.raised, C.cyan, 11)
+    local quickRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 38) }, page)
+    local skipWorldBtn = button(quickRow, "Skip world now", UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.text, 12)
     stroke(skipWorldBtn)
-    local retLobbyBtn = button(quickRow, "RETURN TO LOBBY", UDim2.new(0.51, 3, 0, 0), UDim2.new(0.49, -3, 1, 0), C.raised, C.gold, 11)
+    local retLobbyBtn = button(quickRow, "Return to lobby", UDim2.new(0.5, 4, 0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.gold, 12)
     stroke(retLobbyBtn)
-    addConnection(skipWorldBtn.MouseButton1Click, function()
+    addConnection(skipWorldBtn.Activated, function()
         if AutoMain and type(AutoMain.TriggerWorldSkip) == "function" then
             local ok, res = AutoMain.TriggerWorldSkip(mainCfg.WorldId)
             showMessage(ok and ("WorldSkip: " .. tostring(mainCfg.WorldId)) or ("WorldSkip err: " .. tostring(res)))
@@ -1335,7 +1495,7 @@ local function buildMainTab()
             showMessage("AutoMain unavailable")
         end
     end)
-    addConnection(retLobbyBtn.MouseButton1Click, function()
+    addConnection(retLobbyBtn.Activated, function()
         if AutoMain and type(AutoMain.TriggerReturnLobby) == "function" then
             AutoMain.TriggerReturnLobby()
             showMessage("Returning to Lobby…")
@@ -1345,12 +1505,12 @@ local function buildMainTab()
     end)
 
     -- Portals & Artifacts Section
-    section(page, "PORTALS & ARTIFACTS", "Inventory portal picker, other portals and auto-delete")
+    section(page, "Portals & artifacts", "Choose portal tiers, filters and reward settings.")
     for _, spec in ipairs({
         { "Pick Highest Tier First", "Sort owned portals from highest tier down", "PortalHighFirst" },
         { "Auto Join Other Portals", "Join public lobby portals within Join Tier range", "AutoJoinOtherPortals" },
-        { "Auto Delete Portals", "Delete owned portals <= Delete Max Tier", "AutoDeletePortals" },
-        { "Auto Claim Clear Rewards", "Invoke claim_first_clear_rewards in Lobby", "AutoClaimClearRewards" },
+        { "Auto Delete Portals", "Delete owned portals up to the tier below", "AutoDeletePortals" },
+        { "Claim First-Clear Rewards", "Claim rewards automatically in the lobby", "AutoClaimClearRewards" },
     }) do
         makeToggle(page, spec[1], spec[2],
             function() return mainCfg[spec[3]] end,
@@ -1365,19 +1525,19 @@ local function buildMainTab()
         function(d) mainCfg.JoinMinTier = math.clamp((tonumber(mainCfg.JoinMinTier) or 0) + d, 0, 25) end)
     makeSelectorCard(page, "Join Other Max Tier", "Public lobby portal max (0 = any)", function() return "T" .. tostring(mainCfg.JoinMaxTier) end,
         function(d) mainCfg.JoinMaxTier = math.clamp((tonumber(mainCfg.JoinMaxTier) or 0) + d, 0, 25) end)
-    makeSelectorCard(page, "Delete Portals <= Tier", "0 = disabled", function() return "T" .. tostring(mainCfg.PortalDeleteMaxTier) end,
+    makeSelectorCard(page, "Max Tier to Delete", "0 = disabled", function() return "T" .. tostring(mainCfg.PortalDeleteMaxTier) end,
         function(d) mainCfg.PortalDeleteMaxTier = math.clamp((tonumber(mainCfg.PortalDeleteMaxTier) or 0) + d, 0, 25) end)
     makeTextInputCard(page, "Portal Name / ID Filter", "e.g. summer, boros, eclipse (empty = any)",
         function() return mainCfg.PortalItemFilter end,
         function(v) mainCfg.PortalItemFilter = v end)
 
     -- End-Match Loop Section
-    section(page, "END-MATCH LOOP", "Actions fired automatically on ResultsUI / GameFinished")
+    section(page, "After a match", "Choose what runs when the results appear.")
     for _, spec in ipairs({
         { "Auto Replay", "Vote replay when match finishes", "AutoReplay" },
-        { "Auto Next Story", "Vote next_story when match finishes", "AutoNextStory" },
+        { "Next Story Act", "Vote to advance to the next Story act", "AutoNextStory" },
         { "Auto Next Room (Mansion)", "Advance to next Infinity Mansion room", "AutoNextRoom" },
-        { "Auto Next Portal", "Pick next matching portal UUID & replay", "AutoNextPortal" },
+        { "Auto Next Portal", "Pick the next matching portal and replay", "AutoNextPortal" },
         { "Auto Leave After Match", "Return to Lobby when match ends", "AutoLeave" },
     }) do
         makeToggle(page, spec[1], spec[2],
@@ -1417,7 +1577,7 @@ end
 
 local function buildPlacementTab()
     local page = tabPages[2]
-    section(page, "PLACEMENT SETTINGS", "Enable Auto Place or customize grid & spacing")
+    section(page, "Unit placement", "Adjust where units are placed and how far apart they sit.")
 
     makeToggle(page, "Auto Place Units", "Automatically scan map & place units using settings below",
         function() return placeCfg.AutoPlace end,
@@ -1425,20 +1585,20 @@ local function buildPlacementTab()
 
     -- 3D Map Preview Card
     local p3dCard = new("Frame", {
-        BackgroundColor3 = C.raised, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 50),
+        Name = "PlacementPreviewActions", BackgroundColor3 = C.card, BorderSizePixel = 0,
+        Size = UDim2.new(1, -2, 0, 94),
     }, page)
-    corner(p3dCard, 8)
-    stroke(p3dCard, C.cyan, 1, 0.55)
-    label(p3dCard, "3D In-World Spot Preview", { 12, 6, 1, -155, 0, 19 }, 11, C.cyan, BOLD)
-    label(p3dCard, "Draw neon markers + tags on 3D map", { 12, 26, 1, -155, 0, 15 }, 9, C.muted)
-    local p3dBtn = button(p3dCard, "SHOW 3D", UDim2.new(1, -138, 0, 11), UDim2.fromOffset(74, 28), C.card, C.cyan, 10)
-    stroke(p3dBtn, C.cyan, 1, 0.45)
-    local clear3dBtn = button(p3dCard, "CLEAR", UDim2.new(1, -58, 0, 11), UDim2.fromOffset(48, 28), C.card, C.muted, 10)
+    corner(p3dCard, 10)
+    stroke(p3dCard)
+    label(p3dCard, "3D spot preview", { 12, 8, 1, -24, 0, 20 }, 14, C.text, BOLD)
+    label(p3dCard, "Mark available placement spots on the map", { 12, 29, 1, -24, 0, 16 }, 11, C.muted)
+    local p3dBtn = button(p3dCard, "Show markers", UDim2.fromOffset(12, 50), UDim2.fromOffset(109, 32), C.accentSurface, C.purple, 12)
+    stroke(p3dBtn, C.purple, 1, 0.6)
+    local clear3dBtn = button(p3dCard, "Clear", UDim2.fromOffset(129, 50), UDim2.fromOffset(60, 32), C.raised, C.text, 12)
     stroke(clear3dBtn)
 
-    addConnection(p3dBtn.MouseButton1Click, function() toggle3DPreview(true) end)
-    addConnection(clear3dBtn.MouseButton1Click, function() toggle3DPreview(false) end)
+    addConnection(p3dBtn.Activated, function() toggle3DPreview(true) end)
+    addConnection(clear3dBtn.Activated, function() toggle3DPreview(false) end)
 
     for _, entry in ipairs({
         { "Place Farms", "Include economy units", "PlaceFarms" },
@@ -1474,7 +1634,7 @@ end
 -- ============================================================================
 local function buildMatchTab()
     local page = tabPages[3]
-    section(page, "MATCH & UPGRADES", "Wave voting and automatic unit upgrades")
+    section(page, "Match & upgrades", "Manage wave votes and automatic unit upgrades.")
 
     for _, entry in ipairs({
         { "Auto Start", "Automatically vote to start matches", "AutoStart" },
@@ -1495,30 +1655,34 @@ local function buildMatchTab()
 
     -- No-Upgrade Unit IDs Chips
     local noUpgradeBox = new("Frame", {
-        BackgroundColor3 = C.raised, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 103),
+        Name = "ExcludedUpgrades", BackgroundColor3 = C.card, BorderSizePixel = 0,
+        Size = UDim2.new(1, -2, 0, 132),
     }, page)
-    corner(noUpgradeBox, 8)
-    label(noUpgradeBox, "NO-UPGRADE UNIT IDS", { 12, 6, 1, -24, 0, 19 }, 11, C.text, BOLD)
-    label(noUpgradeBox, "Enter IDs separated by commas or spaces", { 12, 26, 1, -24, 0, 15 }, 9, C.muted)
+    corner(noUpgradeBox, 10)
+    stroke(noUpgradeBox)
+    label(noUpgradeBox, "Skip upgrades for these units", { 12, 8, 1, -24, 0, 22 }, 14, C.text, BOLD)
+    label(noUpgradeBox, "Separate unit IDs with commas or spaces", { 12, 32, 1, -24, 0, 16 }, 11, C.muted)
     local idInput = new("TextBox", {
-        BackgroundColor3 = C.card, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(10, 47), Size = UDim2.new(1, -20, 0, 27),
-        PlaceholderText = "Add an ID, then press Enter…",
-        PlaceholderColor3 = C.dim, Text = "", ClearTextOnFocus = false,
-        TextColor3 = C.text, TextSize = 11, Font = FONT,
+        Name = "UnitIds", BackgroundColor3 = C.raised, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(12, 53), Size = UDim2.new(1, -24, 0, 34),
+        PlaceholderText = "Type IDs and press Enter",
+        PlaceholderColor3 = C.muted, Text = "", ClearTextOnFocus = false,
+        TextColor3 = C.text, TextSize = 12, Font = FONT,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, noUpgradeBox)
-    corner(idInput, 6)
+    corner(idInput, 8)
+    local inputBorder = stroke(idInput)
+    addConnection(idInput.Focused, function() inputBorder.Color = C.focus end)
     new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, idInput)
     local chipStrip = new("ScrollingFrame", {
         BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(10, 78), Size = UDim2.new(1, -20, 0, 20),
-        ScrollBarThickness = 0, ScrollingDirection = Enum.ScrollingDirection.X,
+        Position = UDim2.fromOffset(12, 94), Size = UDim2.new(1, -24, 0, 31),
+        ScrollBarThickness = 3, ScrollBarImageColor3 = C.purple, ScrollingDirection = Enum.ScrollingDirection.X,
         CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X,
     }, noUpgradeBox)
     new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal,
-        SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5) }, chipStrip)
+        SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, chipStrip)
+    local noIdsLabel = label(noUpgradeBox, "No unit IDs excluded", { 12, 94, 1, -24, 0, 26 }, 11, C.muted)
 
     local function repaintChips()
         for _, conn in ipairs(chipConnections) do conn:Disconnect() end
@@ -1531,11 +1695,11 @@ local function buildMatchTab()
             if yes then table.insert(ids, id) end
         end
         table.sort(ids)
+        noIdsLabel.Visible = #ids == 0
         for _, id in ipairs(ids) do
             local chip = button(chipStrip, id .. "  ×", UDim2.fromOffset(0, 0),
-                UDim2.fromOffset(math.max(48, 22 + #id * 7), 19), C.card, C.cyan, 10)
-            corner(chip, 5)
-            table.insert(chipConnections, chip.MouseButton1Click:Connect(function()
+                UDim2.fromOffset(math.max(52, 24 + #id * 7), 26), C.accentSurface, C.purple, 11)
+            table.insert(chipConnections, chip.Activated:Connect(function()
                 placeCfg.NoUpgradeIds[id] = nil
                 repaintChips()
                 onConfigCommit(false)
@@ -1546,6 +1710,7 @@ local function buildMatchTab()
     table.insert(repainters, repaintChips)
 
     addConnection(idInput.FocusLost, function()
+        inputBorder.Color = C.border
         local altered = false
         for id in idInput.Text:lower():gmatch("[%w_%-]+") do
             if not placeCfg.NoUpgradeIds[id] then
@@ -1561,7 +1726,7 @@ local function buildMatchTab()
     end)
 
     -- Auto Buffs Section
-    section(page, "AUTO BUFFS (ACTIVE ABILITIES)", "Staggered use_active_attack loop for buffers")
+    section(page, "Auto buffs", "Cast support abilities and space out repeated buffs.")
     for _, entry in ipairs({
         { "Auto Commander (Erwin)", "Auto-cast Erwin / Commander buff", "AutoCommander" },
         { "Auto Windsong (Wendy)", "Auto-cast Wendy / Wenda buff", "AutoWindsong" },
@@ -1586,7 +1751,7 @@ local function buildMatchTab()
         { invalidateSummary = false, accent = C.cyan })
 
     -- Wave Triggers Section
-    section(page, "WAVE TRIGGERS", "Auto sell, vote lose and leave at target wave")
+    section(page, "Wave triggers", "Choose the wave that triggers each action.")
     makeWaveRuleCard(page, "Auto Sell Farms @ Wave", "Sell farm units once wave reached",
         function() return placeCfg.AutoSellFarmsAtWave end,
         function(v) placeCfg.AutoSellFarmsAtWave = v end,
@@ -1599,7 +1764,7 @@ local function buildMatchTab()
         function() return placeCfg.SellAllWave end,
         function(v) placeCfg.SellAllWave = v end, 1, 100)
 
-    makeWaveRuleCard(page, "Vote Lose @ Wave", "Invoke vote_lose_game(true) at wave",
+    makeWaveRuleCard(page, "Vote to End at Wave", "Vote to lose once the wave is reached",
         function() return mainCfg.VoteLoseAtWave end,
         function(v) mainCfg.VoteLoseAtWave = v end,
         function() return mainCfg.VoteLoseWave end,
@@ -1661,77 +1826,83 @@ end
 
 local function buildSlotsTab()
     local page = tabPages[4]
-    local slotSection = section(page, "EQUIPPED UNIT SLOTS", "")
-    UI.slotServiceLabel = label(slotSection, "Checking loadout…", { 6, 20, 1, -12, 0, 16 }, 9, C.cyan, FONT)
+    section(page, "Unit slots", "Set placement order, limits and targeting per slot.")
+    local loadoutStatus = new("Frame", {
+        Name = "LoadoutStatus", BackgroundColor3 = C.accentSurface, BorderSizePixel = 0,
+        Size = UDim2.new(1, -2, 0, 38),
+    }, page)
+    corner(loadoutStatus, 9)
+    UI.slotServiceLabel = label(loadoutStatus, "Checking loadout…", { 12, 0, 1, -24, 1, 0 }, 12, C.purple, BOLD)
 
     for slot = 1, 6 do
         local card = new("Frame", {
-            BackgroundColor3 = C.raised, BorderSizePixel = 0,
-            Size = UDim2.new(1, -2, 0, 205),
+            Name = "UnitSlot" .. slot, BackgroundColor3 = C.card, BorderSizePixel = 0,
+            Size = UDim2.new(1, -2, 0, 270),
         }, page)
-        corner(card, 8)
-        local nameLabel = label(card, string.format("SLOT %d  •  Not equipped", slot), { 12, 5, 1, -103, 0, 24 }, 11, C.text, BOLD)
+        corner(card, 11)
+        stroke(card)
+        local nameLabel = label(card, "Slot " .. slot, { 12, 7, 1, -104, 0, 28 }, 14, C.text, BOLD)
         local tag = new("TextLabel", {
-            BackgroundColor3 = C.card, BorderSizePixel = 0,
-            Position = UDim2.new(1, -91, 0, 10), Size = UDim2.fromOffset(78, 19),
-            Font = BOLD, TextColor3 = C.muted, TextSize = 9, Text = "EMPTY",
+            BackgroundColor3 = C.raised, BorderSizePixel = 0,
+            Position = UDim2.new(1, -86, 0, 10), Size = UDim2.fromOffset(74, 23),
+            Font = BOLD, TextColor3 = C.muted, TextSize = 11, Text = "Checking",
         }, card)
         corner(tag, 6)
         new("Frame", {
             BackgroundColor3 = C.border, BorderSizePixel = 0,
-            Position = UDim2.fromOffset(12, 35), Size = UDim2.new(1, -24, 0, 1),
+            Position = UDim2.fromOffset(12, 43), Size = UDim2.new(1, -24, 0, 1),
         }, card)
 
-        label(card, "ENABLED", { 12, 43, 0, 60, 0, 27 }, 9, C.muted, BOLD)
-        local enableTrack = button(card, "", UDim2.fromOffset(74, 47), UDim2.fromOffset(36, 21), C.purple)
-        corner(enableTrack, 20)
-        local enableDot = new("Frame", {
-            BackgroundColor3 = C.text, BorderSizePixel = 0,
-            Position = UDim2.fromOffset(18, 3), Size = UDim2.fromOffset(15, 15),
-        }, enableTrack)
-        corner(enableDot, 10)
+        label(card, "Slot status", { 12, 52, 0.5, -17, 0, 17 }, 12, C.muted, BOLD)
+        local enableTrack = button(card, "", UDim2.fromOffset(12, 73), UDim2.new(0.5, -18, 0, 34), C.accentSurface)
+        local enabledBorder = stroke(enableTrack)
         local function paintEnabled(anim)
             local on = placeCfg.SlotEnabled[slot] ~= false
+            local background = on and C.accentSurface or C.raised
+            local foreground = on and C.purple or C.muted
+            enableTrack.Text = on and "Enabled" or "Disabled"
+            enabledBorder.Color = on and C.purple or C.border
+            enabledBorder.Transparency = on and 0.57 or 0
             if anim then
-                animate(enableTrack, { BackgroundColor3 = on and C.purple or C.border })
-                animate(enableDot, { Position = UDim2.fromOffset(on and 18 or 3, 3) })
+                animate(enableTrack, { BackgroundColor3 = background, TextColor3 = foreground })
             else
-                enableTrack.BackgroundColor3 = on and C.purple or C.border
-                enableDot.Position = UDim2.fromOffset(on and 18 or 3, 3)
+                enableTrack.BackgroundColor3 = background
+                enableTrack.TextColor3 = foreground
             end
         end
         paintEnabled(false)
         table.insert(repainters, function() paintEnabled(false) end)
-        addConnection(enableTrack.MouseButton1Click, function()
+        addConnection(enableTrack.Activated, function()
             placeCfg.SlotEnabled[slot] = not (placeCfg.SlotEnabled[slot] ~= false)
             paintEnabled(true)
             onConfigCommit(true)
         end)
 
-        local orderHolder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(120, 41), Size = UDim2.fromOffset(125, 30) }, card)
-        makeStepper(orderHolder, "ORDER", 1, 6,
+        local orderHolder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 117), Size = UDim2.new(0.5, -18, 0, 56) }, card)
+        makeStepper(orderHolder, "Placement order", 1, 6,
             function() return placeCfg.SlotOrder[slot] or slot end,
             function(v) placeCfg.SlotOrder[slot] = v end,
             { invalidateSummary = true })
 
-        local limitHolder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(252, 41), Size = UDim2.fromOffset(125, 30) }, card)
-        makeStepper(limitHolder, "CAP", 1, 6,
+        local limitHolder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0.5, 6, 0, 117), Size = UDim2.new(0.5, -18, 0, 56) }, card)
+        makeStepper(limitHolder, "Unit limit", 1, 6,
             function() return placeCfg.SlotLimit[slot] or 6 end,
             function(v) placeCfg.SlotLimit[slot] = v end,
             { invalidateSummary = true })
 
         -- Target Priority Cycle
-        label(card, "TARGET PRIORITY", { 12, 79, 0, 115, 0, 22 }, 9, C.muted, BOLD)
-        local targetBtn = button(card, "Default", UDim2.fromOffset(130, 77), UDim2.fromOffset(115, 24), C.card, C.cyan, 10)
+        local targetLabel = label(card, "Target priority", { 0, 52, 0.5, -18, 0, 17 }, 12, C.muted, BOLD)
+        targetLabel.Position = UDim2.new(0.5, 6, 0, 52)
+        local targetBtn = button(card, "Default", UDim2.new(0.5, 6, 0, 73), UDim2.new(0.5, -18, 0, 34), C.raised, C.purple, 12)
         stroke(targetBtn)
         local function paintTarget()
             local cur = placeCfg.SlotTarget[slot] or "Default"
-            targetBtn.Text = cur
-            targetBtn.TextColor3 = cur == "Default" and C.muted or C.cyan
+            targetBtn.Text = cur .. "  ›"
+            targetBtn.TextColor3 = cur == "Default" and C.text or C.purple
         end
         paintTarget()
         table.insert(repainters, paintTarget)
-        addConnection(targetBtn.MouseButton1Click, function()
+        addConnection(targetBtn.Activated, function()
             local cur = placeCfg.SlotTarget[slot] or "Default"
             local idx = 1
             for i, t in ipairs(TARGETS) do if t == cur then idx = i break end end
@@ -1742,37 +1913,37 @@ local function buildSlotsTab()
         end)
 
         -- Custom Path Override
-        local customToggle = button(card, "+  USE CUSTOM PATH", UDim2.fromOffset(12, 109), UDim2.fromOffset(145, 24), C.card, C.muted, 9)
+        new("Frame", {
+            BackgroundColor3 = C.border, BorderSizePixel = 0,
+            Position = UDim2.fromOffset(12, 183), Size = UDim2.new(1, -24, 0, 1),
+        }, card)
+        local customToggle = button(card, "Custom path off", UDim2.new(1, -127, 0, 193), UDim2.fromOffset(115, 32), C.raised, C.muted, 11)
         stroke(customToggle)
-        local pathNote = label(card, "Using global target", { 165, 110, 1, -177, 0, 23 }, 10, C.muted, FONT)
-        local sliderCard, repaintPath = makeSlider(card, "CUSTOM PATH %", 0, 1, 0.01,
+        label(card, "Path position", { 12, 193, 1, -145, 0, 32 }, 12, C.text, BOLD)
+        local sliderCard, repaintPath = makeSlider(card, "Path position", 0, 1, 0.01,
             function() return placeCfg.SlotTargetPath[slot] end,
             function(v) placeCfg.SlotTargetPath[slot] = v end,
             percent, {
-                height = 61,
-                accent = C.cyan,
+                height = 45,
+                flat = true,
+                hideTitle = true,
+                accent = C.purple,
                 invalidateSummary = true,
                 isEnabled = function() return placeCfg.SlotTargetPath[slot] ~= nil end,
                 fallbackValue = function() return placeCfg.TargetPathPos end,
-                disabledText = function() return "GLOBAL " .. percent(placeCfg.TargetPathPos) end,
+                disabledText = function() return "Global " .. percent(placeCfg.TargetPathPos) end,
             })
-        if sliderCard and sliderCard:IsA("GuiObject") then
-            sliderCard.Position = UDim2.fromOffset(0, 134)
-            sliderCard.BackgroundTransparency = 1
-            for _, child in ipairs(sliderCard:GetChildren()) do
-                if child:IsA("TextLabel") and child.Text == "CUSTOM PATH %" then child.Visible = false end
-            end
-        end
+        sliderCard.Position = UDim2.fromOffset(0, 220)
         local function repaintCustom()
             local enabled = placeCfg.SlotTargetPath[slot] ~= nil
-            customToggle.Text = enabled and "•  CUSTOM PATH ON" or "+  USE CUSTOM PATH"
-            customToggle.TextColor3 = enabled and C.cyan or C.muted
-            pathNote.Text = enabled and "Slot-specific target" or "Using global target"
+            customToggle.Text = enabled and "Custom path on" or "Custom path off"
+            customToggle.TextColor3 = enabled and C.purple or C.muted
+            customToggle.BackgroundColor3 = enabled and C.accentSurface or C.raised
             repaintPath()
         end
         repaintCustom()
         table.insert(repainters, repaintCustom)
-        addConnection(customToggle.MouseButton1Click, function()
+        addConnection(customToggle.Activated, function()
             if placeCfg.SlotTargetPath[slot] == nil then
                 placeCfg.SlotTargetPath[slot] = placeCfg.TargetPathPos
             else
@@ -1794,26 +1965,29 @@ local function refreshSlots()
         enqueueUiTask(function()
             S.refreshingSlots = false
             if not UI.slotServiceLabel then return end
-            if not ok or slots == nil then
-                UI.slotServiceLabel.Text = "Lobby / loadout unavailable — retrying"
-                UI.slotServiceLabel.TextColor3 = C.dim
+            local hasLoadout = ok and slots ~= nil
+            if not hasLoadout then
+                UI.slotServiceLabel.Text = "Loadout unavailable. Retrying…"
+                UI.slotServiceLabel.TextColor3 = C.muted
             else
-                UI.slotServiceLabel.Text = "Equipped units detected"
-                UI.slotServiceLabel.TextColor3 = C.cyan
+                local equippedCount = 0
+                for _ in pairs(slots) do equippedCount += 1 end
+                UI.slotServiceLabel.Text = string.format("%d of 6 slots equipped", equippedCount)
+                UI.slotServiceLabel.TextColor3 = C.purple
             end
             for slot = 1, 6 do
-                local info = ok and slots and slots[slot]
+                local info = hasLoadout and slots[slot]
                 local view = slotViews[slot]
                 if view then
                     if info then
-                        view.name.Text = string.format("SLOT %d  •  %s", slot, info.name)
-                        view.tag.Text = info.tag
+                        view.name.Text = string.format("Slot %d  ·  %s", slot, info.name)
+                        view.tag.Text = info.tag:sub(1, 1) .. info.tag:sub(2):lower()
                         view.tag.TextColor3 = (info.tag == "HILL" or info.tag == "HYBRID") and C.cyan
                             or (info.tag == "FARM" and C.green or C.muted)
                     else
-                        view.name.Text = string.format("SLOT %d  •  Not equipped", slot)
-                        view.tag.Text = "EMPTY"
-                        view.tag.TextColor3 = C.dim
+                        view.name.Text = "Slot " .. slot
+                        view.tag.Text = hasLoadout and "Empty" or "Unknown"
+                        view.tag.TextColor3 = C.muted
                     end
                 end
             end
@@ -1826,9 +2000,9 @@ end
 -- ============================================================================
 local function buildConfigTab()
     local page = tabPages[5]
-    section(page, "PROFILES & JSON CONFIG", "Save/Load settings to executor workspace JSON")
+    section(page, "Profiles", "Save separate settings for different activities.")
 
-    makeSelectorCard(page, "Active Profile", "Select config preset slot", function()
+    makeSelectorCard(page, "Active profile", "Switch to another profile and load its settings", function()
         return metaCfg.Profile
     end, function(delta)
         local idx = 1
@@ -1841,28 +2015,31 @@ local function buildConfigTab()
         showMessage(ok and ("Loaded " .. metaCfg.Profile) or ("New profile: " .. metaCfg.Profile))
     end, { commit = false })
 
-    local btnRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 36) }, page)
-    local saveBtn = button(btnRow, "SAVE JSON", UDim2.fromOffset(0, 0), UDim2.new(0.32, 0, 1, 0), C.purple, Color3.new(1, 1, 1), 11)
-    local loadBtn = button(btnRow, "LOAD JSON", UDim2.new(0.34, 0, 0, 0), UDim2.new(0.32, 0, 1, 0), C.raised, C.cyan, 11)
+    local btnRow = new("Frame", { Name = "ProfileActions", BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 44) }, page)
+    local saveBtn = button(btnRow, "Save profile", UDim2.fromOffset(0, 0), UDim2.new(1 / 3, -5, 1, 0), C.purple, C.onAccent, 12)
+    saveBtn.Name = "SaveProfile"
+    local loadBtn = button(btnRow, "Reload", UDim2.new(1 / 3, 3, 0, 0), UDim2.new(1 / 3, -5, 1, 0), C.raised, C.text, 12)
+    loadBtn.Name = "ReloadProfile"
     stroke(loadBtn)
-    local resetBtn = button(btnRow, "RESET", UDim2.new(0.68, 0, 0, 0), UDim2.new(0.32, 0, 1, 0), C.raised, C.red, 11)
+    local resetBtn = button(btnRow, "Reset defaults", UDim2.new(2 / 3, 5, 0, 0), UDim2.new(1 / 3, -5, 1, 0), C.raised, C.red, 11)
+    resetBtn.Name = "ResetProfile"
     stroke(resetBtn)
 
-    addConnection(saveBtn.MouseButton1Click, function()
+    addConnection(saveBtn.Activated, function()
         local ok, info = saveConfigToDisk()
-        showMessage(ok and ("Saved: " .. info) or ("Save err: " .. info))
+        showMessage(ok and ("Saved " .. info) or ("Could not save: " .. info))
     end)
-    addConnection(loadBtn.MouseButton1Click, function()
+    addConnection(loadBtn.Activated, function()
         local ok, info = loadConfigFromDisk()
         if ok then
             repaintAll()
             syncEnginesLive()
-            showMessage("Loaded: " .. info)
+            showMessage("Loaded " .. info)
         else
             showMessage(info)
         end
     end)
-    addConnection(resetBtn.MouseButton1Click, function()
+    addConnection(resetBtn.Activated, function()
         local keepProfile = metaCfg.Profile
         placeCfg = makeDefaultPlaceCfg()
         mainCfg = makeDefaultMainCfg()
@@ -1873,12 +2050,12 @@ local function buildConfigTab()
         showMessage("Reset to defaults")
     end)
 
-    makeToggle(page, "Auto-Save On Change", "Persist JSON automatically after edits",
+    makeToggle(page, "Auto-save Changes", "Save edits to the active profile automatically",
         function() return metaCfg.AutoSave end,
         function(v) metaCfg.AutoSave = v end)
 
-    section(page, "TELEPORT & AUTO-RESUME", "Survive Lobby <-> Match teleports automatically")
-    makeToggle(page, "Auto-Load On Teleport", "Queue AutoHub_Loader.luau via queue_on_teleport",
+    section(page, "Teleport & resume", "Choose what happens when moving between lobby and match.")
+    makeToggle(page, "Load Hub After Teleport", "Open the hub in the next lobby or match",
         function() return metaCfg.AutoLoadTeleport end,
         function(v)
             metaCfg.AutoLoadTeleport = v
@@ -1891,13 +2068,13 @@ local function buildConfigTab()
         end,
         { accent = C.cyan })
 
-    makeToggle(page, "Auto-Resume Active Features", "Auto-start enabled toggles after teleport/load",
+    makeToggle(page, "Resume Enabled Features", "Start enabled features when the hub loads",
         function() return metaCfg.AutoResume end,
         function(v) metaCfg.AutoResume = v end)
 
-    local requeueBtn = button(page, "RE-QUEUE TELEPORT LOADER NOW", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 34), C.raised, C.cyan, 11)
-    stroke(requeueBtn, C.cyan, 1, 0.45)
-    addConnection(requeueBtn.MouseButton1Click, function()
+    local requeueBtn = button(page, "Queue hub for next teleport", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 40), C.accentSurface, C.purple, 12)
+    stroke(requeueBtn, C.purple, 1, 0.6)
+    addConnection(requeueBtn.Activated, function()
         if type(ENV._AP_QUEUE_TELEPORT) == "function" then
             local ok, err = ENV._AP_QUEUE_TELEPORT()
             showMessage(ok and "Teleport loader queued" or ("Queue err: " .. tostring(err)))
@@ -1918,9 +2095,10 @@ local function selectTab(which)
     S.currentTab = which
     for i = 1, #tabTitles do
         tabPages[i].Visible = (i == which)
+        tabIndicators[i].Visible = (i == which)
         animate(tabButtons[i], {
-            BackgroundColor3 = i == which and C.raised or C.card,
-            TextColor3 = i == which and C.text or C.muted,
+            BackgroundColor3 = i == which and C.accentSurface or C.header,
+            TextColor3 = i == which and C.purple or C.muted,
         }, 0.16)
     end
     if which == 1 then refreshCatalog() end
@@ -1928,37 +2106,43 @@ local function selectTab(which)
 end
 
 for i, btn in ipairs(tabButtons) do
-    addConnection(btn.MouseButton1Click, function() selectTab(i) end)
+    addConnection(btn.Activated, function() selectTab(i) end)
 end
 
 -- ============================================================================
 -- DRY RUN MODAL OVERLAY (with 1-Click 3D Map Preview!)
 -- ============================================================================
-local overlay = new("Frame", {
+local overlay = new("TextButton", {
     Name = "DryRunOverlay", BackgroundColor3 = Color3.new(0, 0, 0),
     BackgroundTransparency = 0.38, BorderSizePixel = 0,
+    Text = "", AutoButtonColor = false, Selectable = false,
     Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 20,
 }, root)
 local dialog = new("Frame", {
-    BackgroundColor3 = C.base, BorderSizePixel = 0,
+    Name = "PreviewDialog", BackgroundColor3 = C.base, BorderSizePixel = 0,
     AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-    Size = UDim2.fromOffset(485, 326), ZIndex = 21,
+    Size = UDim2.new(1, -24, 1, -24), ZIndex = 21,
 }, overlay)
-corner(dialog, 11)
+new("UISizeConstraint", { MaxSize = Vector2.new(560, 420) }, dialog)
+corner(dialog, 14)
 stroke(dialog)
-local modalTitle = label(dialog, "DRY RUN  /  PLACEMENT PREVIEW", { 16, 11, 0, 310, 0, 28 }, 14, C.text, BOLD)
+local modalTitle = label(dialog, "Placement preview", { 16, 12, 1, -153, 0, 36 }, 16, C.text, BOLD)
 modalTitle.ZIndex = 22
-local modal3DBtn = button(dialog, "SHOW 3D", UDim2.new(1, -118, 0, 11), UDim2.fromOffset(74, 24), C.raised, C.cyan, 10)
+local modal3DBtn = button(dialog, "Show 3D", UDim2.new(1, -132, 0, 12), UDim2.fromOffset(78, 36), C.raised, C.cyan, 12)
+modal3DBtn.Name = "Show3D"
 modal3DBtn.ZIndex = 22
-stroke(modal3DBtn, C.cyan, 1, 0.45)
-local closePreview = button(dialog, "×", UDim2.new(1, -36, 0, 10), UDim2.fromOffset(25, 25), C.raised, C.muted, 17)
+stroke(modal3DBtn)
+local closePreview = button(dialog, "×", UDim2.new(1, -46, 0, 12), UDim2.fromOffset(34, 36), C.raised, C.text, 19)
+closePreview.Name = "ClosePreview"
 closePreview.ZIndex = 22
-local previewMeta = label(dialog, "Scan has not started", { 16, 43, 1, -32, 0, 26 }, 11, C.cyan, FONT)
+local previewMeta = label(dialog, "Scan has not started", { 16, 56, 1, -32, 0, 38 }, 12, C.cyan, FONT)
+previewMeta.TextWrapped = true
 previewMeta.ZIndex = 22
 local previewList = new("ScrollingFrame", {
+    Name = "PreviewResults",
     BackgroundColor3 = C.card, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(12, 76), Size = UDim2.new(1, -24, 1, -88),
-    ScrollBarThickness = 3, ScrollBarImageColor3 = C.purple,
+    Position = UDim2.fromOffset(12, 101), Size = UDim2.new(1, -24, 1, -113),
+    ScrollBarThickness = 5, ScrollBarImageColor3 = C.dim, VerticalScrollBarInset = Enum.ScrollBarInset.Always,
     CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
     ScrollingDirection = Enum.ScrollingDirection.Y, ZIndex = 22,
 }, dialog)
@@ -1974,13 +2158,25 @@ local lastDryRunResult = nil
 local function appendPreviewLine(left, right, isHeader)
     local line = new("Frame", {
         BackgroundColor3 = isHeader and C.raised or C.card,
-        BorderSizePixel = 0, Size = UDim2.new(1, -6, 0, isHeader and 30 or 24),
+        BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, isHeader and 34 or 28),
         ZIndex = 23,
     }, previewList)
     if isHeader then corner(line, 6) end
-    local lt = label(line, left, { 8, 0, 0.69, -8, 1, 0 }, isHeader and 11 or 10, isHeader and C.text or C.muted, isHeader and BOLD or FONT)
-    local rt = label(line, right or "", { 0, 0, 1, -9, 1, 0 }, isHeader and 11 or 10, isHeader and C.cyan or C.dim, isHeader and BOLD or FONT, Enum.TextXAlignment.Right)
-    lt.ZIndex, rt.ZIndex = 24, 24
+    local hasRight = right and right ~= ""
+    local lt = label(line, left, { 8, 0, hasRight and 0.64 or 1, -16, 1, 0 }, 12, isHeader and C.text or C.muted, isHeader and BOLD or FONT)
+    lt.ZIndex = 24
+    if hasRight then
+        local rt = label(line, right, { 0, 0, 0.36, -8, 1, 0 }, 11, isHeader and C.cyan or C.muted, isHeader and BOLD or FONT, Enum.TextXAlignment.Right)
+        rt.Position = UDim2.fromScale(0.64, 0)
+        rt.ZIndex = 24
+    else
+        line.AutomaticSize = Enum.AutomaticSize.Y
+        new("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6) }, line)
+        lt.Size = UDim2.new(1, -16, 0, 0)
+        lt.TextWrapped = true
+        lt.TextTruncate = Enum.TextTruncate.None
+        lt.AutomaticSize = Enum.AutomaticSize.Y
+    end
 end
 
 local function clearPreview()
@@ -1992,12 +2188,10 @@ end
 
 local function openPreview()
     overlay.Visible = true
-    dialog.Size = UDim2.fromOffset(462, 310)
-    animate(dialog, { Size = UDim2.fromOffset(485, 326) }, 0.18)
 end
 
-addConnection(closePreview.MouseButton1Click, function() overlay.Visible = false end)
-addConnection(modal3DBtn.MouseButton1Click, function()
+addConnection(closePreview.Activated, function() overlay.Visible = false end)
+addConnection(modal3DBtn.Activated, function()
     if not AutoPlace or type(AutoPlace.ShowPreview3D) ~= "function" then
         showMessage("3D Preview unavailable")
         return
@@ -2144,8 +2338,8 @@ end
 -- ============================================================================
 -- FOOTER QUICK ACTIONS & WINDOW VISIBILITY
 -- ============================================================================
-addConnection(UI.dryRunBtn.MouseButton1Click, runDryRun)
-addConnection(UI.footer3DBtn.MouseButton1Click, function() toggle3DPreview() end)
+addConnection(UI.dryRunBtn.Activated, runDryRun)
+addConnection(UI.footer3DBtn.Activated, function() toggle3DPreview() end)
 
 local function setVisible(show)
     S.visible = show
@@ -2153,12 +2347,12 @@ local function setVisible(show)
     UI.pill.Visible = not show
     if not show then overlay.Visible = false end
 end
-addConnection(UI.pill.MouseButton1Click, function() setVisible(true) end)
-addConnection(UI.minimizeButton.MouseButton1Click, function()
+addConnection(UI.pill.Activated, function() setVisible(true) end)
+addConnection(UI.hideButton.Activated, function() setVisible(false) end)
+addConnection(UI.minimizeButton.Activated, function()
     S.minimized = not S.minimized
     UI.minimizeButton.Text = S.minimized and "+" or "−"
-    animate(main, { Size = UDim2.fromOffset(WIDTH, S.minimized and MINI_HEIGHT or HEIGHT) }, 0.22)
-    body.Visible = not S.minimized
+    layoutWindow()
 end)
 addConnection(UserInputService.InputBegan, function(input)
     if input.KeyCode == Enum.KeyCode.RightControl and not UserInputService:GetFocusedTextBox() then
@@ -2193,7 +2387,6 @@ end
 
 local function refreshHeader()
     if S.disposed then return end
-    adaptScale()
     local stats = LocalPlayer:FindFirstChild("_stats")
     local res = stats and stats:FindFirstChild("resource")
     UI.yenLabel.Text = "¥ " .. prettyNumber(res and res.Value or 0)
@@ -2203,16 +2396,16 @@ local function refreshHeader()
     if S.placeRunning and wave then
         UI.statusLabel.Text = "Wave " .. tostring(wave)
     elseif S.placeRunning then
-        UI.statusLabel.Text = "Placing"
+        UI.statusLabel.Text = "Placement on"
     elseif S.mainRunning then
-        UI.statusLabel.Text = "Main On"
+        UI.statusLabel.Text = "Lobby on"
     else
         UI.statusLabel.Text = "Idle"
     end
 
     if S.lastBadgeActive ~= active then
         S.lastBadgeActive = active
-        animate(UI.statusBadge, { BackgroundColor3 = active and Color3.fromRGB(45, 34, 66) or C.raised })
+        animate(UI.statusBadge, { BackgroundColor3 = active and C.accentSurface or C.raised })
         animate(UI.statusDot, { BackgroundColor3 = active and C.green or C.dim })
         animate(UI.statusLabel, { TextColor3 = active and C.text or C.muted })
     end

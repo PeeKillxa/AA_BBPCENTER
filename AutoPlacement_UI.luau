@@ -629,6 +629,26 @@ local tabIndicator = new("Frame", {
 }, sidebar)
 corner(tabIndicator, 2)
 
+local function newTabScroll(parent, name, position, size, visible)
+    local scroll = new("ScrollingFrame", {
+        Name = name,
+        BackgroundTransparency = 1, BorderSizePixel = 0,
+        Position = position, Size = size,
+        ScrollBarThickness = 5, ScrollBarImageColor3 = C.dim,
+        ScrollingDirection = Enum.ScrollingDirection.Y, VerticalScrollBarInset = Enum.ScrollBarInset.Always,
+        CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        Visible = visible,
+    }, parent)
+    new("UIPadding", {
+        PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
+        PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 12),
+    }, scroll)
+    new("UIListLayout", {
+        Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
+    }, scroll)
+    return scroll
+end
+
 for i, title in ipairs(tabTitles) do
     local b = button(sidebar, title, UDim2.fromOffset(0, 0), UDim2.fromOffset(0, 0),
         i == 1 and C.accentSurface or C.header, i == 1 and C.purple or C.muted, 13)
@@ -637,23 +657,14 @@ for i, title in ipairs(tabTitles) do
     tabButtons[i] = b
     new("UIPadding", {}, b)
 
-    local scroll = new("ScrollingFrame", {
-        Name = "Tab" .. i,
-        BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = pagePosition, Size = UDim2.new(1, -8, 1, -8),
-        ScrollBarThickness = 5, ScrollBarImageColor3 = C.dim,
-        ScrollingDirection = Enum.ScrollingDirection.Y, VerticalScrollBarInset = Enum.ScrollBarInset.Always,
-        CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-        Visible = i == 1,
-    }, pane)
-    new("UIPadding", {
-        PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8),
-        PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 12),
-    }, scroll)
-    new("UIListLayout", {
-        Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
-    }, scroll)
-    tabPages[i] = scroll
+    if i == 1 then
+        tabPages[i] = new("Frame", {
+            Name = "Tab1", BackgroundTransparency = 1, Position = pagePosition,
+            Size = UDim2.new(1, -8, 1, -8), ClipsDescendants = true,
+        }, pane)
+    else
+        tabPages[i] = newTabScroll(pane, "Tab" .. i, pagePosition, UDim2.new(1, -8, 1, -8), false)
+    end
 end
 
 local function clampWindowPosition(x, y, width, height)
@@ -1015,15 +1026,21 @@ local function controlCard(parent, height, flat)
     return card
 end
 
-local function bindControlFeedback(control, outline, restingColor)
+local function bindControlFeedback(control, outline, restingColor, flat)
     local hovered, focused, held = false, false, false
     local function repaint()
         if not control.Selectable then held = false end
         local color = restingColor
         if control.Selectable and (hovered or focused) then color = C.surfaceHover end
         if held then color = C.accentSurface end
-        animate(control, { BackgroundColor3 = color }, held and 0.10 or 0.18)
-        animate(outline, { Color = focused and control.Selectable and C.focus or C.border }, 0.18)
+        local background = { BackgroundColor3 = color }
+        local border = { Color = focused and control.Selectable and C.focus or C.border }
+        if flat then
+            background.BackgroundTransparency = control.Selectable and (hovered or focused or held) and 0 or 1
+            border.Transparency = focused and control.Selectable and 0 or 1
+        end
+        animate(control, background, held and 0.10 or 0.18)
+        animate(outline, border, 0.18)
     end
     addConnection(control.MouseEnter, function()
         hovered = true
@@ -1120,32 +1137,37 @@ end
 
 local function makeToggle(parent, title, description, read, write, opts)
     opts = opts or {}
+    local compact = opts.compact == true
+    local hasDescription = description and description ~= ""
     local row = new("TextButton", {
         Name = title,
         AutomaticSize = Enum.AutomaticSize.Y,
         AutoButtonColor = false,
         BackgroundColor3 = C.raised,
+        BackgroundTransparency = compact and 1 or 0,
         BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 64),
+        Size = UDim2.new(1, -2, 0, compact and 42 or 64),
         Text = title,
         TextTransparency = 1,
     }, parent)
     corner(row, 10)
-    local outline = stroke(row)
+    local outline = stroke(row, C.border, 1, compact and 1 or 0)
+    local copyX = compact and 6 or 14
+    local copyY = compact and (hasDescription and 5 or 12) or 9
     local copy = new("Frame", {
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(14, 9),
-        Size = UDim2.new(1, -112, 0, 0),
+        Position = UDim2.fromOffset(copyX, copyY),
+        Size = UDim2.new(1, compact and -100 or -112, 0, 0),
     }, row)
-    new("UIPadding", { PaddingBottom = UDim.new(0, 9) }, copy)
+    new("UIPadding", { PaddingBottom = UDim.new(0, compact and copyY or 9) }, copy)
     new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, copy)
     local heading = label(copy, title, { 0, 0, 1, 0, 0, 18 }, 13, C.text, BOLD)
     heading.AutomaticSize = Enum.AutomaticSize.Y
     heading.TextWrapped = true
     heading.TextTruncate = Enum.TextTruncate.None
     heading.TextYAlignment = Enum.TextYAlignment.Top
-    if description and description ~= "" then
+    if hasDescription then
         local note = label(copy, description, { 0, 0, 1, 0, 0, 15 }, 11, C.muted)
         note.LayoutOrder = 1
         note.AutomaticSize = Enum.AutomaticSize.Y
@@ -1153,12 +1175,12 @@ local function makeToggle(parent, title, description, read, write, opts)
         note.TextTruncate = Enum.TextTruncate.None
         note.TextYAlignment = Enum.TextYAlignment.Top
     end
-    local paintSwitch = switchIndicator(row, UDim2.new(1, -94, 0.5, -12), opts.accent or C.purple)
+    local paintSwitch = switchIndicator(row, UDim2.new(1, compact and -86 or -94, 0.5, -12), opts.accent or C.purple)
     local function repaint(animated)
         paintSwitch(read() == true, animated)
     end
 
-    bindControlFeedback(row, outline, C.raised)
+    bindControlFeedback(row, outline, C.raised, compact)
     repaint(false)
     table.insert(repainters, function() repaint(false) end)
     addConnection(row.Activated, function()
@@ -1309,19 +1331,53 @@ end
 
 local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
     opts = opts or {}
-    local card = controlCard(parent, 91)
-    label(card, title, { 14, 7, 1, -28, 0, 21 }, 13, C.text, BOLD)
-    local subLbl = label(card, subtitle or "", { 14, 28, 1, -28, 0, 16 }, 11, C.muted)
+    local compact = opts.compact == true
+    local card = controlCard(parent, compact and 44 or 91, compact)
+    local subLbl
+    if compact then
+        card.Name = title
+        card.AutomaticSize = Enum.AutomaticSize.Y
+        local copy = new("Frame", {
+            AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(6, subtitle and subtitle ~= "" and 5 or 12),
+            Size = UDim2.new(0.43, -10, 0, 0),
+        }, card)
+        new("UIPadding", { PaddingBottom = UDim.new(0, 5) }, copy)
+        new("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }, copy)
+        local heading = label(copy, title, { 0, 0, 1, 0, 0, 18 }, 13, C.text, BOLD)
+        subLbl = label(copy, subtitle or "", { 0, 0, 1, 0, 0, 14 }, 11, C.muted)
+        subLbl.LayoutOrder = 1
+        subLbl.Visible = subLbl.Text ~= ""
+        for _, copyLabel in ipairs({ heading, subLbl }) do
+            copyLabel.AutomaticSize = Enum.AutomaticSize.Y
+            copyLabel.TextWrapped = true
+            copyLabel.TextTruncate = Enum.TextTruncate.None
+        end
+    else
+        label(card, title, { 14, 7, 1, -28, 0, 21 }, 13, C.text, BOLD)
+        subLbl = label(card, subtitle or "", { 14, 28, 1, -28, 0, 16 }, 11, C.muted)
+    end
+
+    local railHeight = compact and 36 or 34
+    local buttonWidth = compact and 32 or 42
+    local valueInset = compact and 35 or 50
     local rail = new("Frame", {
-        BackgroundColor3 = C.card, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(14, 47), Size = UDim2.new(1, -28, 0, 34),
+        BackgroundColor3 = compact and C.header or C.card, BorderSizePixel = 0,
+        Position = compact and UDim2.new(0.43, 0, 0.5, -railHeight / 2) or UDim2.fromOffset(14, 47),
+        Size = compact and UDim2.new(0.57, -6, 0, railHeight) or UDim2.new(1, -28, 0, railHeight),
     }, card)
     corner(rail, 8)
     stroke(rail)
-    local prevBtn = controlButton(rail, "‹", UDim2.fromOffset(0, 0), UDim2.fromOffset(42, 34), 20)
-    local valLbl = label(rail, tostring(getLabel()), { 50, 0, 1, -100, 0, 34 }, 12, opts.color or C.focus, BOLD, Enum.TextXAlignment.Center)
+    local buttonSize = UDim2.fromOffset(buttonWidth, railHeight)
+    local prevBtn = controlButton(rail, "‹", UDim2.fromOffset(0, 0), buttonSize, 20)
+    local valLbl = label(rail, tostring(getLabel()), { valueInset, 0, 1, -2 * valueInset, 0, railHeight }, 12, opts.color or C.focus, BOLD, Enum.TextXAlignment.Center)
     valLbl.TextWrapped = true
-    local nextBtn = controlButton(rail, "›", UDim2.new(1, -42, 0, 0), UDim2.fromOffset(42, 34), 20)
+    local nextBtn = controlButton(rail, "›", UDim2.new(1, -buttonWidth, 0, 0), buttonSize, 20)
+    if compact then
+        rail.Name = "Choices"
+        prevBtn.Name = "Previous"
+        nextBtn.Name = "Next"
+    end
 
     local function paint()
         valLbl.Text = tostring(getLabel())
@@ -1333,9 +1389,9 @@ local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
         paint()
         if valLbl.Text ~= previous then
             cancelAnimation(valLbl)
-            valLbl.Position = UDim2.fromOffset(50 + delta * 6, 0)
+            valLbl.Position = UDim2.fromOffset(valueInset + delta * (compact and 3 or 6), 0)
             valLbl.TextTransparency = 0.34
-            animate(valLbl, { Position = UDim2.fromOffset(50, 0), TextTransparency = 0 }, 0.24)
+            animate(valLbl, { Position = UDim2.fromOffset(valueInset, 0), TextTransparency = 0 }, 0.24)
         end
         if opts.commit ~= false then onConfigCommit(false) end
     end
@@ -1396,17 +1452,23 @@ local function makeWaveRuleCard(parent, title, desc, readOn, writeOn, readWave, 
     return card
 end
 
-local function makeTextInputCard(parent, title, placeholder, read, write)
-    local card = controlCard(parent, 77)
-    label(card, title, { 14, 7, 1, -28, 0, 21 }, 13, C.text, BOLD)
+local function makeTextInputCard(parent, title, placeholder, read, write, opts)
+    local compact = opts and opts.compact == true
+    local card = controlCard(parent, compact and 64 or 77, compact)
+    local inset = compact and 6 or 14
+    label(card, title, { inset, compact and 0 or 7, 1, -2 * inset, 0, 21 }, 13, C.text, BOLD)
     local box = new("TextBox", {
-        BackgroundColor3 = C.card, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(14, 32), Size = UDim2.new(1, -28, 0, 34),
+        BackgroundColor3 = compact and C.header or C.card, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(inset, compact and 22 or 32), Size = UDim2.new(1, -2 * inset, 0, compact and 36 or 34),
         PlaceholderText = placeholder, PlaceholderColor3 = C.muted,
         Text = tostring(read() or ""), ClearTextOnFocus = false,
         TextColor3 = C.text, TextSize = 12, Font = FONT,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, card)
+    if compact then
+        card.Name = title
+        box.Name = "Value"
+    end
     corner(box, 8)
     local outline = stroke(box)
     new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, box)
@@ -1422,7 +1484,7 @@ local function makeTextInputCard(parent, title, placeholder, read, write)
     end)
     addConnection(box.FocusLost, function()
         animate(outline, { Color = C.border }, 0.19)
-        animate(box, { BackgroundColor3 = C.card }, 0.19)
+        animate(box, { BackgroundColor3 = compact and C.header or C.card }, 0.19)
         local cleaned = tostring(box.Text or ""):match("^%s*(.-)%s*$") or ""
         box.Text = cleaned
         if read() ~= cleaned then
@@ -1470,35 +1532,168 @@ end
 -- ============================================================================
 -- TAB 1: MAIN & AUTO JOIN
 -- ============================================================================
-local function buildMainTab()
-    local page = tabPages[1]
-    section(page, "Lobby & stages", "Choose where to join and what to do after a match.")
+local function makeLobbySections(parent)
+    local bar = new("Frame", {
+        Name = "LobbyNavigation", BackgroundColor3 = C.card, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(8, 7), Size = UDim2.new(1, -16, 0, 44),
+    }, parent)
+    corner(bar, 10)
+    stroke(bar)
 
-    -- Live Status Banner
+    local position = UDim2.fromOffset(0, 54)
+    local names = { "Stages", "Portals", "Results" }
+    local buttons, pages = {}, {}
+    local current = 1
+
+    for i, name in ipairs(names) do
+        local selected = i == current
+        local tab = button(bar, name, UDim2.new((i - 1) / #names, 4, 0, 4), UDim2.new(1 / #names, -8, 1, -8),
+            selected and C.accentSurface or C.card, selected and C.purple or C.muted, 13)
+        tab.Name = name .. "Tab"
+        addButtonFeedback(tab)
+        buttons[i] = tab
+        pages[i] = newTabScroll(parent, name, position, UDim2.new(1, 0, 1, -54), selected)
+
+        addConnection(tab.Activated, function()
+            if current == i then return end
+            local previous = current
+            current = i
+            local outgoing, incoming = pages[previous], pages[i]
+            local focused = UserInputService:GetFocusedTextBox()
+            if focused and focused:IsDescendantOf(outgoing) then focused:ReleaseFocus() end
+            outgoing.Visible = false
+            cancelAnimation(outgoing)
+            outgoing.Position = position
+            incoming.Position = position + UDim2.fromOffset(i > previous and 15 or -15, 0)
+            incoming.Visible = true
+            animate(incoming, { Position = position }, 0.22)
+            animate(buttons[previous], { BackgroundColor3 = C.card, TextColor3 = C.muted }, 0.20)
+            animate(tab, { BackgroundColor3 = C.accentSurface, TextColor3 = C.purple }, 0.20)
+        end)
+    end
+
+    local sideRail
+    local function resizeNavigation()
+        local size = parent.AbsoluteSize / windowScale.Scale
+        local useSideRail = size.X >= 500 and size.Y < 180
+        if useSideRail == sideRail then return end
+        sideRail = useSideRail
+        local scrollSize
+        if sideRail then
+            bar.Size = UDim2.new(0, 92, 1, -14)
+            position = UDim2.fromOffset(104, 0)
+            scrollSize = UDim2.new(1, -104, 1, 0)
+        else
+            bar.Size = UDim2.new(1, -16, 0, 44)
+            position = UDim2.fromOffset(0, 54)
+            scrollSize = UDim2.new(1, 0, 1, -54)
+        end
+        for i, tab in ipairs(buttons) do
+            local fraction = (i - 1) / #names
+            tab.Position = sideRail and UDim2.new(0, 4, fraction, 4) or UDim2.new(fraction, 4, 0, 4)
+            tab.Size = sideRail and UDim2.new(1, -8, 1 / #names, -8) or UDim2.new(1 / #names, -8, 1, -8)
+            local scroll = pages[i]
+            cancelAnimation(scroll)
+            scroll.Position = position
+            scroll.Size = scrollSize
+        end
+    end
+    addConnection(parent:GetPropertyChangedSignal("AbsoluteSize"), resizeNavigation)
+    resizeNavigation()
+
+    return pages[1], pages[2], pages[3]
+end
+
+local function makeLobbyColumns(parent)
+    local grid = new("Frame", {
+        Name = "LobbyColumns", BackgroundTransparency = 1,
+        Size = UDim2.new(1, -2, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+    }, parent)
+    local layout = new("UIListLayout", {
+        Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder,
+    }, grid)
+    local columns = {}
+    for i = 1, 2 do
+        local column = new("Frame", {
+            Name = "Column" .. i, BackgroundTransparency = 1, LayoutOrder = i,
+            Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+        }, grid)
+        new("UIListLayout", { Padding = UDim.new(0, 10), SortOrder = Enum.SortOrder.LayoutOrder }, column)
+        columns[i] = column
+    end
+    local wide
+    local function resizeColumns()
+        local width = math.round(grid.AbsoluteSize.X / windowScale.Scale)
+        local twoColumns = width >= 554
+        if wide == twoColumns then return end
+        wide = twoColumns
+        layout.FillDirection = wide and Enum.FillDirection.Horizontal or Enum.FillDirection.Vertical
+        for _, column in ipairs(columns) do
+            column.Size = wide and UDim2.new(0.5, -5, 0, 0) or UDim2.new(1, 0, 0, 0)
+        end
+    end
+    addConnection(grid:GetPropertyChangedSignal("AbsoluteSize"), resizeColumns)
+    resizeColumns()
+    return columns[1], columns[2]
+end
+
+local function makeLobbyGroup(parent, name, title)
+    local group = new("Frame", {
+        Name = name, BackgroundColor3 = C.card, BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
+    }, parent)
+    corner(group, 11)
+    stroke(group)
+    new("UIPadding", {
+        PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+        PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9),
+    }, group)
+    new("UIListLayout", {
+        Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+    }, group)
+    local heading = label(group, title, { 0, 0, 1, 0, 0, 23 }, 14, C.text, BOLD)
+    heading.Name = "GroupTitle"
+    heading.LayoutOrder = -2
+    new("Frame", {
+        BackgroundColor3 = C.border, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1),
+        LayoutOrder = -1,
+    }, group)
+    return group
+end
+
+local function buildMainTab()
+    local stages, portals, results = makeLobbySections(tabPages[1])
+    local compact = { compact = true }
+    local modeNames = { DailyChallenge = "Daily Challenge", Mansion = "Infinity Mansion" }
+
+    local function modeName(mode)
+        return modeNames[mode] or tostring(mode)
+    end
+
+    local function configToggle(parent, title, description, key)
+        return makeToggle(parent, title, description,
+            function() return mainCfg[key] end,
+            function(v) mainCfg[key] = v end,
+            compact)
+    end
+
     local statusCard = new("Frame", {
         Name = "LobbyStatus", BackgroundColor3 = C.accentSurface, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 106),
-    }, page)
+        Size = UDim2.new(1, -2, 0, 82),
+    }, stages)
     corner(statusCard, 12)
     stroke(statusCard, C.purple, 1, 0.62)
-    local mainStateLbl = label(statusCard, "Checking lobby status…", { 14, 10, 1, -139, 0, 32 }, 14, C.text, BOLD)
-    mainStateLbl.TextWrapped = true
-    mainStateLbl.TextTruncate = Enum.TextTruncate.None
-    local refreshCatBtn = button(statusCard, "Refresh catalog", UDim2.new(1, -119, 0, 10), UDim2.fromOffset(107, 32), C.raised, C.text, 12)
+    local mainStateLbl = label(statusCard, "Checking lobby status…", { 14, 9, 1, -143, 0, 25 }, 13, C.text, BOLD)
+    local refreshCatBtn = button(statusCard, "Refresh catalog", UDim2.new(1, -119, 0, 9), UDim2.fromOffset(107, 30), C.raised, C.text, 12)
     refreshCatBtn.Name = "RefreshCatalog"
     stroke(refreshCatBtn, C.purple, 1, 0.64)
-    new("Frame", {
-        BackgroundColor3 = C.purple, BackgroundTransparency = 0.78, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(14, 49), Size = UDim2.new(1, -28, 0, 1),
-    }, statusCard)
-    local mainModeLbl = label(statusCard, "Mode: —", { 14, 54, 1, -28, 0, 18 }, 12, C.purple, BOLD)
-    local mainDetailLbl = label(statusCard, "Target: —", { 14, 73, 1, -28, 0, 30 }, 12, C.muted, FONT)
+    addButtonFeedback(refreshCatBtn)
+    local mainModeLbl = label(statusCard, "Mode: —", { 14, 39, 1, -28, 0, 18 }, 12, C.purple, BOLD)
+    local mainDetailLbl = label(statusCard, "Target: —", { 14, 57, 1, -28, 0, 21 }, 12, C.muted)
     mainDetailLbl.TextWrapped = true
-    mainDetailLbl.TextTruncate = Enum.TextTruncate.None
     mainDetailLbl.TextYAlignment = Enum.TextYAlignment.Top
     addConnection(refreshCatBtn.Activated, function()
         refreshCatalog()
-        repaintAll()
         showMessage("Catalog refreshed")
     end)
 
@@ -1529,23 +1724,26 @@ local function buildMainTab()
         local status = (type(st) == "table" and st.status) or (AutoMain and "Idle" or "Engine unavailable")
         mainStateLbl.Text = where and (where .. "  ·  " .. tostring(status)) or tostring(status)
         local portalsN = (S.catalog and S.catalog.OwnedPortals and #S.catalog.OwnedPortals) or 0
+        local mode = mainCfg.ModeKind
         local targetId = (type(check) == "table" and check.levelId) or mainCfg.WorldId or "—"
-        if mainCfg.ModeKind == "Mansion" then
+        if mode == "Mansion" then
             targetId = "Room " .. tostring((mainCfg.JoinLastRoom and type(check) == "table" and check.furthestRoom) or mainCfg.MansionRoom)
-        elseif mainCfg.ModeKind == "Portal" then
+        elseif mode == "Portal" then
             targetId = (type(check) == "table" and check.portal and (check.portal.name .. " T" .. tostring(check.portal.tier))) or "Auto-select portal"
+        elseif mode == "Challenge" or mode == "DailyChallenge" then
+            targetId = modeName(mode)
         end
-        mainModeLbl.Text = string.format("%s  ·  %d %s", tostring(mainCfg.ModeKind), portalsN, portalsN == 1 and "portal" or "portals")
+        mainModeLbl.Text = string.format("%s  ·  %d %s", modeName(mode), portalsN, portalsN == 1 and "portal" or "portals")
         mainDetailLbl.Text = "Target: " .. tostring(targetId)
     end
 
-    makeToggle(page, "Auto Join", "Join the selected activity automatically",
-        function() return mainCfg.AutoJoin end,
-        function(v) mainCfg.AutoJoin = v end)
+    local stageLeft, stageRight = makeLobbyColumns(stages)
+    local target = makeLobbyGroup(stageLeft, "StageTarget", "Stage target")
+    local join = makeLobbyGroup(stageRight, "LobbyBehavior", "Joining")
+    local actions = makeLobbyGroup(stageRight, "LobbyActions", "Lobby actions")
 
-    -- Mode Selector
-    makeSelectorCard(page, "Join Mode", "Target lobby activity", function()
-        return mainCfg.ModeKind
+    makeSelectorCard(target, "Join Mode", nil, function()
+        return modeName(mainCfg.ModeKind)
     end, function(delta)
         local idx = 1
         for i, m in ipairs(MODES) do if m == mainCfg.ModeKind then idx = i break end end
@@ -1561,29 +1759,14 @@ local function buildMainTab()
             end
         end
         repaintAll()
-        if UI.refreshMainBanner then UI.refreshMainBanner() end
-    end)
+        UI.refreshMainBanner()
+    end, compact)
+    configToggle(target, "Auto Join", "Join the selected activity", "AutoJoin")
 
-    -- World / Map Selector
-    makeSelectorCard(page, "World / Stage", "From live game data", function()
-        if mainCfg.ModeKind == "Mansion" then
-            return "Room " .. tostring(mainCfg.MansionRoom)
-        elseif mainCfg.ModeKind == "Challenge" then
-            return "Normal Challenge"
-        elseif mainCfg.ModeKind == "DailyChallenge" then
-            return "Daily Challenge"
-        elseif mainCfg.ModeKind == "Portal" then
-            local p = S.catalog and S.catalog.OwnedPortals and S.catalog.OwnedPortals[1]
-            return p and (p.name .. " T" .. tostring(p.tier)) or "Auto Pick Portal"
-        end
+    local world = makeSelectorCard(target, "World / Stage", nil, function()
         local item = currentWorldEntry()
         return item and item.name or tostring(mainCfg.WorldId)
     end, function(delta)
-        if mainCfg.ModeKind == "Mansion" then
-            mainCfg.MansionRoom = math.clamp((tonumber(mainCfg.MansionRoom) or 1) + delta, 1, 200)
-            if UI.refreshMainBanner then UI.refreshMainBanner() end
-            return
-        end
         local _, idx, list = currentWorldEntry()
         if #list == 0 then return end
         idx = ((idx - 1 + delta) % #list) + 1
@@ -1593,28 +1776,23 @@ local function buildMainTab()
             mainCfg.WorldId = list[idx].id
             mainCfg.LevelId = ""
         end
-        if UI.refreshMainBanner then UI.refreshMainBanner() end
-    end)
-
-    -- Act / Mansion Room Stepper
-    makeSelectorCard(page, "Act / Mansion Room", "Story/Legend/Raid Act or Tower Room", function()
-        if mainCfg.ModeKind == "Mansion" then
-            return "Room " .. tostring(mainCfg.MansionRoom)
-        end
+        UI.refreshMainBanner()
+    end, compact)
+    local act = makeSelectorCard(target, "Act", nil, function()
         return "Act " .. tostring(mainCfg.Act)
     end, function(delta)
-        if mainCfg.ModeKind == "Mansion" then
-            mainCfg.MansionRoom = math.clamp((tonumber(mainCfg.MansionRoom) or 1) + delta, 1, 200)
-        else
-            local item = currentWorldEntry()
-            local maxAct = (item and item.acts) or 6
-            mainCfg.Act = math.clamp((tonumber(mainCfg.Act) or 1) + delta, 1, maxAct)
-        end
-        if UI.refreshMainBanner then UI.refreshMainBanner() end
-    end)
-
-    -- Difficulty Selector
-    makeSelectorCard(page, "Difficulty", "Story / Mansion / Stage difficulty", function()
+        local item = currentWorldEntry()
+        local maxAct = (item and item.acts) or 6
+        mainCfg.Act = math.clamp((tonumber(mainCfg.Act) or 1) + delta, 1, maxAct)
+        UI.refreshMainBanner()
+    end, compact)
+    local room = makeSelectorCard(target, "Room", nil, function()
+        return tostring(mainCfg.MansionRoom)
+    end, function(delta)
+        mainCfg.MansionRoom = math.clamp((tonumber(mainCfg.MansionRoom) or 1) + delta, 1, 200)
+        UI.refreshMainBanner()
+    end, compact)
+    local difficulty = makeSelectorCard(target, "Difficulty", nil, function()
         return mainCfg.ModeKind == "Mansion" and mainCfg.MansionDifficulty or mainCfg.Difficulty
     end, function(delta)
         local cur = mainCfg.ModeKind == "Mansion" and mainCfg.MansionDifficulty or mainCfg.Difficulty
@@ -1626,31 +1804,45 @@ local function buildMainTab()
         else
             mainCfg.Difficulty = DIFFS[idx]
         end
-    end)
+    end, compact)
 
-    for _, spec in ipairs({
-        { "Auto Start Lobby", "Start once the stage is locked in", "AutoStartLobby" },
-        { "Latest Story Act", "Join the furthest uncompleted Story act", "JoinLastAct" },
-        { "Latest Mansion Room", "Join the furthest Infinity Mansion room", "JoinLastRoom" },
-        { "Friends Only", "Limit the lobby or portal to friends", "FriendsOnly" },
-        { "Matchmaking", "Find a group for the selected activity", "FindMatch" },
-        { "Skip World on Join", "Skip the selected world when joining", "WorldSkip" },
-    }) do
-        makeToggle(page, spec[1], spec[2],
-            function() return mainCfg[spec[3]] end,
-            function(v) mainCfg[spec[3]] = v end)
-    end
-
-    makeTextInputCard(page, "Level ID Override", "Leave blank to use the selected world and act",
+    local latestAct = configToggle(target, "Latest Story Act", nil, "JoinLastAct")
+    local latestRoom = configToggle(target, "Latest Mansion Room", nil, "JoinLastRoom")
+    makeTextInputCard(target, "Level ID Override", "Blank uses the stage selection",
         function() return mainCfg.LevelId end,
-        function(v) mainCfg.LevelId = v end)
+        function(v) mainCfg.LevelId = v end,
+        compact)
 
-    -- Quick Lobby Actions Row
-    local quickRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 38) }, page)
+    configToggle(join, "Auto Start Lobby", nil, "AutoStartLobby")
+    configToggle(join, "Friends Only", nil, "FriendsOnly")
+    configToggle(join, "Matchmaking", nil, "FindMatch")
+    local skipOnJoin = configToggle(join, "Skip World on Join", nil, "WorldSkip")
+
+    local function showStageFields()
+        local mode = mainCfg.ModeKind
+        local mansion = mode == "Mansion"
+        local usesPortal = mode == "Portal"
+        local artifact = mode == "Artifact"
+        world.Visible = not (mansion or usesPortal or mode == "Challenge" or mode == "DailyChallenge")
+        act.Visible = world.Visible
+        room.Visible = mansion
+        difficulty.Visible = not (usesPortal or artifact)
+        latestAct.Visible = mode == "Story"
+        latestRoom.Visible = mansion
+        skipOnJoin.Visible = mode == "Story"
+    end
+    table.insert(repainters, showStageFields)
+    showStageFields()
+
+    local quickRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 38) }, actions)
     local skipWorldBtn = button(quickRow, "Skip world now", UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.text, 12)
+    skipWorldBtn.Name = "SkipWorld"
     stroke(skipWorldBtn)
+    addButtonFeedback(skipWorldBtn)
     local retLobbyBtn = button(quickRow, "Return to lobby", UDim2.new(0.5, 4, 0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.gold, 12)
+    retLobbyBtn.Name = "ReturnToLobby"
     stroke(retLobbyBtn)
+    addButtonFeedback(retLobbyBtn)
     addConnection(skipWorldBtn.Activated, function()
         if AutoMain and type(AutoMain.TriggerWorldSkip) == "function" then
             local ok, res = AutoMain.TriggerWorldSkip(mainCfg.WorldId)
@@ -1668,46 +1860,41 @@ local function buildMainTab()
         end
     end)
 
-    -- Portals & Artifacts Section
-    section(page, "Portals & artifacts", "Choose portal tiers, filters and reward settings.")
-    for _, spec in ipairs({
-        { "Pick Highest Tier First", "Sort owned portals from highest tier down", "PortalHighFirst" },
-        { "Auto Join Other Portals", "Join public lobby portals within Join Tier range", "AutoJoinOtherPortals" },
-        { "Auto Delete Portals", "Delete owned portals up to the tier below", "AutoDeletePortals" },
-        { "Claim First-Clear Rewards", "Claim rewards automatically in the lobby", "AutoClaimClearRewards" },
-    }) do
-        makeToggle(page, spec[1], spec[2],
-            function() return mainCfg[spec[3]] end,
-            function(v) mainCfg[spec[3]] = v end)
+    local function tierSelector(parent, title, description, key)
+        makeSelectorCard(parent, title, description, function()
+            return "T" .. tostring(mainCfg[key])
+        end, function(delta)
+            mainCfg[key] = math.clamp((tonumber(mainCfg[key]) or 0) + delta, 0, 25)
+        end, compact)
     end
 
-    makeSelectorCard(page, "Portal Min Tier", "0 = any tier", function() return "T" .. tostring(mainCfg.PortalMinTier) end,
-        function(d) mainCfg.PortalMinTier = math.clamp((tonumber(mainCfg.PortalMinTier) or 0) + d, 0, 25) end)
-    makeSelectorCard(page, "Portal Max Tier", "0 = unlimited", function() return "T" .. tostring(mainCfg.PortalMaxTier) end,
-        function(d) mainCfg.PortalMaxTier = math.clamp((tonumber(mainCfg.PortalMaxTier) or 0) + d, 0, 25) end)
-    makeSelectorCard(page, "Join Other Min Tier", "Public lobby portal min tier", function() return "T" .. tostring(mainCfg.JoinMinTier) end,
-        function(d) mainCfg.JoinMinTier = math.clamp((tonumber(mainCfg.JoinMinTier) or 0) + d, 0, 25) end)
-    makeSelectorCard(page, "Join Other Max Tier", "Public lobby portal max (0 = any)", function() return "T" .. tostring(mainCfg.JoinMaxTier) end,
-        function(d) mainCfg.JoinMaxTier = math.clamp((tonumber(mainCfg.JoinMaxTier) or 0) + d, 0, 25) end)
-    makeSelectorCard(page, "Max Tier to Delete", "0 = disabled", function() return "T" .. tostring(mainCfg.PortalDeleteMaxTier) end,
-        function(d) mainCfg.PortalDeleteMaxTier = math.clamp((tonumber(mainCfg.PortalDeleteMaxTier) or 0) + d, 0, 25) end)
-    makeTextInputCard(page, "Portal Name / ID Filter", "e.g. summer, boros, eclipse (empty = any)",
+    local portalsLeft, portalsRight = makeLobbyColumns(portals)
+    local owned = makeLobbyGroup(portalsLeft, "OwnedPortals", "Owned portals")
+    local public = makeLobbyGroup(portalsRight, "PublicPortals", "Public portals")
+    local cleanup = makeLobbyGroup(portalsRight, "PortalCleanup", "Inventory cleanup")
+    configToggle(owned, "Pick Highest Tier First", nil, "PortalHighFirst")
+    tierSelector(owned, "Min Tier", "0 = any tier", "PortalMinTier")
+    tierSelector(owned, "Max Tier", "0 = unlimited", "PortalMaxTier")
+    makeTextInputCard(owned, "Name / ID Filter", "Blank matches any portal",
         function() return mainCfg.PortalItemFilter end,
-        function(v) mainCfg.PortalItemFilter = v end)
+        function(v) mainCfg.PortalItemFilter = v end,
+        compact)
+    configToggle(public, "Auto Join Other Portals", nil, "AutoJoinOtherPortals")
+    tierSelector(public, "Min Tier", "0 = any tier", "JoinMinTier")
+    tierSelector(public, "Max Tier", "0 = unlimited", "JoinMaxTier")
+    configToggle(cleanup, "Auto Delete Portals", nil, "AutoDeletePortals")
+    tierSelector(cleanup, "Max Tier to Delete", "0 = no tier rule", "PortalDeleteMaxTier")
 
-    -- End-Match Loop Section
-    section(page, "After a match", "Choose what runs when the results appear.")
-    for _, spec in ipairs({
-        { "Auto Replay", "Vote replay when match finishes", "AutoReplay" },
-        { "Next Story Act", "Vote to advance to the next Story act", "AutoNextStory" },
-        { "Auto Next Room (Mansion)", "Advance to next Infinity Mansion room", "AutoNextRoom" },
-        { "Auto Next Portal", "Pick the next matching portal and replay", "AutoNextPortal" },
-        { "Auto Leave After Match", "Return to Lobby when match ends", "AutoLeave" },
-    }) do
-        makeToggle(page, spec[1], spec[2],
-            function() return mainCfg[spec[3]] end,
-            function(v) mainCfg[spec[3]] = v end)
-    end
+    local resultsLeft, resultsRight = makeLobbyColumns(results)
+    local continueRun = makeLobbyGroup(resultsLeft, "ContinueRun", "Continue the run")
+    local finish = makeLobbyGroup(resultsRight, "FinishMatch", "Return to lobby")
+    local rewards = makeLobbyGroup(resultsRight, "FirstClearRewards", "First-clear rewards")
+    configToggle(continueRun, "Next Story Act", nil, "AutoNextStory")
+    configToggle(continueRun, "Next Mansion Room", nil, "AutoNextRoom")
+    configToggle(continueRun, "Next Portal", nil, "AutoNextPortal")
+    configToggle(continueRun, "Auto Replay", nil, "AutoReplay")
+    configToggle(finish, "Auto Leave After Match", nil, "AutoLeave")
+    configToggle(rewards, "Claim First-Clear Rewards", "Claims in the lobby", "AutoClaimClearRewards")
 end
 
 -- ============================================================================

@@ -3,7 +3,7 @@
     Standalone dark-mode interface (no external UI library).
     Integrates:
       - AutoMain.luau      (Lobby Auto Join, Portals, Mansion, Story/Legend/Raid, End-Match)
-      - AutoPlacement.luau (Spatial Grid Auto Place, Upgrade, Buffs, Wave Sell, 3D Preview)
+      - AutoPlacement.luau (Spatial Grid Auto Place, Upgrade, Buffs, Wave Sell)
       - JSON Config & Named Profiles (writefile / readfile)
       - Teleport Auto-Reload (queue_on_teleport)
 
@@ -12,10 +12,11 @@
       2) loadstring(readfile("AutoPlacement.luau" / "AutoMain.luau"))()
          (also checks AnimeAdventures_AutoPlacement_Bundle/<file>)
 
-    Re-execution cleanly disposes previous UI, 3D preview markers, and active loops.
-    RightControl toggles visibility; AP floating pill restores the window.
+    Re-execution cleanly disposes the previous UI and active loops.
+    RightControl toggles visibility; the floating BBP Center button restores the window.
 ]]
 
+local embeddedLogo = ...
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local GuiService = game:GetService("GuiService")
@@ -60,7 +61,7 @@ local AutoPlace, placeEngineError = loadEngineModule(
     "_AP_ENGINE",
     "AutoPlace",
     { "AutoPlacement.luau", "AnimeAdventures_AutoPlacement_Bundle/AutoPlacement.luau" },
-    function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" and type(t.DryRun) == "function" end
+    function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" end
 )
 
 local AutoMain, mainEngineError = loadEngineModule(
@@ -104,7 +105,6 @@ local function makeDefaultPlaceCfg()
         SellFarmsWave = 15,
         AutoSellAllAtWave = false,
         SellAllWave = 25,
-        Preview3D = false,
     }
 end
 
@@ -203,19 +203,13 @@ local S = {
     visible = false,
     minimized = false,
     currentTab = 1,
-    configRevision = 0,
     restartRevision = 0,
     saveRevision = 0,
-    previewRevision = 0,
-    previewBusy = false,
-    preview3D = false,
     lastBadgeActive = nil,
-    lastSummary = nil,
     catalog = nil,
     refreshingSlots = false,
     activeGesture = nil,
     bgThread = nil,
-    previewThread = nil,
     slotThread = nil,
 }
 
@@ -333,6 +327,48 @@ local function addButtonFeedback(control)
     addConnection(control.MouseButton1Up, function()
         animate(highlight, { BackgroundTransparency = hovered and 0.93 or 1 }, 0.18)
     end)
+end
+
+local function resolveBrandLogo()
+    local registerAsset = type(getcustomasset) == "function" and getcustomasset or getsynasset
+    if type(registerAsset) ~= "function" then return nil end
+
+    local cachePath = "BBP_Center_Logo_v1.png"
+    local function registeredLogo()
+        local ok, uri = pcall(registerAsset, cachePath)
+        return ok and type(uri) == "string" and uri ~= "" and uri or nil
+    end
+    if type(isfile) == "function" and isfile(cachePath) then
+        local uri = registeredLogo()
+        if uri then return uri end
+    end
+    if type(writefile) ~= "function" then return nil end
+
+    local function isPng(bytes)
+        return type(bytes) == "string" and bytes:sub(1, 8) == "\137PNG\r\n\26\n"
+    end
+    local bytes
+    if type(embeddedLogo) == "string" then
+        local ok, decoded = pcall(function()
+            local encoding = game:GetService("EncodingService")
+            return buffer.tostring(encoding:Base64Decode(buffer.fromstring(embeddedLogo)))
+        end)
+        if ok then bytes = decoded end
+    end
+    if not isPng(bytes) and type(readfile) == "function" then
+        local ok, localImage = pcall(readfile, "assets/bbp-center.png")
+        if ok then bytes = localImage end
+    end
+    if not isPng(bytes) then
+        local ok, remoteImage = pcall(function()
+            return game:HttpGet("https://raw.githubusercontent.com/PeeKillxa/AA_BBPCENTER/main/assets/bbp-center.png")
+        end)
+        if ok then bytes = remoteImage end
+    end
+    if isPng(bytes) and pcall(writefile, cachePath, bytes) then
+        return registeredLogo()
+    end
+    return nil
 end
 
 local function prettyNumber(n)
@@ -541,12 +577,17 @@ new("Frame", {
     BackgroundColor3 = C.header, BorderSizePixel = 0,
     Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromScale(1, 0.5),
 }, header)
-local monogram = label(header, "AA", { 16, 14, 0, 40, 0, 40 }, 16, C.onAccent, BOLD, Enum.TextXAlignment.Center)
+local monogram = label(header, "BBP", { 15, 11, 0, 46, 0, 46 }, 14, C.onAccent, BOLD, Enum.TextXAlignment.Center)
 monogram.BackgroundTransparency = 0
-monogram.BackgroundColor3 = C.purple
-corner(monogram, 11)
-label(header, "Auto Hub", { 68, 10, 0, 132, 0, 28 }, 22, C.text, BOLD)
-label(header, "Anime Adventures", { 69, 38, 0, 131, 0, 16 }, 11, C.muted, FONT)
+monogram.BackgroundColor3 = C.cyan
+corner(monogram, 23)
+local brandLogo = new("ImageLabel", {
+    Name = "BBPCenterLogo", BackgroundTransparency = 1, BorderSizePixel = 0,
+    Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Fit,
+}, monogram)
+corner(brandLogo, 23)
+label(header, "BBP Center", { 72, 10, 0, 142, 0, 28 }, 22, C.text, BOLD)
+label(header, "Anime Adventures", { 73, 38, 0, 133, 0, 16 }, 11, C.muted, FONT)
 new("Frame", {
     BackgroundColor3 = C.border, BorderSizePixel = 0,
     Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1),
@@ -567,10 +608,6 @@ UI.statusLabel = label(UI.statusBadge, "Idle", { 25, 0, 1, -31, 1, 0 }, 12, C.mu
 local yen = new("Frame", { BackgroundTransparency = 1 }, header)
 UI.yenLabel = label(yen, "¥ 0", { 0, 0, 1, 0, 0, 22 }, 15, C.text, BOLD)
 label(yen, "Available yen", { 0, 22, 1, 0, 0, 14 }, 10, C.muted)
-local spots = new("Frame", { BackgroundTransparency = 1 }, header)
-UI.spotCountLabel = label(spots, "Spots  —", { 0, 0, 1, 0, 0, 22 }, 14, C.cyan, BOLD)
-UI.spotDetailLabel = label(spots, "G — / H — / P —", { 0, 22, 1, 0, 0, 14 }, 10, C.muted)
-
 UI.minimizeButton = button(header, "−", UDim2.new(1, -84, 0, 16), UDim2.fromOffset(32, 36), C.raised, C.text, 19)
 UI.minimizeButton.Name = "Minimize"
 UI.hideButton = button(header, "×", UDim2.new(1, -46, 0, 16), UDim2.fromOffset(32, 36), C.raised, C.text, 19)
@@ -594,22 +631,17 @@ corner(pane, 12)
 stroke(pane)
 
 local footer = new("Frame", {
-    Name = "Actions", BackgroundColor3 = C.header, BorderSizePixel = 0,
+    Name = "StatusBar", BackgroundColor3 = C.header, BorderSizePixel = 0,
     AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -12),
 }, body)
-corner(footer, 12)
+corner(footer, 9)
 stroke(footer)
 
-UI.dryRunBtn = button(footer, "Dry run preview", UDim2.fromOffset(10, 10), UDim2.fromOffset(142, 42), C.purple, C.onAccent, 13)
-UI.dryRunBtn.Name = "DryRun"
-UI.footer3DBtn = button(footer, "Show 3D", UDim2.fromOffset(160, 10), UDim2.fromOffset(114, 42), C.raised, C.cyan, 13)
-UI.footer3DBtn.Name = "Preview3D"
-stroke(UI.footer3DBtn)
-UI.footerHint = label(footer, "Ready", { 290, 8, 1, -302, 0, 46 }, 12, C.muted)
+UI.footerHint = label(footer, "Ready", { 11, 0, 1, -22, 1, 0 }, 12, C.muted)
 UI.footerHint.Name = "Feedback"
 UI.footerHint.TextWrapped = true
 
-UI.pill = button(root, "Open Auto Hub", UDim2.new(1, -130, 0.55, 0), UDim2.fromOffset(118, 40), C.purple, C.onAccent, 12)
+UI.pill = button(root, "Open BBP Center", UDim2.new(1, -145, 0.55, 0), UDim2.fromOffset(133, 40), C.purple, C.onAccent, 12)
 UI.pill.Name = "OpenHub"
 UI.pill.Visible = false
 stroke(UI.pill, C.focus)
@@ -657,14 +689,10 @@ for i, title in ipairs(tabTitles) do
     tabButtons[i] = b
     new("UIPadding", {}, b)
 
-    if i == 1 then
-        tabPages[i] = new("Frame", {
-            Name = "Tab1", BackgroundTransparency = 1, Position = pagePosition,
-            Size = UDim2.new(1, -8, 1, -8), ClipsDescendants = true,
-        }, pane)
-    else
-        tabPages[i] = newTabScroll(pane, "Tab" .. i, pagePosition, UDim2.new(1, -8, 1, -8), false)
-    end
+    tabPages[i] = new("Frame", {
+        Name = "Tab" .. i, BackgroundTransparency = 1, Position = pagePosition,
+        Size = UDim2.new(1, -8, 1, -8), ClipsDescendants = true, Visible = i == 1,
+    }, pane)
 end
 
 local function clampWindowPosition(x, y, width, height)
@@ -697,9 +725,8 @@ local function layoutWindow(animated)
     local height = math.max(1, math.min(HEIGHT, viewport.Y - 20))
     local stackMetrics = width < 660
     local horizontalTabs = stackMetrics or height < 420
-    local stackActions = width < 496
     local headerHeight = stackMetrics and 104 or 68
-    local footerHeight = stackActions and 88 or 62
+    local footerHeight = 32
     local windowHeight = S.minimized and headerHeight or height
     local windowSize = UDim2.fromOffset(width, windowHeight)
     local position = UDim2.new(0.5, 0, 0.5, -height / 2)
@@ -725,12 +752,10 @@ local function layoutWindow(animated)
     body.Position = UDim2.fromOffset(0, headerHeight)
     body.Size = UDim2.new(1, 0, 0, math.max(0, height - headerHeight))
 
-    UI.statusBadge.Position = stackMetrics and UDim2.fromOffset(16, 60) or UDim2.new(1, -429, 0, 16)
-    UI.statusBadge.Size = stackMetrics and UDim2.new(0.33, -16, 0, 36) or UDim2.fromOffset(126, 36)
-    yen.Position = stackMetrics and UDim2.new(0.33, 12, 0, 60) or UDim2.new(1, -282, 0, 16)
-    yen.Size = stackMetrics and UDim2.new(0.28, -12, 0, 36) or UDim2.fromOffset(88, 36)
-    spots.Position = stackMetrics and UDim2.new(0.61, 8, 0, 60) or UDim2.new(1, -180, 0, 16)
-    spots.Size = stackMetrics and UDim2.new(0.39, -24, 0, 36) or UDim2.fromOffset(88, 36)
+    UI.statusBadge.Position = stackMetrics and UDim2.fromOffset(16, 60) or UDim2.new(1, -344, 0, 16)
+    UI.statusBadge.Size = UDim2.fromOffset(126, 36)
+    yen.Position = stackMetrics and UDim2.fromOffset(157, 60) or UDim2.new(1, -190, 0, 16)
+    yen.Size = UDim2.fromOffset(88, 36)
 
     sidebar.Position = UDim2.fromOffset(12, 12)
     sidebar.Size = horizontalTabs and UDim2.new(1, -24, 0, 48) or UDim2.new(0, 164, 1, -footerHeight - 34)
@@ -749,11 +774,6 @@ local function layoutWindow(animated)
     positionTabIndicator(false)
 
     footer.Size = UDim2.new(1, -24, 0, footerHeight)
-    UI.dryRunBtn.Size = stackActions and UDim2.new(0.5, -14, 0, 40) or UDim2.fromOffset(142, 42)
-    UI.footer3DBtn.Position = stackActions and UDim2.new(0.5, 4, 0, 10) or UDim2.fromOffset(160, 10)
-    UI.footer3DBtn.Size = stackActions and UDim2.new(0.5, -14, 0, 40) or UDim2.fromOffset(114, 42)
-    UI.footerHint.Position = stackActions and UDim2.fromOffset(12, 52) or UDim2.fromOffset(290, 8)
-    UI.footerHint.Size = stackActions and UDim2.new(1, -24, 0, 32) or UDim2.new(1, -302, 0, 46)
 end
 
 layoutWindow()
@@ -774,33 +794,6 @@ end
 local function showMessage(s)
     restoreUiCapability()
     UI.footerHint.Text = tostring(s)
-end
-
-local function setSummary(result)
-    if not result then
-        S.lastSummary = nil
-        UI.spotCountLabel.Text = "Spots  —"
-        UI.spotDetailLabel.Text = "G — / H — / P —"
-        return
-    end
-    S.lastSummary = result
-    UI.spotCountLabel.Text = prettyNumber(result.totalSpots) .. " spots"
-    UI.spotDetailLabel.Text = string.format(
-        "G %s / H %s / P %s",
-        prettyNumber(result.groundSpots),
-        prettyNumber(result.hillSpots),
-        prettyNumber(result.plannedCount)
-    )
-end
-
-local function updateFooterButtons()
-    if UI.footer3DBtn then
-        UI.footer3DBtn.Text = S.preview3D and "Clear 3D" or "Show 3D"
-        animate(UI.footer3DBtn, {
-            BackgroundColor3 = S.preview3D and C.accentSurface or C.raised,
-            TextColor3 = S.preview3D and C.focus or C.cyan,
-        }, 0.16)
-    end
 end
 
 local function shouldPlaceEngineRun()
@@ -877,10 +870,6 @@ local function syncEnginesLive()
     -- Sync AutoPlacement automatically from Placement / Upgrade / Buff / Sell toggles
     local wantPlace = shouldPlaceEngineRun()
     if AutoPlace then
-        if S.previewBusy then
-            showMessage("Queued until preview ends")
-            return
-        end
         if wantPlace and not S.placeRunning then
             local ok, err = pcall(AutoPlace.Start, placeCfg)
             if ok then
@@ -921,18 +910,13 @@ local function syncEnginesLive()
     end
 end
 
-local function onConfigChanged(invalidateSummary)
-    S.configRevision += 1
-    if invalidateSummary then
-        setSummary(nil)
-        for _, view in pairs(slotViews) do
-            if view.repaintPath then view.repaintPath() end
-        end
+local function repaintSlotPaths()
+    for _, view in pairs(slotViews) do
+        view.repaintPath()
     end
 end
 
-local function onConfigCommit(invalidateSummary)
-    onConfigChanged(invalidateSummary)
+local function onConfigCommit()
     syncEnginesLive()
     scheduleAutoSave()
 end
@@ -999,19 +983,6 @@ addConnection(header.InputBegan, function(input)
 end)
 
 -- Reusable Widget Builders
-local function section(parent, heading, detail)
-    local hasDetail = detail and detail ~= ""
-    local box = new("Frame", {
-        BackgroundTransparency = 1,
-        Size = UDim2.new(1, -2, 0, hasDetail and 43 or 36),
-    }, parent)
-    label(box, heading, { 4, 1, 1, -8, 0, 21 }, 14, C.text, BOLD)
-    if hasDetail then
-        label(box, detail, { 4, 22, 1, -8, 0, 17 }, 11, C.muted)
-    end
-    return box
-end
-
 local function controlCard(parent, height, flat)
     local card = new("Frame", {
         BackgroundColor3 = C.raised,
@@ -1189,7 +1160,7 @@ local function makeToggle(parent, title, description, read, write, opts)
         repaint(true)
         if opts.onChange then opts.onChange(nextVal) end
         if opts.commit ~= false then
-            onConfigCommit(opts.invalidateSummary == true)
+            onConfigCommit()
         end
     end)
     return row, repaint
@@ -1282,20 +1253,18 @@ local function makeSlider(parent, title, lo, hi, step, read, write, formatValue,
             if read() ~= value then
                 write(value)
                 changedDuring = true
-                onConfigChanged(opts.invalidateSummary ~= false)
             end
             paint()
         end, function()
             if changedDuring then
-                onConfigCommit(opts.invalidateSummary ~= false)
+                onConfigCommit()
             end
         end)
     end)
     return card, paint
 end
 
-local function makeStepper(parent, caption, lo, hi, read, write, opts)
-    opts = opts or {}
+local function makeStepper(parent, caption, lo, hi, read, write)
     local holder = new("Frame", {
         BackgroundTransparency = 1, BorderSizePixel = 0,
         Size = UDim2.fromScale(1, 1),
@@ -1321,7 +1290,7 @@ local function makeStepper(parent, caption, lo, hi, read, write, opts)
             write(updated)
             paint()
             revealValue(valueLbl)
-            onConfigCommit(opts.invalidateSummary == true)
+            onConfigCommit()
         end
     end
     addConnection(minus.Activated, function() alter(-1) end)
@@ -1393,7 +1362,7 @@ local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
             valLbl.TextTransparency = 0.34
             animate(valLbl, { Position = UDim2.fromOffset(valueInset, 0), TextTransparency = 0 }, 0.24)
         end
-        if opts.commit ~= false then onConfigCommit(false) end
+        if opts.commit ~= false then onConfigCommit() end
     end
     addConnection(prevBtn.Activated, function() stepValue(-1) end)
     addConnection(nextBtn.Activated, function() stepValue(1) end)
@@ -1436,7 +1405,7 @@ local function makeWaveRuleCard(parent, title, desc, readOn, writeOn, readWave, 
     addConnection(switch.Activated, function()
         writeOn(not readOn())
         paint(true)
-        onConfigCommit(false)
+        onConfigCommit()
     end)
     local function bump(delta)
         local nxt = math.clamp((tonumber(readWave()) or minW) + delta, minW, maxW)
@@ -1444,7 +1413,7 @@ local function makeWaveRuleCard(parent, title, desc, readOn, writeOn, readWave, 
             writeWave(nxt)
             paint(false)
             revealValue(wVal)
-            onConfigCommit(false)
+            onConfigCommit()
         end
     end
     addConnection(minus.Activated, function() bump(-1) end)
@@ -1489,7 +1458,7 @@ local function makeTextInputCard(parent, title, placeholder, read, write, opts)
         box.Text = cleaned
         if read() ~= cleaned then
             write(cleaned)
-            onConfigCommit(false)
+            onConfigCommit()
         end
     end)
     return card, box
@@ -1510,38 +1479,16 @@ local function refreshCatalog()
     if UI.refreshMainBanner then pcall(UI.refreshMainBanner) end
 end
 
-local function refresh3DPreviewIfActive()
-    if not S.preview3D or not AutoPlace or type(AutoPlace.ShowPreview3D) ~= "function" then return end
-    if not matchAvailable() then
-        showMessage("3D Preview: enter a match")
-        return
-    end
-    task.spawn(function()
-        local ok, res = pcall(AutoPlace.ShowPreview3D, placeCfg)
-        enqueueUiTask(function()
-            if ok and type(res) == "table" and not res.error then
-                setSummary(res)
-                showMessage("3D Preview: " .. tostring(res.plannedCount or 0) .. " spots")
-            else
-                showMessage("3D Preview failed")
-            end
-        end)
-    end)
-end
-
--- ============================================================================
--- TAB 1: MAIN & AUTO JOIN
--- ============================================================================
-local function makeLobbySections(parent)
+-- Shared section navigation and card layout
+local function makeSectionPages(parent, names)
     local bar = new("Frame", {
-        Name = "LobbyNavigation", BackgroundColor3 = C.card, BorderSizePixel = 0,
+        Name = "SectionNavigation", BackgroundColor3 = C.card, BorderSizePixel = 0,
         Position = UDim2.fromOffset(8, 7), Size = UDim2.new(1, -16, 0, 44),
     }, parent)
     corner(bar, 10)
     stroke(bar)
 
     local position = UDim2.fromOffset(0, 54)
-    local names = { "Stages", "Portals", "Results" }
     local buttons, pages = {}, {}
     local current = 1
 
@@ -1578,6 +1525,8 @@ local function makeLobbySections(parent)
         local useSideRail = size.X >= 500 and size.Y < 180
         if useSideRail == sideRail then return end
         sideRail = useSideRail
+        local railColumns = #names > 3 and 2 or 1
+        local railRows = math.ceil(#names / railColumns)
         local scrollSize
         if sideRail then
             bar.Size = UDim2.new(0, 92, 1, -14)
@@ -1590,8 +1539,15 @@ local function makeLobbySections(parent)
         end
         for i, tab in ipairs(buttons) do
             local fraction = (i - 1) / #names
-            tab.Position = sideRail and UDim2.new(0, 4, fraction, 4) or UDim2.new(fraction, 4, 0, 4)
-            tab.Size = sideRail and UDim2.new(1, -8, 1 / #names, -8) or UDim2.new(1 / #names, -8, 1, -8)
+            if sideRail then
+                local column = (i - 1) % railColumns
+                local row = math.floor((i - 1) / railColumns)
+                tab.Position = UDim2.new(column / railColumns, 4, row / railRows, 4)
+                tab.Size = UDim2.new(1 / railColumns, -8, 1 / railRows, -8)
+            else
+                tab.Position = UDim2.new(fraction, 4, 0, 4)
+                tab.Size = UDim2.new(1 / #names, -8, 1, -8)
+            end
             local scroll = pages[i]
             cancelAnimation(scroll)
             scroll.Position = position
@@ -1601,12 +1557,12 @@ local function makeLobbySections(parent)
     addConnection(parent:GetPropertyChangedSignal("AbsoluteSize"), resizeNavigation)
     resizeNavigation()
 
-    return pages[1], pages[2], pages[3]
+    return table.unpack(pages)
 end
 
-local function makeLobbyColumns(parent)
+local function makeColumns(parent)
     local grid = new("Frame", {
-        Name = "LobbyColumns", BackgroundTransparency = 1,
+        Name = "Columns", BackgroundTransparency = 1,
         Size = UDim2.new(1, -2, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
     }, parent)
     local layout = new("UIListLayout", {
@@ -1637,7 +1593,7 @@ local function makeLobbyColumns(parent)
     return columns[1], columns[2]
 end
 
-local function makeLobbyGroup(parent, name, title)
+local function makeGroup(parent, name, title)
     local group = new("Frame", {
         Name = name, BackgroundColor3 = C.card, BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -1662,7 +1618,7 @@ local function makeLobbyGroup(parent, name, title)
 end
 
 local function buildMainTab()
-    local stages, portals, results = makeLobbySections(tabPages[1])
+    local stages, portals, results = makeSectionPages(tabPages[1], { "Stages", "Portals", "Results" })
     local compact = { compact = true }
     local modeNames = { DailyChallenge = "Daily Challenge", Mansion = "Infinity Mansion" }
 
@@ -1737,10 +1693,10 @@ local function buildMainTab()
         mainDetailLbl.Text = "Target: " .. tostring(targetId)
     end
 
-    local stageLeft, stageRight = makeLobbyColumns(stages)
-    local target = makeLobbyGroup(stageLeft, "StageTarget", "Stage target")
-    local join = makeLobbyGroup(stageRight, "LobbyBehavior", "Joining")
-    local actions = makeLobbyGroup(stageRight, "LobbyActions", "Lobby actions")
+    local stageLeft, stageRight = makeColumns(stages)
+    local target = makeGroup(stageLeft, "StageTarget", "Stage target")
+    local join = makeGroup(stageRight, "LobbyBehavior", "Joining")
+    local actions = makeGroup(stageRight, "LobbyActions", "Lobby actions")
 
     makeSelectorCard(target, "Join Mode", nil, function()
         return modeName(mainCfg.ModeKind)
@@ -1868,10 +1824,10 @@ local function buildMainTab()
         end, compact)
     end
 
-    local portalsLeft, portalsRight = makeLobbyColumns(portals)
-    local owned = makeLobbyGroup(portalsLeft, "OwnedPortals", "Owned portals")
-    local public = makeLobbyGroup(portalsRight, "PublicPortals", "Public portals")
-    local cleanup = makeLobbyGroup(portalsRight, "PortalCleanup", "Inventory cleanup")
+    local portalsLeft, portalsRight = makeColumns(portals)
+    local owned = makeGroup(portalsLeft, "OwnedPortals", "Owned portals")
+    local public = makeGroup(portalsRight, "PublicPortals", "Public portals")
+    local cleanup = makeGroup(portalsRight, "PortalCleanup", "Inventory cleanup")
     configToggle(owned, "Pick Highest Tier First", nil, "PortalHighFirst")
     tierSelector(owned, "Min Tier", "0 = any tier", "PortalMinTier")
     tierSelector(owned, "Max Tier", "0 = unlimited", "PortalMaxTier")
@@ -1885,10 +1841,10 @@ local function buildMainTab()
     configToggle(cleanup, "Auto Delete Portals", nil, "AutoDeletePortals")
     tierSelector(cleanup, "Max Tier to Delete", "0 = no tier rule", "PortalDeleteMaxTier")
 
-    local resultsLeft, resultsRight = makeLobbyColumns(results)
-    local continueRun = makeLobbyGroup(resultsLeft, "ContinueRun", "Continue the run")
-    local finish = makeLobbyGroup(resultsRight, "FinishMatch", "Return to lobby")
-    local rewards = makeLobbyGroup(resultsRight, "FirstClearRewards", "First-clear rewards")
+    local resultsLeft, resultsRight = makeColumns(results)
+    local continueRun = makeGroup(resultsLeft, "ContinueRun", "Continue the run")
+    local finish = makeGroup(resultsRight, "FinishMatch", "Return to lobby")
+    local rewards = makeGroup(resultsRight, "FirstClearRewards", "First-clear rewards")
     configToggle(continueRun, "Next Story Act", nil, "AutoNextStory")
     configToggle(continueRun, "Next Mansion Room", nil, "AutoNextRoom")
     configToggle(continueRun, "Next Portal", nil, "AutoNextPortal")
@@ -1900,122 +1856,116 @@ end
 -- ============================================================================
 -- TAB 2: PLACEMENT
 -- ============================================================================
-local function toggle3DPreview(forceOn)
-    if forceOn == false or (forceOn == nil and S.preview3D) then
-        S.preview3D = false
-        placeCfg.Preview3D = false
-        if AutoPlace and type(AutoPlace.ClearPreview3D) == "function" then
-            pcall(AutoPlace.ClearPreview3D)
-        end
-        updateFooterButtons()
-        showMessage("3D markers cleared")
-        return
-    end
-    if not AutoPlace or type(AutoPlace.ShowPreview3D) ~= "function" then
-        showMessage("3D Preview unavailable")
-        return
-    end
-    if not matchAvailable() then
-        showMessage("3D Preview: enter a match")
-        return
-    end
-    S.preview3D = true
-    placeCfg.Preview3D = true
-    updateFooterButtons()
-    showMessage("Rendering 3D markers…")
-    refresh3DPreviewIfActive()
-end
-
 local function buildPlacementTab()
-    local page = tabPages[2]
-    section(page, "Unit placement", "Adjust where units are placed and how far apart they sit.")
+    local layout, rules = makeSectionPages(tabPages[2], { "Layout", "Rules" })
+    local layoutLeft, layoutRight = makeColumns(layout)
+    local area = makeGroup(layoutLeft, "PlacementArea", "Placement area")
+    local spacing = makeGroup(layoutRight, "Spacing", "Spacing")
+    local rulesLeft, rulesRight = makeColumns(rules)
+    local farms = makeGroup(rulesLeft, "FarmUnits", "Farm units")
+    local positioning = makeGroup(rulesRight, "Positioning", "Positioning")
+    local timing = makeGroup(rulesRight, "PlacementTiming", "Timing")
 
-    makeToggle(page, "Auto Place Units", "Automatically scan map & place units using settings below",
+    local function slider(parent, title, key, minValue, maxValue, step, formatValue)
+        makeSlider(parent, title, minValue, maxValue, step,
+            function() return placeCfg[key] end,
+            function(value)
+                placeCfg[key] = value
+                if key == "TargetPathPos" then repaintSlotPaths() end
+            end,
+            formatValue, { flat = true, height = 54 })
+    end
+    local function rule(parent, title, key, description)
+        makeToggle(parent, title, description,
+            function() return placeCfg[key] end,
+            function(value) placeCfg[key] = value end,
+            { compact = true })
+    end
+
+    makeToggle(area, "Auto Place Units", "Place units automatically",
         function() return placeCfg.AutoPlace end,
-        function(v) placeCfg.AutoPlace = v end)
+        function(v) placeCfg.AutoPlace = v end,
+        { compact = true })
+    slider(area, "Path Position", "TargetPathPos", 0, 1, 0.01, percent)
+    slider(area, "Search Radius", "AreaRadius", 6, 40, 1, function(value)
+        return tostring(math.floor(value)) .. " st"
+    end)
+    slider(area, "Min. Road Offset", "MinRoadOffset", 1, 8, 0.25, studs)
+    slider(spacing, "Spot Step", "SpotStep", 1, 4, 0.5, studs)
+    slider(spacing, "Unit Gap", "UnitGap", 1.5, 3.0, 0.01, num2)
+    slider(spacing, "Farm Gap", "FarmGap", 2.0, 4.0, 0.05, num2)
 
-    -- 3D Map Preview Card
-    local p3dCard = new("Frame", {
-        Name = "PlacementPreviewActions", BackgroundColor3 = C.card, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 94),
-    }, page)
-    corner(p3dCard, 10)
-    stroke(p3dCard)
-    label(p3dCard, "3D spot preview", { 12, 8, 1, -24, 0, 20 }, 14, C.text, BOLD)
-    label(p3dCard, "Mark available placement spots on the map", { 12, 29, 1, -24, 0, 16 }, 11, C.muted)
-    local p3dBtn = button(p3dCard, "Show markers", UDim2.fromOffset(12, 50), UDim2.fromOffset(109, 32), C.accentSurface, C.purple, 12)
-    stroke(p3dBtn, C.purple, 1, 0.6)
-    local clear3dBtn = button(p3dCard, "Clear", UDim2.fromOffset(129, 50), UDim2.fromOffset(60, 32), C.raised, C.text, 12)
-    stroke(clear3dBtn)
-
-    addConnection(p3dBtn.Activated, function() toggle3DPreview(true) end)
-    addConnection(clear3dBtn.Activated, function() toggle3DPreview(false) end)
-
-    for _, entry in ipairs({
-        { "Place Farms", "Include economy units", "PlaceFarms" },
-        { "Farms Before Attackers", "Prioritize farm placement", "FarmsBeforeAttackers" },
-        { "Prefer Hill for Hybrids", "Use hill surfaces when suitable", "HybridPreferHill" },
-        { "Face Road", "Orient attackers toward the path", "FaceRoad" },
-    }) do
-        makeToggle(page, entry[1], entry[2],
-            function() return placeCfg[entry[3]] end,
-            function(v) placeCfg[entry[3]] = v end,
-            { invalidateSummary = true })
-    end
-
-    for _, spec in ipairs({
-        { "Target Path Position", "TargetPathPos", 0, 1, 0.01, percent },
-        { "Search Radius", "AreaRadius", 6, 40, 1, function(v) return tostring(math.floor(v)) .. " st" end },
-        { "Unit Gap", "UnitGap", 1.5, 3.0, 0.01, num2 },
-        { "Farm Gap", "FarmGap", 2.0, 4.0, 0.05, num2 },
-        { "Place Delay", "PlaceDelay", 0.1, 1.5, 0.05, function(v) return num2(v) .. "s" end },
-        { "Spot Step", "SpotStep", 1, 4, 0.5, studs },
-        { "Minimum Road Offset", "MinRoadOffset", 1, 8, 0.25, studs },
-    }) do
-        makeSlider(page, spec[1], spec[3], spec[4], spec[5],
-            function() return placeCfg[spec[2]] end,
-            function(v) placeCfg[spec[2]] = v end,
-            spec[6],
-            { invalidateSummary = true })
-    end
+    rule(farms, "Place Farms", "PlaceFarms", "Include economy units")
+    rule(farms, "Farms Before Attackers", "FarmsBeforeAttackers")
+    rule(positioning, "Prefer Hill for Hybrids", "HybridPreferHill")
+    rule(positioning, "Face Road", "FaceRoad", "Orient attackers toward the path")
+    slider(timing, "Place Delay", "PlaceDelay", 0.1, 1.5, 0.05, function(value)
+        return num2(value) .. "s"
+    end)
 end
 
 -- ============================================================================
 -- TAB 3: MATCH, BUFFS & UPGRADE
 -- ============================================================================
 local function buildMatchTab()
-    local page = tabPages[3]
-    section(page, "Match & upgrades", "Manage wave votes and automatic unit upgrades.")
+    local waves, upgrades, buffs = makeSectionPages(tabPages[3], { "Waves", "Upgrades", "Buffs" })
 
-    for _, entry in ipairs({
-        { "Auto Start", "Automatically vote to start matches", "AutoStart" },
-        { "Auto Skip", "Automatically skip eligible waves", "AutoSkip" },
-        { "Auto Upgrade", "Spend Yen to upgrade placed units", "AutoUpgrade" },
-        { "Upgrade Farms First", "Prefer affordable farm upgrades", "UpgradeFarmsFirst" },
-    }) do
-        makeToggle(page, entry[1], entry[2],
-            function() return placeCfg[entry[3]] end,
-            function(v) placeCfg[entry[3]] = v end)
+    local function placeToggle(parent, title, detail, key, accent)
+        makeToggle(parent, title, detail,
+            function() return placeCfg[key] end,
+            function(v) placeCfg[key] = v end,
+            { compact = true, accent = accent })
     end
 
-    makeSlider(page, "Tick Interval", 0.1, 1.0, 0.05,
+    local wavesLeft, wavesRight = makeColumns(waves)
+    local votes = makeGroup(wavesLeft, "WaveVotes", "Wave votes")
+    local exits = makeGroup(wavesLeft, "WaveExitRules", "End or leave at a wave")
+    local sells = makeGroup(wavesRight, "WaveSellRules", "Sell units at a wave")
+    placeToggle(votes, "Auto Start", nil, "AutoStart")
+    placeToggle(votes, "Auto Skip", "Skip eligible waves", "AutoSkip")
+
+    makeWaveRuleCard(exits, "Vote to End", "Vote to lose at the selected wave",
+        function() return mainCfg.VoteLoseAtWave end,
+        function(v) mainCfg.VoteLoseAtWave = v end,
+        function() return mainCfg.VoteLoseWave end,
+        function(v) mainCfg.VoteLoseWave = v end, 1, 100)
+    makeWaveRuleCard(exits, "Auto Leave", "Return to the lobby",
+        function() return mainCfg.AutoLeaveAtWave end,
+        function(v) mainCfg.AutoLeaveAtWave = v end,
+        function() return mainCfg.LeaveWave end,
+        function(v) mainCfg.LeaveWave = v end, 1, 100)
+
+    makeWaveRuleCard(sells, "Sell Farms", "Sell farm units",
+        function() return placeCfg.AutoSellFarmsAtWave end,
+        function(v) placeCfg.AutoSellFarmsAtWave = v end,
+        function() return placeCfg.SellFarmsWave end,
+        function(v) placeCfg.SellFarmsWave = v end, 1, 100)
+    makeWaveRuleCard(sells, "Sell All Units", "Sell all owned units",
+        function() return placeCfg.AutoSellAllAtWave end,
+        function(v) placeCfg.AutoSellAllAtWave = v end,
+        function() return placeCfg.SellAllWave end,
+        function(v) placeCfg.SellAllWave = v end, 1, 100)
+
+    local upgradesLeft, upgradesRight = makeColumns(upgrades)
+    local upgradeRules = makeGroup(upgradesLeft, "UpgradeRules", "Upgrade rules")
+    local checkTiming = makeGroup(upgradesLeft, "AutomationTiming", "Automation timing")
+    local exclusions = makeGroup(upgradesRight, "ExcludedUpgrades", "Upgrade exclusions")
+    placeToggle(upgradeRules, "Auto Upgrade", "Spend Yen on placed units", "AutoUpgrade")
+    placeToggle(upgradeRules, "Upgrade Farms First", nil, "UpgradeFarmsFirst")
+    makeSlider(checkTiming, "Tick Interval", 0.1, 1.0, 0.05,
         function() return placeCfg.TickInterval end,
         function(v) placeCfg.TickInterval = v end,
         function(v) return num2(v) .. "s" end,
-        { invalidateSummary = false })
+        { flat = true })
 
-    -- No-Upgrade Unit IDs Chips
     local noUpgradeBox = new("Frame", {
-        Name = "ExcludedUpgrades", BackgroundColor3 = C.card, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 132),
-    }, page)
-    corner(noUpgradeBox, 10)
-    stroke(noUpgradeBox)
-    label(noUpgradeBox, "Skip upgrades for these units", { 12, 8, 1, -24, 0, 22 }, 14, C.text, BOLD)
-    label(noUpgradeBox, "Separate unit IDs with commas or spaces", { 12, 32, 1, -24, 0, 16 }, 11, C.muted)
+        Name = "UnitIdEditor", BackgroundTransparency = 1,
+        Size = UDim2.new(1, -2, 0, 97),
+    }, exclusions)
+    label(noUpgradeBox, "Separate IDs with commas or spaces", { 2, 0, 1, -4, 0, 18 }, 11, C.muted)
     local idInput = new("TextBox", {
-        Name = "UnitIds", BackgroundColor3 = C.raised, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(12, 53), Size = UDim2.new(1, -24, 0, 34),
+        Name = "UnitIds", BackgroundColor3 = C.header, BorderSizePixel = 0,
+        Position = UDim2.fromOffset(2, 22), Size = UDim2.new(1, -4, 0, 36),
         PlaceholderText = "Type IDs and press Enter",
         PlaceholderColor3 = C.muted, Text = "", ClearTextOnFocus = false,
         TextColor3 = C.text, TextSize = 12, Font = FONT,
@@ -2023,17 +1973,20 @@ local function buildMatchTab()
     }, noUpgradeBox)
     corner(idInput, 8)
     local inputBorder = stroke(idInput)
-    addConnection(idInput.Focused, function() inputBorder.Color = C.focus end)
+    addConnection(idInput.Focused, function()
+        animate(inputBorder, { Color = C.focus }, 0.19)
+        animate(idInput, { BackgroundColor3 = C.surfaceHover }, 0.19)
+    end)
     new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, idInput)
     local chipStrip = new("ScrollingFrame", {
         BackgroundTransparency = 1, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(12, 94), Size = UDim2.new(1, -24, 0, 31),
+        Position = UDim2.fromOffset(2, 63), Size = UDim2.new(1, -4, 0, 31),
         ScrollBarThickness = 3, ScrollBarImageColor3 = C.purple, ScrollingDirection = Enum.ScrollingDirection.X,
         CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.X,
     }, noUpgradeBox)
     new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal,
         SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 6) }, chipStrip)
-    local noIdsLabel = label(noUpgradeBox, "No unit IDs excluded", { 12, 94, 1, -24, 0, 26 }, 11, C.muted)
+    local noIdsLabel = label(noUpgradeBox, "No unit IDs excluded", { 2, 63, 1, -4, 0, 26 }, 11, C.muted)
 
     local function repaintChips()
         for _, conn in ipairs(chipConnections) do conn:Disconnect() end
@@ -2053,7 +2006,7 @@ local function buildMatchTab()
             table.insert(chipConnections, chip.Activated:Connect(function()
                 placeCfg.NoUpgradeIds[id] = nil
                 repaintChips()
-                onConfigCommit(false)
+                onConfigCommit()
             end))
         end
     end
@@ -2061,7 +2014,8 @@ local function buildMatchTab()
     table.insert(repainters, repaintChips)
 
     addConnection(idInput.FocusLost, function()
-        inputBorder.Color = C.border
+        animate(inputBorder, { Color = C.border }, 0.19)
+        animate(idInput, { BackgroundColor3 = C.header }, 0.19)
         local altered = false
         for id in idInput.Text:lower():gmatch("[%w_%-]+") do
             if not placeCfg.NoUpgradeIds[id] then
@@ -2072,60 +2026,28 @@ local function buildMatchTab()
         idInput.Text = ""
         if altered then
             repaintChips()
-            onConfigCommit(false)
+            onConfigCommit()
         end
     end)
 
-    -- Auto Buffs Section
-    section(page, "Auto buffs", "Cast support abilities and space out repeated buffs.")
-    for _, entry in ipairs({
-        { "Auto Commander (Erwin)", "Auto-cast Erwin / Commander buff", "AutoCommander" },
-        { "Auto Windsong (Wendy)", "Auto-cast Wendy / Wenda buff", "AutoWindsong" },
-        { "Auto Elfy (Sylph)", "Auto-cast Leafa_evolved / Elfy buff", "AutoElfy" },
-    }) do
-        makeToggle(page, entry[1], entry[2],
-            function() return placeCfg[entry[3]] end,
-            function(v) placeCfg[entry[3]] = v end,
-            { accent = C.cyan })
-    end
+    local buffsLeft, buffsRight = makeColumns(buffs)
+    local support = makeGroup(buffsLeft, "SupportUnits", "Auto-cast support buffs")
+    local buffTiming = makeGroup(buffsRight, "BuffTiming", "Buff timing")
+    placeToggle(support, "Commander", "Erwin", "AutoCommander", C.cyan)
+    placeToggle(support, "Windsong", "Wendy / Wenda", "AutoWindsong", C.cyan)
+    placeToggle(support, "Elfy", "Sylph / evolved Leafa", "AutoElfy", C.cyan)
 
-    makeSlider(page, "Buff Check Interval", 0.3, 3.0, 0.1,
+    makeSlider(buffTiming, "Buff Check Interval", 0.3, 3.0, 0.1,
         function() return placeCfg.BuffInterval end,
         function(v) placeCfg.BuffInterval = v end,
         function(v) return string.format("%.1fs", v) end,
-        { invalidateSummary = false, accent = C.cyan })
+        { flat = true, accent = C.cyan })
 
-    makeSlider(page, "Multi-Buffer Stagger Delay", 0, 30, 0.5,
+    makeSlider(buffTiming, "Stagger Delay", 0, 30, 0.5,
         function() return placeCfg.BuffStaggerDelay end,
         function(v) placeCfg.BuffStaggerDelay = v end,
         function(v) return string.format("%.1fs", v) end,
-        { invalidateSummary = false, accent = C.cyan })
-
-    -- Wave Triggers Section
-    section(page, "Wave triggers", "Choose the wave that triggers each action.")
-    makeWaveRuleCard(page, "Auto Sell Farms @ Wave", "Sell farm units once wave reached",
-        function() return placeCfg.AutoSellFarmsAtWave end,
-        function(v) placeCfg.AutoSellFarmsAtWave = v end,
-        function() return placeCfg.SellFarmsWave end,
-        function(v) placeCfg.SellFarmsWave = v end, 1, 100)
-
-    makeWaveRuleCard(page, "Auto Sell All @ Wave", "Sell all owned units at target wave",
-        function() return placeCfg.AutoSellAllAtWave end,
-        function(v) placeCfg.AutoSellAllAtWave = v end,
-        function() return placeCfg.SellAllWave end,
-        function(v) placeCfg.SellAllWave = v end, 1, 100)
-
-    makeWaveRuleCard(page, "Vote to End at Wave", "Vote to lose once the wave is reached",
-        function() return mainCfg.VoteLoseAtWave end,
-        function(v) mainCfg.VoteLoseAtWave = v end,
-        function() return mainCfg.VoteLoseWave end,
-        function(v) mainCfg.VoteLoseWave = v end, 1, 100)
-
-    makeWaveRuleCard(page, "Auto Leave @ Wave", "Return to Lobby at target wave",
-        function() return mainCfg.AutoLeaveAtWave end,
-        function(v) mainCfg.AutoLeaveAtWave = v end,
-        function() return mainCfg.LeaveWave end,
-        function(v) mainCfg.LeaveWave = v end, 1, 100)
+        { flat = true, accent = C.cyan })
 end
 
 -- ============================================================================
@@ -2176,16 +2098,16 @@ local function readEquipped()
 end
 
 local function buildSlotsTab()
-    local page = tabPages[4]
-    section(page, "Unit slots", "Set placement order, limits and targeting per slot.")
-    local loadoutStatus = new("Frame", {
-        Name = "LoadoutStatus", BackgroundColor3 = C.accentSurface, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 38),
-    }, page)
-    corner(loadoutStatus, 9)
-    UI.slotServiceLabel = label(loadoutStatus, "Checking loadout…", { 12, 0, 1, -24, 1, 0 }, 12, C.purple, BOLD)
+    local pages = { makeSectionPages(tabPages[4], { "1", "2", "3", "4", "5", "6" }) }
 
-    for slot = 1, 6 do
+    for slot, page in ipairs(pages) do
+        local loadoutStatus = new("Frame", {
+            Name = "LoadoutStatus", BackgroundColor3 = C.accentSurface, BorderSizePixel = 0,
+            Size = UDim2.new(1, -2, 0, 38),
+        }, page)
+        corner(loadoutStatus, 9)
+        local summary = label(loadoutStatus, "Checking loadout…", { 12, 0, 1, -24, 1, 0 }, 12, C.purple, BOLD)
+        summary.Name = "Summary"
         local card = new("Frame", {
             Name = "UnitSlot" .. slot, BackgroundColor3 = C.card, BorderSizePixel = 0,
             Size = UDim2.new(1, -2, 0, 270),
@@ -2226,20 +2148,18 @@ local function buildSlotsTab()
         addConnection(enableTrack.Activated, function()
             placeCfg.SlotEnabled[slot] = not (placeCfg.SlotEnabled[slot] ~= false)
             paintEnabled(true)
-            onConfigCommit(true)
+            onConfigCommit()
         end)
 
         local orderHolder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.fromOffset(12, 117), Size = UDim2.new(0.5, -18, 0, 56) }, card)
         makeStepper(orderHolder, "Placement order", 1, 6,
             function() return placeCfg.SlotOrder[slot] or slot end,
-            function(v) placeCfg.SlotOrder[slot] = v end,
-            { invalidateSummary = true })
+            function(v) placeCfg.SlotOrder[slot] = v end)
 
         local limitHolder = new("Frame", { BackgroundTransparency = 1, Position = UDim2.new(0.5, 6, 0, 117), Size = UDim2.new(0.5, -18, 0, 56) }, card)
         makeStepper(limitHolder, "Unit limit", 1, 6,
             function() return placeCfg.SlotLimit[slot] or 6 end,
-            function(v) placeCfg.SlotLimit[slot] = v end,
-            { invalidateSummary = true })
+            function(v) placeCfg.SlotLimit[slot] = v end)
 
         -- Target Priority Cycle
         local targetLabel = label(card, "Target priority", { 0, 52, 0.5, -18, 0, 17 }, 12, C.muted, BOLD)
@@ -2260,7 +2180,7 @@ local function buildSlotsTab()
             idx = (idx % #TARGETS) + 1
             placeCfg.SlotTarget[slot] = TARGETS[idx] == "Default" and nil or TARGETS[idx]
             paintTarget()
-            onConfigCommit(false)
+            onConfigCommit()
         end)
 
         -- Custom Path Override
@@ -2279,7 +2199,6 @@ local function buildSlotsTab()
                 flat = true,
                 hideTitle = true,
                 accent = C.purple,
-                invalidateSummary = true,
                 isEnabled = function() return placeCfg.SlotTargetPath[slot] ~= nil end,
                 fallbackValue = function() return placeCfg.TargetPathPos end,
                 disabledText = function() return "Global " .. percent(placeCfg.TargetPathPos) end,
@@ -2301,10 +2220,16 @@ local function buildSlotsTab()
                 placeCfg.SlotTargetPath[slot] = nil
             end
             repaintCustom()
-            onConfigCommit(true)
+            onConfigCommit()
         end)
 
-        slotViews[slot] = { name = nameLabel, tag = tag, repaintPath = repaintPath, repaintCustom = repaintCustom }
+        slotViews[slot] = {
+            name = nameLabel,
+            tag = tag,
+            summary = summary,
+            repaintPath = repaintPath,
+            repaintCustom = repaintCustom,
+        }
     end
 end
 
@@ -2315,21 +2240,21 @@ local function refreshSlots()
         local ok, slots = pcall(readEquipped)
         enqueueUiTask(function()
             S.refreshingSlots = false
-            if not UI.slotServiceLabel then return end
             local hasLoadout = ok and slots ~= nil
-            if not hasLoadout then
-                UI.slotServiceLabel.Text = "Loadout unavailable. Retrying…"
-                UI.slotServiceLabel.TextColor3 = C.muted
-            else
-                local equippedCount = 0
-                for _ in pairs(slots) do equippedCount += 1 end
-                UI.slotServiceLabel.Text = string.format("%d of 6 slots equipped", equippedCount)
-                UI.slotServiceLabel.TextColor3 = C.purple
+            local equippedCount = 0
+            if hasLoadout then
+                for _ in pairs(slots) do
+                    equippedCount += 1
+                end
             end
+            local statusText = hasLoadout and string.format("%d of 6 slots equipped", equippedCount) or "Loadout unavailable. Retrying…"
+            local statusColor = hasLoadout and C.purple or C.muted
             for slot = 1, 6 do
                 local info = hasLoadout and slots[slot]
                 local view = slotViews[slot]
                 if view then
+                    view.summary.Text = statusText
+                    view.summary.TextColor3 = statusColor
                     if info then
                         view.name.Text = string.format("Slot %d  ·  %s", slot, info.name)
                         view.tag.Text = info.tag:sub(1, 1) .. info.tag:sub(2):lower()
@@ -2350,10 +2275,10 @@ end
 -- TAB 5: CONFIG & AUTOEXEC
 -- ============================================================================
 local function buildConfigTab()
-    local page = tabPages[5]
-    section(page, "Profiles", "Save separate settings for different activities.")
+    local profiles, startup = makeSectionPages(tabPages[5], { "Profiles", "Startup" })
+    local profileSettings = makeGroup(profiles, "ProfileSettings", "Profile settings")
 
-    makeSelectorCard(page, "Active profile", "Switch to another profile and load its settings", function()
+    makeSelectorCard(profileSettings, "Active profile", nil, function()
         return metaCfg.Profile
     end, function(delta)
         local idx = 1
@@ -2364,17 +2289,20 @@ local function buildConfigTab()
         repaintAll()
         syncEnginesLive()
         showMessage(ok and ("Loaded " .. metaCfg.Profile) or ("New profile: " .. metaCfg.Profile))
-    end, { commit = false })
+    end, { compact = true, commit = false })
 
-    local btnRow = new("Frame", { Name = "ProfileActions", BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 44) }, page)
+    local btnRow = new("Frame", { Name = "ProfileActions", BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 44) }, profileSettings)
     local saveBtn = button(btnRow, "Save profile", UDim2.fromOffset(0, 0), UDim2.new(1 / 3, -5, 1, 0), C.purple, C.onAccent, 12)
     saveBtn.Name = "SaveProfile"
+    addButtonFeedback(saveBtn)
     local loadBtn = button(btnRow, "Reload", UDim2.new(1 / 3, 3, 0, 0), UDim2.new(1 / 3, -5, 1, 0), C.raised, C.text, 12)
     loadBtn.Name = "ReloadProfile"
     stroke(loadBtn)
+    addButtonFeedback(loadBtn)
     local resetBtn = button(btnRow, "Reset defaults", UDim2.new(2 / 3, 5, 0, 0), UDim2.new(1 / 3, -5, 1, 0), C.raised, C.red, 11)
     resetBtn.Name = "ResetProfile"
     stroke(resetBtn)
+    addButtonFeedback(resetBtn)
 
     addConnection(saveBtn.Activated, function()
         local ok, info = saveConfigToDisk()
@@ -2397,16 +2325,19 @@ local function buildConfigTab()
         metaCfg = makeDefaultMetaCfg()
         metaCfg.Profile = keepProfile
         repaintAll()
-        onConfigCommit(true)
+        onConfigCommit()
         showMessage("Reset to defaults")
     end)
 
-    makeToggle(page, "Auto-save Changes", "Save edits to the active profile automatically",
+    makeToggle(profileSettings, "Auto-save Changes", "Save edits to the active profile automatically",
         function() return metaCfg.AutoSave end,
-        function(v) metaCfg.AutoSave = v end)
+        function(v) metaCfg.AutoSave = v end,
+        { compact = true })
 
-    section(page, "Teleport & resume", "Choose what happens when moving between lobby and match.")
-    makeToggle(page, "Load Hub After Teleport", "Open the hub in the next lobby or match",
+    local left, right = makeColumns(startup)
+    local teleport = makeGroup(left, "TeleportOptions", "Teleport")
+    local resume = makeGroup(right, "ResumeOptions", "On launch")
+    makeToggle(teleport, "Load Hub After Teleport", "Open the hub in the next lobby or match",
         function() return metaCfg.AutoLoadTeleport end,
         function(v)
             metaCfg.AutoLoadTeleport = v
@@ -2417,14 +2348,17 @@ local function buildConfigTab()
                 pcall(ENV._AP_CLEAR_TELEPORT)
             end
         end,
-        { accent = C.cyan })
+        { compact = true, accent = C.cyan })
 
-    makeToggle(page, "Resume Enabled Features", "Start enabled features when the hub loads",
+    makeToggle(resume, "Resume Enabled Features", "Start enabled features when the hub loads",
         function() return metaCfg.AutoResume end,
-        function(v) metaCfg.AutoResume = v end)
+        function(v) metaCfg.AutoResume = v end,
+        { compact = true })
 
-    local requeueBtn = button(page, "Queue hub for next teleport", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 40), C.accentSurface, C.purple, 12)
+    local requeueBtn = button(teleport, "Queue hub for next teleport", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 40), C.accentSurface, C.purple, 12)
+    requeueBtn.Name = "QueueNextTeleport"
     stroke(requeueBtn, C.purple, 1, 0.6)
+    addButtonFeedback(requeueBtn)
     addConnection(requeueBtn.Activated, function()
         if type(ENV._AP_QUEUE_TELEPORT) == "function" then
             local ok, err = ENV._AP_QUEUE_TELEPORT()
@@ -2473,258 +2407,11 @@ for i, btn in ipairs(tabButtons) do
 end
 
 -- ============================================================================
--- DRY RUN MODAL OVERLAY (with 1-Click 3D Map Preview!)
+-- WINDOW VISIBILITY
 -- ============================================================================
-local overlay = new("TextButton", {
-    Name = "DryRunOverlay", BackgroundColor3 = Color3.new(0, 0, 0),
-    BackgroundTransparency = 0.38, BorderSizePixel = 0,
-    Text = "", AutoButtonColor = false, Selectable = false,
-    Size = UDim2.fromScale(1, 1), Visible = false, ZIndex = 20,
-}, root)
-local dialog = new("Frame", {
-    Name = "PreviewDialog", BackgroundColor3 = C.base, BorderSizePixel = 0,
-    AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.fromScale(0.5, 0.5),
-    Size = UDim2.new(1, -24, 1, -24), ZIndex = 21,
-}, overlay)
-local dialogScale = new("UIScale", { Name = "DialogScale" }, dialog)
-new("UISizeConstraint", { MaxSize = Vector2.new(560, 420) }, dialog)
-corner(dialog, 14)
-stroke(dialog)
-local modalTitle = label(dialog, "Placement preview", { 16, 12, 1, -153, 0, 36 }, 16, C.text, BOLD)
-modalTitle.ZIndex = 22
-local modal3DBtn = button(dialog, "Show 3D", UDim2.new(1, -132, 0, 12), UDim2.fromOffset(78, 36), C.raised, C.cyan, 12)
-modal3DBtn.Name = "Show3D"
-modal3DBtn.ZIndex = 22
-stroke(modal3DBtn)
-local closePreview = button(dialog, "×", UDim2.new(1, -46, 0, 12), UDim2.fromOffset(34, 36), C.raised, C.text, 19)
-closePreview.Name = "ClosePreview"
-closePreview.ZIndex = 22
-local previewMeta = label(dialog, "Scan has not started", { 16, 56, 1, -32, 0, 38 }, 12, C.cyan, FONT)
-previewMeta.TextWrapped = true
-previewMeta.ZIndex = 22
-local previewList = new("ScrollingFrame", {
-    Name = "PreviewResults",
-    BackgroundColor3 = C.card, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(12, 101), Size = UDim2.new(1, -24, 1, -113),
-    ScrollBarThickness = 5, ScrollBarImageColor3 = C.dim, VerticalScrollBarInset = Enum.ScrollBarInset.Always,
-    CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
-    ScrollingDirection = Enum.ScrollingDirection.Y, ZIndex = 22,
-}, dialog)
-corner(previewList, 8)
-new("UIListLayout", { Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder }, previewList)
-new("UIPadding", {
-    PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 8),
-    PaddingLeft = UDim.new(0, 9), PaddingRight = UDim.new(0, 9),
-}, previewList)
-
-local lastDryRunResult = nil
-
-local function appendPreviewLine(left, right, isHeader)
-    local line = new("Frame", {
-        BackgroundColor3 = isHeader and C.raised or C.card,
-        BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, isHeader and 34 or 28),
-        ZIndex = 23,
-    }, previewList)
-    if isHeader then corner(line, 6) end
-    local hasRight = right and right ~= ""
-    local lt = label(line, left, { 8, 0, hasRight and 0.64 or 1, -16, 1, 0 }, 12, isHeader and C.text or C.muted, isHeader and BOLD or FONT)
-    lt.ZIndex = 24
-    if hasRight then
-        local rt = label(line, right, { 0, 0, 0.36, -8, 1, 0 }, 11, isHeader and C.cyan or C.muted, isHeader and BOLD or FONT, Enum.TextXAlignment.Right)
-        rt.Position = UDim2.fromScale(0.64, 0)
-        rt.ZIndex = 24
-    else
-        line.AutomaticSize = Enum.AutomaticSize.Y
-        new("UIPadding", { PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6) }, line)
-        lt.Size = UDim2.new(1, -16, 0, 0)
-        lt.TextWrapped = true
-        lt.TextTruncate = Enum.TextTruncate.None
-        lt.AutomaticSize = Enum.AutomaticSize.Y
-    end
-end
-
-local function clearPreview()
-    for _, obj in ipairs(previewList:GetChildren()) do
-        if obj:IsA("Frame") then obj:Destroy() end
-    end
-    previewList.CanvasPosition = Vector2.zero
-end
-
-local function setPreviewVisible(show)
-    if S.modalOpen == show then return end
-    S.modalOpen = show
-    dialog.Interactable = show
-    if show then
-        if not overlay.Visible then
-            dialogScale.Scale = 0.90
-            overlay.BackgroundTransparency = 1
-            overlay.Visible = true
-        end
-        animate(dialogScale, { Scale = 1 }, 0.32)
-        animate(overlay, { BackgroundTransparency = 0.38 }, 0.24)
-    else
-        animate(dialogScale, { Scale = 0.94 }, 0.18, nil, Enum.EasingDirection.In)
-        animate(overlay, { BackgroundTransparency = 1 }, 0.18, function()
-            overlay.Visible = false
-        end, Enum.EasingDirection.In)
-    end
-end
-
-addButtonFeedback(closePreview)
-addButtonFeedback(modal3DBtn)
-addConnection(closePreview.Activated, function() setPreviewVisible(false) end)
-addConnection(modal3DBtn.Activated, function()
-    if not AutoPlace or type(AutoPlace.ShowPreview3D) ~= "function" then
-        showMessage("3D Preview unavailable")
-        return
-    end
-    if not matchAvailable() then
-        showMessage("Enter a match first")
-        return
-    end
-    S.preview3D = true
-    placeCfg.Preview3D = true
-    updateFooterButtons()
-    showMessage("Rendering 3D markers…")
-    task.spawn(function()
-        local ok, res = pcall(AutoPlace.ShowPreview3D, placeCfg, lastDryRunResult)
-        enqueueUiTask(function()
-            if ok and type(res) == "table" and not res.error then
-                showMessage("3D markers active (" .. tostring(res.plannedCount or 0) .. ")")
-            else
-                showMessage("3D preview failed")
-            end
-        end)
-    end)
-end)
-
-local function runDryRun()
-    if not AutoPlace then
-        setPreviewVisible(true)
-        clearPreview()
-        previewMeta.Text = "ENGINE UNAVAILABLE"
-        appendPreviewLine("Load AutoPlacement.luau before testing", "", true)
-        appendPreviewLine(placeEngineError or "Missing Start / Stop / DryRun API", "")
-        return
-    end
-    if S.previewBusy then
-        setPreviewVisible(true)
-        return
-    end
-    setPreviewVisible(true)
-    clearPreview()
-    if not matchAvailable() then
-        previewMeta.Text = "MATCH DATA NOT READY"
-        appendPreviewLine("Dry Run requires an active map", "", true)
-        appendPreviewLine("Enter a match and try again.", "")
-        showMessage("Dry Run: enter a match")
-        return
-    end
-    S.previewBusy = true
-    S.previewRevision += 1
-    local thisRun = S.previewRevision
-    local sourceRev = S.configRevision
-    local cfg = copyShallowDeep(placeCfg)
-    local resumeAfter = S.placeRunning
-    if resumeAfter then
-        local stopOk, stopErr = pcall(AutoPlace.Stop)
-        if not stopOk then
-            S.previewBusy = false
-            previewMeta.Text = "CANNOT PAUSE ENGINE"
-            appendPreviewLine(tostring(stopErr), "")
-            return
-        end
-    end
-    previewMeta.Text = "Scanning map and simulating placement…"
-    appendPreviewLine("Calculating available placement positions", "", true)
-
-    S.previewThread = task.spawn(function()
-        local ok, result = pcall(AutoPlace.DryRun, cfg)
-        if S.disposed or thisRun ~= S.previewRevision then return end
-        if S.preview3D and ok and type(result) == "table" and not result.error and type(AutoPlace.ShowPreview3D) == "function" then
-            pcall(AutoPlace.ShowPreview3D, placeCfg, result)
-        end
-        enqueueUiTask(function()
-            if thisRun ~= S.previewRevision then return end
-            S.previewBusy = false
-            if resumeAfter and S.placeRunning then
-                S.restartRevision += 1
-                local startOk, startErr = pcall(AutoPlace.Start, placeCfg)
-                if not startOk then
-                    S.placeRunning = false
-                    updateFooterButtons()
-                    warn("[AP UI] Resume after DryRun failed:", startErr)
-                end
-            end
-            clearPreview()
-            if not ok or type(result) ~= "table" or result.error then
-                local why = not ok and tostring(result) or (type(result) == "table" and tostring(result.error) or "Invalid DryRun result")
-                previewMeta.Text = "DRY RUN FAILED"
-                appendPreviewLine("Preview could not be calculated", "", true)
-                appendPreviewLine(why, "")
-                showMessage("Dry Run failed")
-                return
-            end
-            lastDryRunResult = result
-            local total = tonumber(result.totalSpots) or 0
-            local ground = tonumber(result.groundSpots) or 0
-            local hill = tonumber(result.hillSpots) or 0
-            local planned = tonumber(result.plannedCount) or 0
-            previewMeta.Text = string.format("%d SPOTS   •   %d GROUND   •   %d HILL   •   %d PLANNED", total, ground, hill, planned)
-            appendPreviewLine("Total spots", tostring(total), true)
-            appendPreviewLine("Ground spots", tostring(ground))
-            appendPreviewLine("Hill spots", tostring(hill))
-            appendPreviewLine("Planned placements", tostring(planned))
-            appendPreviewLine("PLACEMENT ORDER", "SLOT / SURFACE", true)
-            if type(result.plan) == "table" and #result.plan > 0 then
-                for idx, entry in ipairs(result.plan) do
-                    if type(entry) == "table" then
-                        local id = tostring(entry.id or "unknown")
-                        local surface = tostring(entry.surface or "ground"):upper()
-                        local name = string.format("%02d  %s  #%s", idx, id, tostring(entry.n or 1))
-                        local extra = string.format("S%s  %s  %.0f%%", tostring(entry.slot or "?"), surface, (tonumber(entry.t) or 0) * 100)
-                        appendPreviewLine(name, extra)
-                    end
-                end
-            else
-                appendPreviewLine("No valid unit placements found", "")
-            end
-            if sourceRev == S.configRevision then
-                setSummary({ totalSpots = total, groundSpots = ground, hillSpots = hill, plannedCount = planned })
-            else
-                previewMeta.Text = previewMeta.Text .. "  •  SETTINGS CHANGED"
-            end
-            showMessage("Preview complete")
-        end)
-    end)
-
-    task.delay(25, function()
-        if S.disposed or thisRun ~= S.previewRevision or not S.previewBusy then return end
-        enqueueUiTask(function()
-            if thisRun ~= S.previewRevision or not S.previewBusy then return end
-            S.previewRevision += 1
-            S.previewBusy = false
-            if S.previewThread then pcall(task.cancel, S.previewThread) end
-            if resumeAfter and S.placeRunning then
-                S.restartRevision += 1
-                pcall(AutoPlace.Start, placeCfg)
-            end
-            clearPreview()
-            previewMeta.Text = "DRY RUN TIMED OUT"
-            appendPreviewLine("Map / unit services did not respond", "", true)
-            showMessage("Preview timed out")
-        end)
-    end)
-end
-
--- ============================================================================
--- FOOTER QUICK ACTIONS & WINDOW VISIBILITY
--- ============================================================================
-for _, control in ipairs({ UI.dryRunBtn, UI.footer3DBtn, UI.pill, UI.hideButton, UI.minimizeButton }) do
+for _, control in ipairs({ UI.pill, UI.hideButton, UI.minimizeButton }) do
     addButtonFeedback(control)
 end
-addConnection(UI.dryRunBtn.Activated, runDryRun)
-addConnection(UI.footer3DBtn.Activated, function() toggle3DPreview() end)
 
 local function setVisible(show)
     if S.visible == show then return end
@@ -2738,7 +2425,6 @@ local function setVisible(show)
         end
         animate(windowScale, { Scale = 1 }, 0.34)
     else
-        if S.modalOpen then setPreviewVisible(false) end
         animate(windowScale, { Scale = 0.94 }, 0.18, function()
             main.Visible = false
             pillScale.Scale = 0.88
@@ -2850,17 +2536,10 @@ local function cleanup()
     S.disposed = true
     table.clear(uiTasks)
     S.restartRevision += 1
-    S.previewRevision += 1
     S.saveRevision += 1
-    if AutoPlace then
-        pcall(AutoPlace.Stop)
-        if type(AutoPlace.ClearPreview3D) == "function" then
-            pcall(AutoPlace.ClearPreview3D)
-        end
-    end
+    if AutoPlace then pcall(AutoPlace.Stop) end
     if AutoMain then pcall(AutoMain.Stop) end
     if S.bgThread then pcall(task.cancel, S.bgThread) end
-    if S.previewThread then pcall(task.cancel, S.previewThread) end
     if S.slotThread then pcall(task.cancel, S.slotThread) end
     for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end
     table.clear(connections)
@@ -2876,8 +2555,11 @@ addConnection(root.Destroying, cleanup)
 
 refreshCatalog()
 refreshHeader()
-updateFooterButtons()
 setVisible(true)
+task.spawn(function()
+    local uri = resolveBrandLogo()
+    if uri and not S.disposed then brandLogo.Image = uri end
+end)
 
 if not AutoPlace and not AutoMain then
     showMessage("Engines missing; see output")

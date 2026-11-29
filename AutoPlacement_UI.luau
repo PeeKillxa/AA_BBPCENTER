@@ -873,9 +873,18 @@ local function openDropdown(config)
     end
 
     local menuW = math.clamp(math.max(anchorSize.X, config.minWidth or 210), 180, math.max(180, vp.X - 16))
+    local hasAnyIcon = false
+    for _, item in ipairs(items) do
+        if type(item.icon) == "string" and item.icon ~= "" then
+            hasAnyIcon = true
+            break
+        end
+    end
+    local rowH = hasAnyIcon and 36 or 34
+    local rowStep = rowH + 2
     local visibleRows = math.max(1, math.min(#items, maxRows))
     local searchH = showSearch and 44 or 0
-    local maxMenuH = math.min(searchH + visibleRows * 36 + 12, 300)
+    local maxMenuH = math.min(searchH + visibleRows * rowStep + 12, 316)
 
     local spaceBelow = vp.Y - (anchorPos.Y + anchorSize.Y + 6)
     local spaceAbove = anchorPos.Y - 6
@@ -884,7 +893,7 @@ local function openDropdown(config)
 
     local function applyMenuBounds(rowCount)
         local usedRows = math.max(1, math.min(rowCount, maxRows))
-        local menuH = math.min(searchH + usedRows * 36 + 12, 300)
+        local menuH = math.min(searchH + usedRows * rowStep + 12, 316)
         local posY = openUpward
             and math.max(8, anchorPos.Y - 6 - menuH)
             or math.min(vp.Y - menuH - 8, anchorPos.Y + anchorSize.Y + 6)
@@ -927,7 +936,7 @@ local function openDropdown(config)
                 BackgroundColor3 = isSelected and C.accentSurface or C.card,
                 BackgroundTransparency = isSelected and 0 or 1,
                 BorderSizePixel = 0,
-                Size = UDim2.new(1, 0, 0, 34),
+                Size = UDim2.new(1, 0, 0, rowH),
                 Text = "",
                 AutoButtonColor = false,
                 LayoutOrder = idx,
@@ -939,16 +948,32 @@ local function openDropdown(config)
                 local bar = new("Frame", {
                     BackgroundColor3 = C.purple,
                     BorderSizePixel = 0,
-                    Position = UDim2.fromOffset(4, 8),
+                    Position = UDim2.fromOffset(4, math.floor((rowH - 18) / 2)),
                     Size = UDim2.fromOffset(3, 18),
                     ZIndex = 103,
                 }, row)
                 corner(bar, 2)
             end
 
+            local hasRowIcon = type(item.icon) == "string" and item.icon ~= ""
+            local textLeft = isSelected and 14 or 10
+            if hasRowIcon then
+                local thumb = new("ImageLabel", {
+                    BackgroundColor3 = C.header,
+                    BorderSizePixel = 0,
+                    Position = UDim2.fromOffset(isSelected and 12 or 8, math.floor((rowH - 24) / 2)),
+                    Size = UDim2.fromOffset(24, 24),
+                    Image = item.icon,
+                    ScaleType = Enum.ScaleType.Crop,
+                    ZIndex = 103,
+                }, row)
+                corner(thumb, 6)
+                textLeft = (isSelected and 12 or 8) + 32
+            end
+
             local hasMeta = item.meta and tostring(item.meta) ~= ""
             local rightReserve = (isSelected and 24 or 10) + (hasMeta and 58 or 0)
-            local optLbl = label(row, tostring(item.label or item.value), { isSelected and 14 or 10, 0, 1, -(rightReserve + (isSelected and 14 or 10)), 1, 0 }, 12,
+            local optLbl = label(row, tostring(item.label or item.value), { textLeft, 0, 1, -(rightReserve + textLeft), 1, 0 }, 12,
                 isSelected and C.focus or C.text, isSelected and BOLD or FONT)
             optLbl.TextTruncate = Enum.TextTruncate.AtEnd
             optLbl.ZIndex = 103
@@ -982,7 +1007,7 @@ local function openDropdown(config)
         end
 
         dropdownList.CanvasPosition = selectedIndex and selectedIndex > maxRows
-            and Vector2.new(0, math.max(0, (selectedIndex - 2) * 36))
+            and Vector2.new(0, math.max(0, (selectedIndex - 2) * rowStep))
             or Vector2.zero
     end
 
@@ -1035,6 +1060,70 @@ local function newTabScroll(parent, name, position, size, visible)
     return scroll
 end
 
+local function makeVectorIcon(parent, kind, color)
+    local box = new("Frame", {
+        Name = "Icon",
+        BackgroundColor3 = color,
+        BackgroundTransparency = 0.86,
+        BorderSizePixel = 0,
+        Size = UDim2.fromOffset(20, 20),
+    }, parent)
+    corner(box, 6)
+    if kind == "grid" then
+        for r = 0, 1 do
+            for c = 0, 1 do
+                local sq = new("Frame", {
+                    BackgroundColor3 = color, BorderSizePixel = 0,
+                    Position = UDim2.fromOffset(5 + c * 6, 5 + r * 6), Size = UDim2.fromOffset(4, 4),
+                }, box)
+                corner(sq, 1)
+            end
+        end
+    elseif kind == "sliders" then
+        for idx, yPos in ipairs({ 6, 12 }) do
+            local line = new("Frame", {
+                BackgroundColor3 = color, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(4, yPos), Size = UDim2.fromOffset(12, 2),
+            }, box)
+            corner(line, 1)
+            local knob = new("Frame", {
+                BackgroundColor3 = color, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(idx == 1 and 11 or 6, yPos - 1), Size = UDim2.fromOffset(4, 4),
+            }, box)
+            corner(knob, 2)
+        end
+    elseif kind == "layers" then
+        for idx, yPos in ipairs({ 5, 9, 13 }) do
+            local bar = new("Frame", {
+                BackgroundColor3 = color, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(4 + (idx - 1), yPos), Size = UDim2.fromOffset(12 - (idx - 1) * 2, 2),
+            }, box)
+            corner(bar, 1)
+        end
+    elseif kind == "bolt" then
+        local d = new("Frame", {
+            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(8, 8), Rotation = 45,
+        }, box)
+        corner(d, 2)
+    else -- compass / target / lobby
+        local ring = new("Frame", {
+            BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(11, 11),
+        }, box)
+        corner(ring, 6)
+        stroke(ring, color, 1.5, 0.1)
+        local dot = new("Frame", {
+            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(4, 4),
+        }, box)
+        corner(dot, 2)
+    end
+    return box
+end
+
+local tabIcons = { "lobby", "grid", "bolt", "layers", "sliders" }
+local tabBadgeRefs = {}
 for i, title in ipairs(tabTitles) do
     local b = button(sidebar, title, UDim2.fromOffset(0, 0), UDim2.fromOffset(0, 0),
         i == 1 and C.accentSurface or C.header, i == 1 and C.purple or C.muted, 13)
@@ -1042,6 +1131,10 @@ for i, title in ipairs(tabTitles) do
     b.LayoutOrder = i
     tabButtons[i] = b
     new("UIPadding", {}, b)
+    local iconBadge = makeVectorIcon(b, tabIcons[i] or "lobby", i == 1 and C.purple or C.cyan)
+    iconBadge.AnchorPoint = Vector2.new(0, 0.5)
+    iconBadge.Position = UDim2.new(0, -26, 0.5, 0)
+    tabBadgeRefs[i] = iconBadge
 
     tabPages[i] = new("Frame", {
         Name = "Tab" .. i, BackgroundTransparency = 1, Position = pagePosition,
@@ -1120,7 +1213,10 @@ local function layoutWindow(animated)
         b.Text = stackMetrics and compactTitles[i] or tabTitles[i]
         b.TextSize = stackMetrics and 12 or 13
         b.TextXAlignment = horizontalTabs and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
-        b.UIPadding.PaddingLeft = UDim.new(0, horizontalTabs and 0 or 18)
+        b.UIPadding.PaddingLeft = UDim.new(0, horizontalTabs and 0 or 40)
+        if tabBadgeRefs[i] then
+            tabBadgeRefs[i].Visible = not horizontalTabs
+        end
         b.Position = horizontalTabs and UDim2.new((i - 1) / #tabButtons, 4, 0, 4)
             or UDim2.fromOffset(8, 8 + (i - 1) * 49)
         b.Size = horizontalTabs and UDim2.new(1 / #tabButtons, -8, 0, 40) or UDim2.new(1, -16, 0, 42)
@@ -1722,27 +1818,48 @@ local function makeDropdownCard(parent, title, subtitle, getOptions, getSelected
     local outline = stroke(trigger)
     bindControlFeedback(trigger, outline, compact and C.header or C.card)
 
+    local thumbImg = new("ImageLabel", {
+        Name = "SelectedIcon",
+        BackgroundColor3 = C.card,
+        BorderSizePixel = 0,
+        Position = UDim2.new(0, 7, 0.5, -11),
+        Size = UDim2.fromOffset(22, 22),
+        ScaleType = Enum.ScaleType.Crop,
+        Visible = false,
+    }, trigger)
+    corner(thumbImg, 5)
     local valLbl = label(trigger, "", { 12, 0, 1, -34, 1, 0 }, 12, opts.color or C.focus, BOLD)
     valLbl.TextTruncate = Enum.TextTruncate.AtEnd
     local chevron = createChevron(trigger, C.muted)
 
-    local function resolveLabel(options, selected)
+    local function resolveSelection(options, selected)
         for _, item in ipairs(options or {}) do
             if item.value == selected then
-                return tostring(item.label or item.value)
+                return tostring(item.label or item.value), item.icon
             end
         end
         if opts.formatSelected then
-            return tostring(opts.formatSelected(selected))
+            return tostring(opts.formatSelected(selected)), nil
         end
         if selected ~= nil and tostring(selected) ~= "" then
-            return tostring(selected)
+            return tostring(selected), nil
         end
-        return opts.placeholder or "Select…"
+        return opts.placeholder or "Select…", nil
     end
 
     local function paint()
-        valLbl.Text = resolveLabel(getOptions(), getSelected())
+        local lblText, iconUri = resolveSelection(getOptions(), getSelected())
+        valLbl.Text = lblText
+        if type(iconUri) == "string" and iconUri ~= "" then
+            thumbImg.Image = iconUri
+            thumbImg.Visible = true
+            valLbl.Position = UDim2.fromOffset(36, 0)
+            valLbl.Size = UDim2.new(1, -58, 1, 0)
+        else
+            thumbImg.Visible = false
+            valLbl.Position = UDim2.fromOffset(12, 0)
+            valLbl.Size = UDim2.new(1, -34, 1, 0)
+        end
     end
     paint()
     table.insert(repainters, paint)
@@ -2098,7 +2215,21 @@ local function makeColumns(parent)
     return columns[1], columns[2]
 end
 
-local function makeGroup(parent, name, title)
+local function inferGroupIcon(name, title)
+    local s = (tostring(name or "") .. " " .. tostring(title or "")):lower()
+    if s:find("placement") or s:find("spacing") or s:find("visual") or s:find("preview") or s:find("spot") then
+        return "grid"
+    elseif s:find("lane") or s:find("slot") or s:find("portal") then
+        return "layers"
+    elseif s:find("upgrade") or s:find("buff") or s:find("support") or s:find("leak") or s:find("wave") or s:find("combat") then
+        return "bolt"
+    elseif s:find("profile") or s:find("code") or s:find("teleport") or s:find("resume") or s:find("timing") then
+        return "sliders"
+    end
+    return "lobby"
+end
+
+local function makeGroup(parent, name, title, iconKind)
     local group = new("Frame", {
         Name = name, BackgroundColor3 = C.card, BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
@@ -2112,9 +2243,14 @@ local function makeGroup(parent, name, title)
     new("UIListLayout", {
         Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
     }, group)
-    local heading = label(group, title, { 0, 0, 1, 0, 0, 23 }, 14, C.text, BOLD)
+    local headerRow = new("Frame", {
+        Name = "GroupHeader", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 23), LayoutOrder = -2,
+    }, group)
+    local badge = makeVectorIcon(headerRow, iconKind or inferGroupIcon(name, title), C.purple)
+    badge.Size = UDim2.fromOffset(18, 18)
+    badge.Position = UDim2.fromOffset(0, 2)
+    local heading = label(headerRow, title, { 25, 0, 1, -25, 1, 0 }, 14, C.text, BOLD)
     heading.Name = "GroupTitle"
-    heading.LayoutOrder = -2
     new("Frame", {
         BackgroundColor3 = C.border, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1),
         LayoutOrder = -1,
@@ -2242,6 +2378,7 @@ local function buildMainTab()
                 value = item.id,
                 label = item.name or tostring(item.id),
                 meta = item.acts and (tostring(item.acts) .. (item.acts == 1 and " act" or " acts")) or nil,
+                icon = item.icon,
             })
         end
         return out
@@ -2257,7 +2394,7 @@ local function buildMainTab()
         end
         repaintAll()
         UI.refreshMainBanner()
-    end, { compact = true, searchable = true, searchPlaceholder = "Search world or stage…" })
+    end, { compact = true, searchable = true, minWidth = 252, searchPlaceholder = "Search world or stage…" })
 
     local act = makeDropdownCard(target, "Act", nil, function()
         local item = currentWorldEntry()
@@ -3181,12 +3318,154 @@ local function refreshSlots()
     end)
 end
 
+local function parseXTConfig(raw)
+    local text = tostring(raw or ""):match("^%s*(.-)%s*$") or ""
+    if text:sub(1, 4) ~= "XTC;" or text:sub(-3) ~= ";XT" then
+        return nil, "Not an XTC;...;XT code"
+    end
+    local bodyText = text:sub(5, #text - 3)
+    local parsed = {}
+    for token in string.gmatch(bodyText, "([^;]+)") do
+        local key, op, val = token:match("^'([%w_%-]+)([%+%-=#%[%{])(.*)$")
+        if not key then
+            local numKey
+            numKey, op, val = token:match("^(%d+)([%+%-=#%[%{])(.*)$")
+            if numKey then key = tonumber(numKey) end
+        end
+        if key ~= nil and op then
+            if op == "+" then
+                parsed[key] = true
+            elseif op == "-" then
+                parsed[key] = false
+            elseif op == "#" then
+                local n = tonumber(val)
+                if n ~= nil then parsed[key] = n end
+            elseif op == "=" then
+                parsed[key] = val
+            elseif op == "[" then
+                local list = {}
+                for part in string.gmatch(val, "([^|]+)") do
+                    table.insert(list, part)
+                end
+                parsed[key] = list
+            elseif op == "{" then
+                local okJ, dec = pcall(function() return HttpService:JSONDecode(val) end)
+                parsed[key] = okJ and dec or val
+            end
+        end
+    end
+    return parsed, nil
+end
+
+local function applyXTConfig(parsed)
+    if type(parsed) ~= "table" then return 0, 0 end
+    local applied, skipped = 0, 0
+    local function markApplied() applied += 1 end
+
+    for k, v in pairs(parsed) do
+        local matched = false
+        if k == 66 and type(v) == "number" then
+            placeCfg.TargetPathPos = math.clamp(v / 100, 0, 1)
+            matched = true
+        elseif k == "place_area_r" and type(v) == "number" then
+            placeCfg.AreaRadius = math.clamp(math.floor(v + 0.5), 10, 30)
+            matched = true
+        elseif type(k) == "number" and k >= 71 and k <= 76 and type(v) == "boolean" then
+            placeCfg.SlotEnabled[k - 70] = v
+            matched = true
+        elseif type(k) == "number" and k >= 84 and k <= 89 and type(v) == "number" then
+            placeCfg.SlotLimit[k - 83] = math.clamp(math.floor(v + 0.5), 1, 6)
+            matched = true
+        elseif k == 90 and type(v) == "table" then
+            local seen = {}
+            for rank, slotVal in ipairs(v) do
+                local s = tonumber(slotVal)
+                if s and s >= 1 and s <= 6 and not seen[s] then
+                    seen[s] = true
+                    placeCfg.SlotOrder[s] = math.clamp(rank, 1, 6)
+                end
+            end
+            matched = true
+        elseif k == 190 then
+            local rawRoom = type(v) == "table" and v[1] or v
+            local roomNum = tonumber(tostring(rawRoom or ""):match("(%d+)"))
+            if roomNum then
+                mainCfg.MansionRoom = math.clamp(math.floor(roomNum), 1, 200)
+                matched = true
+            end
+        elseif k == 229 and type(v) == "string" then
+            mainCfg.PortalHighFirst = (v:lower() ~= "lowest tier")
+            matched = true
+        elseif k == "buff_wait2_wendy_2" then
+            local n = tonumber(v)
+            if n then
+                placeCfg.BuffStaggerDelay = math.clamp(n, 0, 30)
+                matched = true
+            end
+        end
+        if matched then markApplied() else skipped += 1 end
+    end
+    return applied, skipped
+end
+
+local function encodeSerialPlace()
+    local placeOut = copyShallowDeep(placeCfg)
+    placeOut.SlotEnabled = encodeSlotMap(placeCfg.SlotEnabled)
+    placeOut.SlotLimit = encodeSlotMap(placeCfg.SlotLimit)
+    placeOut.SlotOrder = encodeSlotMap(placeCfg.SlotOrder)
+    placeOut.SlotTargetPath = encodeSlotMap(placeCfg.SlotTargetPath)
+    placeOut.SlotTarget = encodeSlotMap(placeCfg.SlotTarget)
+    placeOut.SlotLane = encodeSlotMap(placeCfg.SlotLane)
+    placeOut.LanePaths = encodeSlotMap(placeCfg.LanePaths)
+    local unitSpotsOut = {}
+    for mk, slotsTbl in pairs(placeCfg.UnitSpots or {}) do
+        unitSpotsOut[tostring(mk)] = encodeSlotMap(slotsTbl)
+    end
+    placeOut.UnitSpots = unitSpotsOut
+    return placeOut
+end
+
+local function exportBBPCode()
+    local payload = {
+        version = 3,
+        place = encodeSerialPlace(),
+        main = copyShallowDeep(mainCfg),
+        meta = copyShallowDeep(metaCfg),
+    }
+    return "BBP1;" .. HttpService:JSONEncode(payload)
+end
+
+local function importConfigCode(raw)
+    local text = tostring(raw or ""):match("^%s*(.-)%s*$") or ""
+    if text == "" then return false, "Paste a config code first" end
+    if text:sub(1, 4) == "XTC;" then
+        local parsed, err = parseXTConfig(text)
+        if not parsed then return false, err or "Invalid XTC code" end
+        local applied, skipped = applyXTConfig(parsed)
+        repaintAll()
+        onConfigCommit()
+        return true, string.format("Imported %d XT settings (%d XT-only skipped)", applied, skipped)
+    elseif text:sub(1, 5) == "BBP1;" then
+        local jsonStr = text:sub(6)
+        local okJ, decoded = pcall(function() return HttpService:JSONDecode(jsonStr) end)
+        if not okJ or not applyLoadedPayload(decoded) then
+            return false, "Invalid BBP1 code"
+        end
+        repaintAll()
+        onConfigCommit()
+        return true, "Imported BBP Center profile"
+    end
+    return false, "Expected XTC;...;XT or BBP1;... code"
+end
+
 -- ============================================================================
 -- TAB 5: CONFIG & AUTOEXEC
 -- ============================================================================
 local function buildConfigTab()
     local profiles, startup = makeSectionPages(tabPages[5], { "Profiles", "Startup" })
-    local profileSettings = makeGroup(profiles, "ProfileSettings", "Profile settings")
+    local profLeft, profRight = makeColumns(profiles)
+    local profileSettings = makeGroup(profLeft, "ProfileSettings", "Profile settings")
+    local codeGroup = makeGroup(profRight, "ConfigCodeTools", "Config code (XT / BBP)")
 
     makeDropdownCard(profileSettings, "Active profile", nil, function()
         local out = {}
@@ -3252,6 +3531,66 @@ local function buildConfigTab()
         function() return metaCfg.AutoSave end,
         function(v) metaCfg.AutoSave = v end,
         { compact = true })
+
+    local codeBox = new("TextBox", {
+        Name = "CodeInput",
+        BackgroundColor3 = C.header,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, -2, 0, 74),
+        PlaceholderText = "Paste XTC;...;XT or BBP1;... code here",
+        PlaceholderColor3 = C.muted,
+        Text = "",
+        ClearTextOnFocus = false,
+        MultiLine = true,
+        TextWrapped = true,
+        TextColor3 = C.text,
+        TextSize = 11,
+        Font = FONT,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+    }, codeGroup)
+    corner(codeBox, 8)
+    local codeOutline = stroke(codeBox)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8), PaddingTop = UDim.new(0, 6), PaddingBottom = UDim.new(0, 6) }, codeBox)
+    addConnection(codeBox.Focused, function()
+        animate(codeOutline, { Color = C.focus }, 0.16)
+    end)
+    addConnection(codeBox.FocusLost, function()
+        animate(codeOutline, { Color = C.border }, 0.16)
+    end)
+
+    local codeInfo = label(codeGroup, "Supports XT (XTC;...;XT) & BBP1 codes", { 2, 0, 1, -4, 0, 18 }, 11, C.muted)
+    local codeBtns = new("Frame", { Name = "CodeActions", BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 38) }, codeGroup)
+    local importBtn = button(codeBtns, "Import code", UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 1, 0), C.accentSurface, C.purple, 12)
+    importBtn.Name = "ImportConfigCode"
+    stroke(importBtn, C.purple, 1, 0.5)
+    addButtonFeedback(importBtn)
+    local copyCodeBtn = button(codeBtns, "Copy BBP code", UDim2.new(0.5, 4, 0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.cyan, 12)
+    copyCodeBtn.Name = "CopyBBPCode"
+    stroke(copyCodeBtn, C.cyan, 1, 0.6)
+    addButtonFeedback(copyCodeBtn)
+
+    addConnection(importBtn.Activated, function()
+        local ok, msg = importConfigCode(codeBox.Text)
+        codeInfo.Text = msg
+        codeInfo.TextColor3 = ok and C.green or C.red
+        showMessage(msg)
+    end)
+    addConnection(copyCodeBtn.Activated, function()
+        local exported = exportBBPCode()
+        codeBox.Text = exported
+        local clipFn = (type(setclipboard) == "function" and setclipboard) or (type(toclipboard) == "function" and toclipboard)
+        if clipFn then
+            pcall(clipFn, exported)
+            codeInfo.Text = "Copied BBP1 code to clipboard"
+            codeInfo.TextColor3 = C.cyan
+            showMessage("Copied BBP1 code")
+        else
+            codeInfo.Text = "Generated BBP1 code above"
+            codeInfo.TextColor3 = C.cyan
+            showMessage("BBP1 code ready")
+        end
+    end)
 
     local left, right = makeColumns(startup)
     local teleport = makeGroup(left, "TeleportOptions", "Teleport")

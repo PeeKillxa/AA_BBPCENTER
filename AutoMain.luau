@@ -419,6 +419,65 @@ local function findFurthestMansionRoom()
     return best
 end
 
+local function extractMapIconImage(node)
+    if not node then return nil end
+    if node:IsA("ImageLabel") or node:IsA("ImageButton") then
+        return node.Image ~= "" and node.Image or nil
+    elseif node:IsA("Decal") or node:IsA("Texture") then
+        return node.Texture ~= "" and node.Texture or nil
+    elseif node:IsA("StringValue") then
+        return node.Value ~= "" and node.Value or nil
+    end
+    for _, d in ipairs(node:GetDescendants()) do
+        if (d:IsA("ImageLabel") or d:IsA("ImageButton")) and d.Image ~= "" then
+            return d.Image
+        elseif (d:IsA("Decal") or d:IsA("Texture")) and d.Texture ~= "" then
+            return d.Texture
+        elseif d:IsA("StringValue") and d.Value ~= "" then
+            return d.Value
+        end
+    end
+    return nil
+end
+
+local function resolveWorldIcon(worldId, worldData, levelData)
+    local pkgs = ReplicatedStorage:FindFirstChild("packages")
+    local assets = pkgs and pkgs:FindFirstChild("assets")
+    local mi = assets and assets:FindFirstChild("MapIcons")
+    if not mi then return nil end
+
+    local byLower = {}
+    for _, c in ipairs(mi:GetChildren()) do
+        byLower[c.Name:lower()] = c
+    end
+
+    local candidates = {}
+    local function push(k)
+        if type(k) == "string" and k ~= "" then
+            table.insert(candidates, k:lower())
+        end
+    end
+    if type(worldData) == "table" then push(worldData.map) end
+    push(worldId)
+    if type(levelData) == "table" then
+        push(levelData.map)
+        push(levelData.world)
+    end
+    if type(worldId) == "string" then
+        local stripped = worldId:lower():gsub("_raid$", ""):gsub("_legend$", ""):gsub("_artifact$", "")
+        push(stripped)
+    end
+
+    for _, key in ipairs(candidates) do
+        local hit = byLower[key]
+        if hit then
+            local img = extractMapIconImage(hit)
+            if img then return img end
+        end
+    end
+    return nil
+end
+
 function AutoMain.GetCatalog()
     local data = loadGameData()
     local story, legend, raid, artifacts = {}, {}, {}, {}
@@ -436,7 +495,12 @@ function AutoMain.GetCatalog()
                     if n and n > maxAct then maxAct = n end
                 end
             end
-            table.insert(story, { id = wid, name = tostring(w.name or wid), acts = maxAct > 0 and maxAct or 6 })
+            table.insert(story, {
+                id = wid,
+                name = tostring(w.name or wid),
+                acts = maxAct > 0 and maxAct or 6,
+                icon = resolveWorldIcon(wid, w, nil),
+            })
         end
     end
 
@@ -449,7 +513,12 @@ function AutoMain.GetCatalog()
                     if n and n > maxAct then maxAct = n end
                 end
             end
-            local rec = { id = wid, name = tostring(w.name or wid), acts = maxAct > 0 and maxAct or 3 }
+            local rec = {
+                id = wid,
+                name = tostring(w.name or wid),
+                acts = maxAct > 0 and maxAct or 3,
+                icon = resolveWorldIcon(wid, w, nil),
+            }
             if w.legend_stage or wid:lower():find("legend", 1, true) then
                 table.insert(legend, rec)
             elseif w.raid_world or wid:lower():find("raid", 1, true) then
@@ -467,7 +536,11 @@ function AutoMain.GetCatalog()
         if type(ldef) == "table" then
             local lower = tostring(lid):lower()
             if lower:find("artifact", 1, true) or ldef.is_artifact then
-                table.insert(artifacts, { id = lid, name = tostring(ldef.name or lid) })
+                table.insert(artifacts, {
+                    id = lid,
+                    name = tostring(ldef.name or lid),
+                    icon = resolveWorldIcon(ldef.world or lid, ldef.world and data.Worlds[ldef.world], ldef),
+                })
             end
         end
     end

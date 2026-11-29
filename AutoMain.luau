@@ -790,6 +790,13 @@ local function stepLobbyJoin(cfg, remotes)
     end
 
     if stepLobbyPortals(cfg, remotes) then return end
+    if type(getgenv) == "function" then
+        local okG, g = pcall(getgenv)
+        if okG and type(g) == "table" and g._AS_PRIORITY_JOIN == true then
+            state.status = "Yielded to Summer Hunt"
+            return
+        end
+    end
     if not cfg.AutoJoin or (not cfg.DryRun and os.clock() < state.nextJoinAt) then return end
     if not cfg.DryRun then
         state.nextJoinAt = os.clock() + math.max(1.5, tonumber(cfg.RetryDelay) or 4)
@@ -896,6 +903,14 @@ local function stepInMatch(cfg, remotes)
     local gameFin = dataFolder and readValue(dataFolder, "GameFinished", false) == true
 
     if (resultsOpen or gameFin) and not state.matchFlags.resultsDone then
+        if type(getgenv) == "function" then
+            local okG, g = pcall(getgenv)
+            if okG and type(g) == "table" and g._AS_WANT_RETURN_LOBBY == true then
+                state.matchFlags.resultsDone = true
+                returnToLobby(cfg, remotes, "Summer Weather -> Lobby")
+                return
+            end
+        end
         if cfg.AutoNextStory then
             state.matchFlags.resultsDone = true
             act(cfg, "Vote Next Story", remotes.FinishedVote, "next_story")

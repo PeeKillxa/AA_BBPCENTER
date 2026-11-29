@@ -71,6 +71,13 @@ local AutoMain, mainEngineError = loadEngineModule(
     function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" end
 )
 
+local AutoSummer, summerEngineError = loadEngineModule(
+    "_AS_ENGINE",
+    "AutoSummer",
+    { "AutoSummer.luau", "AnimeAdventures_AutoPlacement_Bundle/AutoSummer.luau" },
+    function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" end
+)
+
 local function makeDefaultPlaceCfg()
     return {
         AutoPlace = false,
@@ -178,9 +185,58 @@ local function makeDefaultMetaCfg()
     }
 end
 
+local function makeDefaultSummerCfg()
+    return {
+        TickRate = 0.5,
+        JoinWith = "Own Room",
+        AutoJoinSummerHunt = false,
+        SkipMaps = {},
+        SkipWeather = {},
+        WeatherWanted = {},
+        WhenItComes = "Off",
+        AutoClaimMapBoard = false,
+        AutoEventQuests = false,
+
+        LeaveIfLowLevelPlayer = false,
+        LowLevelUnder = 10,
+        LeaveWhenFound = 1,
+        LeaveIfFewPlayers = false,
+        LeaveUnder = 5,
+
+        MerchantItems = {},
+        KeepSummerPearls = 0,
+        KeepGems = 0,
+        AutoBuyTravelingMerchant = false,
+
+        AutoPickCards = false,
+        PickMode = "Smart",
+        SmartLevel = "Balanced",
+        TakePriority = {
+            "Summer Pearls", "Secret Drop", "Attack", "Range", "Cooldown",
+            "Star Golem Chance", "Blessings", "Money", "Boss Damage", "Damage vs Flying",
+        },
+        AvoidPriority = {
+            "Enemy Regen", "Enemy Speed", "Enemy Health", "Magic Resist",
+            "Physical Resist", "Enemy Shield", "Unit Cost", "Flying Chance",
+            "New Path", "Curses", "Explosive Deaths", "Burst Speed",
+        },
+        TakeLimits = {},
+        AvoidLimits = {},
+        BestForEventCurrency = false,
+
+        DeleteCharms = {},
+        KeepDamagePct = 0,
+        KeepRewardsPct = 0,
+        KeepSecretPct = 0,
+        KeepFinalWaveX = 0,
+        AutoDeleteCharms = false,
+    }
+end
+
 local placeCfg = makeDefaultPlaceCfg()
 local mainCfg = makeDefaultMainCfg()
 local metaCfg = makeDefaultMetaCfg()
+local summerCfg = makeDefaultSummerCfg()
 
 local PROFILES = { "Default", "Story", "Mansion", "Portal", "Raid" }
 local MODES = { "Story", "Legend", "Raid", "Mansion", "Challenge", "DailyChallenge", "Portal", "Artifact" }
@@ -214,6 +270,7 @@ local S = {
     disposed = false,
     placeRunning = false,
     mainRunning = false,
+    summerRunning = false,
     visible = false,
     minimized = false,
     currentTab = 1,
@@ -221,6 +278,7 @@ local S = {
     saveRevision = 0,
     lastBadgeActive = nil,
     catalog = nil,
+    summerCatalog = nil,
     refreshingSlots = false,
     activeGesture = nil,
     activeDropdown = nil,
@@ -521,6 +579,25 @@ local function applyLoadedPayload(decoded)
             end
         end
     end
+    local defSummer = makeDefaultSummerCfg()
+    if type(decoded.summer) == "table" then
+        for k, defVal in pairs(defSummer) do
+            local v = decoded.summer[k]
+            if v ~= nil then
+                if (k == "TakePriority" or k == "AvoidPriority") and type(v) == "table" and #v > 0 then
+                    local list = {}
+                    for _, item in ipairs(v) do table.insert(list, tostring(item)) end
+                    summerCfg[k] = list
+                elseif type(defVal) == "table" and type(v) == "table" then
+                    local tbl = {}
+                    for sk, sv in pairs(v) do tbl[sk] = sv end
+                    summerCfg[k] = tbl
+                elseif type(v) == type(defVal) then
+                    summerCfg[k] = v
+                end
+            end
+        end
+    end
     if tonumber(decoded.version) == 2 then
         -- Reset v2 lobby-test automation flags so fresh v3 XT-style starts cleanly under user toggles
         placeCfg.AutoPlace = false
@@ -559,6 +636,7 @@ local function saveConfigToDisk(profileOverride)
         place = placeOut,
         main = copyShallowDeep(mainCfg),
         meta = copyShallowDeep(metaCfg),
+        summer = copyShallowDeep(summerCfg),
     }
     local ok, err = pcall(function()
         writefile(path, HttpService:JSONEncode(payload))
@@ -930,8 +1008,9 @@ local function openDropdown(config)
         end
 
         local selectedIndex = nil
+        local selectedMap = config.multi and (config.getSelectedMap and config.getSelectedMap() or config.selectedSet or {}) or nil
         for idx, item in ipairs(filtered) do
-            local isSelected = item.value == config.selectedValue
+            local isSelected = config.multi and (selectedMap[item.value] == true) or (item.value == config.selectedValue)
             if isSelected and not selectedIndex then selectedIndex = idx end
 
             local row = new("TextButton", {
@@ -1004,8 +1083,16 @@ local function openDropdown(config)
             end
 
             table.insert(dropdownRowConnections, row.Activated:Connect(function()
-                closeDropdown(true)
-                if config.onSelect then config.onSelect(item) end
+                if config.multi then
+                    selectedMap[item.value] = not (selectedMap[item.value] == true) or nil
+                    local prevY = dropdownList.CanvasPosition.Y
+                    if config.onMultiChange then config.onMultiChange(selectedMap, item) end
+                    renderRows(dropdownSearch.Text)
+                    dropdownList.CanvasPosition = Vector2.new(0, prevY)
+                else
+                    closeDropdown(true)
+                    if config.onSelect then config.onSelect(item) end
+                end
             end))
         end
 
@@ -1029,8 +1116,8 @@ local function openDropdown(config)
     animate(dropdownScale, { Scale = 1 }, 0.14)
 end
 
-local tabTitles = { "Lobby & Join", "Placement", "Match & Buffs", "Unit Slots", "Settings" }
-local compactTitles = { "Lobby", "Place", "Match", "Units", "Settings" }
+local tabTitles = { "Lobby & Join", "Placement", "Match & Buffs", "Unit Slots", "Settings", "Summer Events" }
+local compactTitles = { "Lobby", "Place", "Match", "Units", "Settings", "Summer" }
 local tabButtons, tabPages = {}, {}
 local pagePosition = UDim2.fromOffset(4, 4)
 local tabFade = new("Frame", {
@@ -1109,6 +1196,19 @@ local function makeVectorIcon(parent, kind, color)
             Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(8, 8), Rotation = 45,
         }, box)
         corner(d, 2)
+    elseif kind == "sun" then
+        local sunCore = new("Frame", {
+            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(7, 7),
+        }, box)
+        corner(sunCore, 4)
+        for _, rot in ipairs({ 0, 45, 90, 135 }) do
+            local ray = new("Frame", {
+                BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(13, 2), Rotation = rot,
+            }, box)
+            corner(ray, 1)
+        end
     else -- compass / target / lobby
         local ring = new("Frame", {
             BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
@@ -1125,7 +1225,7 @@ local function makeVectorIcon(parent, kind, color)
     return box
 end
 
-local tabIcons = { "lobby", "grid", "bolt", "layers", "sliders" }
+local tabIcons = { "lobby", "grid", "bolt", "layers", "sliders", "sun" }
 local tabBadgeRefs = {}
 for i, title in ipairs(tabTitles) do
     local b = button(sidebar, title, UDim2.fromOffset(0, 0), UDim2.fromOffset(0, 0),
@@ -1279,6 +1379,18 @@ local function shouldMainEngineRun()
         or mainCfg.AutoLeave == true
 end
 
+local function shouldSummerEngineRun()
+    return summerCfg.AutoJoinSummerHunt == true
+        or summerCfg.AutoClaimMapBoard == true
+        or summerCfg.AutoEventQuests == true
+        or summerCfg.LeaveIfLowLevelPlayer == true
+        or summerCfg.LeaveIfFewPlayers == true
+        or summerCfg.AutoBuyTravelingMerchant == true
+        or summerCfg.AutoPickCards == true
+        or summerCfg.BestForEventCurrency == true
+        or summerCfg.AutoDeleteCharms == true
+end
+
 local function scheduleAutoSave()
     if not metaCfg.AutoSave then return end
     S.saveRevision += 1
@@ -1364,6 +1476,31 @@ local function syncEnginesLive()
                 end)
             end
         end
+    end
+
+    -- Sync AutoSummer automatically from Summer Events toggles
+    local wantSummer = shouldSummerEngineRun()
+    if AutoSummer then
+        if type(AutoSummer.SetConfig) == "function" then
+            pcall(AutoSummer.SetConfig, summerCfg)
+        end
+        if wantSummer and not S.summerRunning then
+            local ok, err = pcall(AutoSummer.Start, summerCfg)
+            if ok then
+                S.summerRunning = true
+                showMessage("Summer active")
+            else
+                warn("[AP UI] AutoSummer start failed:", err)
+                showMessage("Summer error")
+            end
+        elseif not wantSummer and S.summerRunning then
+            pcall(AutoSummer.Stop)
+            S.summerRunning = false
+            showMessage("Summer stopped")
+        elseif wantSummer and S.summerRunning then
+            showMessage("Summer updated")
+        end
+        if UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
     end
 end
 
@@ -1994,6 +2131,108 @@ local function makeSegmentedCard(parent, title, subtitle, options, getSelected, 
     return card, paint, subLbl
 end
 
+local function makeMultiDropdownCard(parent, title, subtitle, getOptions, getSet, onChange, opts)
+    opts = opts or {}
+    local compact = opts.compact == true
+    local card = controlCard(parent, compact and 44 or 91, compact)
+    local subLbl
+    if compact then
+        card.Name = title
+        card.AutomaticSize = Enum.AutomaticSize.Y
+        local copy = new("Frame", {
+            AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(6, subtitle and subtitle ~= "" and 5 or 12),
+            Size = UDim2.new(0.43, -10, 0, 0),
+        }, card)
+        new("UIPadding", { PaddingBottom = UDim.new(0, 5) }, copy)
+        new("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }, copy)
+        local heading = label(copy, title, { 0, 0, 1, 0, 0, 18 }, 13, C.text, BOLD)
+        subLbl = label(copy, subtitle or "", { 0, 0, 1, 0, 0, 14 }, 11, C.muted)
+        subLbl.LayoutOrder = 1
+        subLbl.Visible = subLbl.Text ~= ""
+        for _, copyLabel in ipairs({ heading, subLbl }) do
+            copyLabel.AutomaticSize = Enum.AutomaticSize.Y
+            copyLabel.TextWrapped = true
+            copyLabel.TextTruncate = Enum.TextTruncate.None
+        end
+    else
+        label(card, title, { 14, 7, 1, -28, 0, 21 }, 13, C.text, BOLD)
+        subLbl = label(card, subtitle or "", { 14, 28, 1, -28, 0, 16 }, 11, C.muted)
+    end
+
+    local triggerHeight = compact and 36 or 34
+    local trigger = new("TextButton", {
+        Name = compact and "Choices" or "Trigger",
+        BackgroundColor3 = compact and C.header or C.card,
+        BorderSizePixel = 0,
+        Position = compact and UDim2.new(0.43, 0, 0.5, -triggerHeight / 2) or UDim2.fromOffset(14, 47),
+        Size = compact and UDim2.new(0.57, -6, 0, triggerHeight) or UDim2.new(1, -28, 0, triggerHeight),
+        Text = "",
+        AutoButtonColor = false,
+    }, card)
+    corner(trigger, 8)
+    local outline = stroke(trigger)
+    bindControlFeedback(trigger, outline, compact and C.header or C.card)
+
+    local valLbl = label(trigger, "None", { 12, 0, 1, -34, 1, 0 }, 12, opts.color or C.focus, BOLD)
+    valLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    local chevron = createChevron(trigger, C.muted)
+
+    local function paint()
+        local map = getSet() or {}
+        local options = getOptions() or {}
+        local count = 0
+        local firstLabel = nil
+        local labelByValue = {}
+        for _, opt in ipairs(options) do
+            labelByValue[opt.value] = opt.label or tostring(opt.value)
+        end
+        for k, v in pairs(map) do
+            if v == true then
+                count += 1
+                if not firstLabel then
+                    firstLabel = labelByValue[k] or tostring(k)
+                end
+            end
+        end
+        if count == 0 then
+            valLbl.Text = "None"
+            valLbl.TextColor3 = C.muted
+        elseif count == 1 then
+            valLbl.Text = firstLabel
+            valLbl.TextColor3 = opts.color or C.focus
+        else
+            valLbl.Text = tostring(count) .. " selected"
+            valLbl.TextColor3 = opts.color or C.focus
+        end
+    end
+    paint()
+    table.insert(repainters, paint)
+
+    addConnection(trigger.Activated, function()
+        local options = getOptions() or {}
+        openDropdown({
+            anchor = trigger,
+            chevron = chevron,
+            outline = outline,
+            items = options,
+            multi = true,
+            getSelectedMap = getSet,
+            searchable = opts.searchable ~= false,
+            searchPlaceholder = opts.searchPlaceholder or ("Search " .. title:lower() .. "…"),
+            minWidth = opts.minWidth or math.max(trigger.AbsoluteSize.X, 220),
+            maxVisibleRows = opts.maxVisibleRows or 7,
+            onMultiChange = function(updatedMap)
+                if onChange then onChange(updatedMap) end
+                paint()
+                if opts.commit ~= false then onConfigCommit() end
+            end,
+        })
+    end)
+
+    return card, paint, subLbl
+end
+
 local function makeWaveRuleCard(parent, title, desc, readOn, writeOn, readWave, writeWave, minW, maxW)
     local card = controlCard(parent, 94)
     label(card, title, { 14, 7, 1, -28, 0, 21 }, 13, C.text, BOLD)
@@ -2098,6 +2337,12 @@ local function refreshCatalog()
         local ok, cat = pcall(AutoMain.GetCatalog)
         if ok and type(cat) == "table" then
             S.catalog = cat
+        end
+    end
+    if AutoSummer and type(AutoSummer.GetCatalog) == "function" then
+        local okS, sCat = pcall(AutoSummer.GetCatalog)
+        if okS and type(sCat) == "table" then
+            S.summerCatalog = sCat
         end
     end
     repaintAll()
@@ -3401,6 +3646,37 @@ local function applyXTConfig(parsed)
                 placeCfg.BuffStaggerDelay = math.clamp(n, 0, 30)
                 matched = true
             end
+        elseif k == "summer_join" and type(v) == "string" then
+            summerCfg.JoinWith = (v == "Find Match") and "Find Match" or "Own Room"
+            matched = true
+        elseif k == "summer_skip_maps" and type(v) == "table" then
+            local set = {}
+            for _, m in ipairs(v) do set[tostring(m)] = true end
+            summerCfg.SkipMaps = set
+            matched = true
+        elseif k == "summer_weather_want" and type(v) == "table" then
+            local set = {}
+            for _, w in ipairs(v) do set[tostring(w)] = true end
+            summerCfg.WeatherWanted = set
+            matched = true
+        elseif k == 28 and type(v) == "table" then
+            local list = {}
+            for _, e in ipairs(v) do table.insert(list, tostring(e)) end
+            if #list > 0 then summerCfg.TakePriority = list end
+            matched = true
+        elseif k == 27 and type(v) == "table" then
+            local list = {}
+            for _, e in ipairs(v) do table.insert(list, tostring(e)) end
+            if #list > 0 then summerCfg.AvoidPriority = list end
+            matched = true
+        elseif k == "event_card_limits" and type(v) == "table" then
+            local limits = {}
+            for effName, limVal in pairs(v) do
+                local n = tonumber(limVal)
+                if n and n > 0 then limits[tostring(effName)] = n end
+            end
+            summerCfg.TakeLimits = limits
+            matched = true
         end
         if matched then markApplied() else skipped += 1 end
     end
@@ -3430,6 +3706,7 @@ local function exportBBPCode()
         place = encodeSerialPlace(),
         main = copyShallowDeep(mainCfg),
         meta = copyShallowDeep(metaCfg),
+        summer = copyShallowDeep(summerCfg),
     }
     return "BBP1;" .. HttpService:JSONEncode(payload)
 end
@@ -3520,6 +3797,7 @@ local function buildConfigTab()
         placeCfg = makeDefaultPlaceCfg()
         mainCfg = makeDefaultMainCfg()
         metaCfg = makeDefaultMetaCfg()
+        summerCfg = makeDefaultSummerCfg()
         metaCfg.Profile = keepProfile
         repaintAll()
         onConfigCommit()
@@ -3626,12 +3904,413 @@ local function buildConfigTab()
     end)
 end
 
--- Build all 5 tabs
+-- ============================================================================
+-- TAB 6: SUMMER EVENTS
+-- ============================================================================
+local function buildSummerTab()
+    local huntPage, leaveShopPage, cardsPage, charmsPage = makeSectionPages(tabPages[6], {
+        "Summer Hunt", "Leave & Shop", "Cards", "Charms",
+    })
+    local compact = { compact = true }
+
+    local function summerToggle(parent, title, description, key, accent)
+        return makeToggle(parent, title, description,
+            function() return summerCfg[key] == true end,
+            function(v) summerCfg[key] = v end,
+            { compact = true, accent = accent })
+    end
+
+    local function summerNumInput(parent, title, placeholder, key, allowFloat)
+        return makeTextInputCard(parent, title, placeholder,
+            function() return tostring(tonumber(summerCfg[key]) or 0) end,
+            function(txt)
+                local n = tonumber(txt) or 0
+                if not allowFloat then n = math.floor(n + 0.5) end
+                summerCfg[key] = math.max(0, n)
+            end,
+            compact)
+    end
+
+    local function makeTelemetryRow(parent, title, initial, valueColor)
+        local row = new("Frame", {
+            Name = title,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Size = UDim2.new(1, -2, 0, 26),
+        }, parent)
+        label(row, title, { 6, 0, 0.45, -8, 1, 0 }, 12, C.muted, FONT)
+        local valLbl = label(row, initial or "—", { 0, 0, 0.55, -8, 1, 0 }, 12, valueColor or C.text, BOLD, Enum.TextXAlignment.Right)
+        valLbl.Position = UDim2.new(0.45, 0, 0, 0)
+        return valLbl
+    end
+
+    local function getMapOptions()
+        local sc = S.summerCatalog
+        local out = {}
+        for _, m in ipairs((sc and sc.Maps) or {}) do
+            table.insert(out, { value = m.name, label = m.name, icon = m.icon })
+        end
+        return out
+    end
+
+    local function getWeatherOptions()
+        local sc = S.summerCatalog
+        local out = {}
+        for _, w in ipairs((sc and sc.Weathers) or {}) do
+            table.insert(out, { value = w.name, label = w.name })
+        end
+        if #out == 0 then
+            for _, name in ipairs({ "Blizzard", "Clear", "Flooded", "Inferno", "Magical", "Rainy", "Sandstorm", "Starfall", "Stormy", "Windy" }) do
+                table.insert(out, { value = name, label = name })
+            end
+        end
+        return out
+    end
+
+    local function getMerchantOptions()
+        local sc = S.summerCatalog
+        local out = {}
+        for _, it in ipairs((sc and sc.MerchantItems) or {}) do
+            table.insert(out, { value = it.id, label = it.name, meta = it.id })
+        end
+        return out
+    end
+
+    local function getCharmOptions()
+        local sc = S.summerCatalog
+        local out = {}
+        for _, ch in ipairs((sc and sc.Charms) or {}) do
+            table.insert(out, { value = ch.id, label = ch.name })
+        end
+        if #out == 0 then
+            out = {
+                { value = "summer_charm_1", label = "Summer Charm T1 (Legendary)" },
+                { value = "summer_charm_2", label = "Summer Charm T2 (Legendary)" },
+                { value = "summer_charm_3", label = "Summer Charm T3 (Mythic)" },
+                { value = "summer_charm_4", label = "Summer Charm T4 (Secret)" },
+            }
+        end
+        return out
+    end
+
+    -- 1. SUMMER HUNT
+    local huntLeft, huntRight = makeColumns(huntPage)
+    local huntGroup = makeGroup(huntLeft, "SummerHuntGroup", "Summer Hunt", "sun")
+    local huntExtraGroup = makeGroup(huntRight, "SummerRewardsGroup", "Weather & Rewards", "lobby")
+
+    makeDropdownCard(huntGroup, "Join With", nil, function()
+        return {
+            { value = "Own Room", label = "Own Room" },
+            { value = "Find Match", label = "Find Match" },
+        }
+    end, function() return summerCfg.JoinWith end, function(item)
+        summerCfg.JoinWith = item.value
+    end, { compact = true, searchable = false })
+
+    summerToggle(huntGroup, "Auto Join Summer Hunt", "Joins Summer Hunt when map & weather pass filters", "AutoJoinSummerHunt", C.purple)
+
+    makeMultiDropdownCard(huntGroup, "Skip Maps", nil, getMapOptions,
+        function() return summerCfg.SkipMaps end,
+        function(map) summerCfg.SkipMaps = map end,
+        { compact = true, searchable = true })
+
+    makeMultiDropdownCard(huntGroup, "Skip Weather", nil, getWeatherOptions,
+        function() return summerCfg.SkipWeather end,
+        function(map) summerCfg.SkipWeather = map end,
+        { compact = true, searchable = false })
+
+    makeMultiDropdownCard(huntExtraGroup, "Weather Wanted", "Weathers worth leaving other modes for", getWeatherOptions,
+        function() return summerCfg.WeatherWanted end,
+        function(map) summerCfg.WeatherWanted = map end,
+        { compact = true, searchable = false })
+
+    makeDropdownCard(huntExtraGroup, "When It Comes", nil, function()
+        return {
+            { value = "Off", label = "Off" },
+            { value = "Leave Now", label = "Leave Now" },
+            { value = "After Match", label = "After Match" },
+        }
+    end, function() return summerCfg.WhenItComes end, function(item)
+        summerCfg.WhenItComes = item.value
+    end, { compact = true, searchable = false })
+
+    local currentMapVal = makeTelemetryRow(huntExtraGroup, "Current Map", "Unknown", C.cyan)
+    local weatherNowVal = makeTelemetryRow(huntExtraGroup, "Weather Now", "Unknown", C.text)
+    local nextWeatherVal = makeTelemetryRow(huntExtraGroup, "Next Weather", "Unknown", C.gold)
+
+    summerToggle(huntExtraGroup, "Auto Claim Map Board", "Claims every finished row, column, or diagonal", "AutoClaimMapBoard", C.green)
+    summerToggle(huntExtraGroup, "Auto Event Quests", "Accepts Weather Girl / Water Goddess quests & redeems finished ones", "AutoEventQuests", C.green)
+
+    -- 2. LEAVE & SHOP
+    local lsLeft, lsRight = makeColumns(leaveShopPage)
+    local leaveGroup = makeGroup(lsLeft, "LeaveMatchGroup", "Leave Match", "bolt")
+    local merchGroup = makeGroup(lsRight, "MerchantGroup", "Auto Buy Traveling Merchant", "lobby")
+
+    summerToggle(leaveGroup, "Leave If Low Level Player", "In Summer Hunt, leaves if enough other players are low level", "LeaveIfLowLevelPlayer", C.red)
+    summerNumInput(leaveGroup, "Low Level Under", "10", "LowLevelUnder", false)
+    makeDropdownCard(leaveGroup, "Leave When Found", nil, function()
+        local out = {}
+        for i = 1, 5 do
+            table.insert(out, { value = i, label = i == 1 and "1 player" or (i .. " players") })
+        end
+        return out
+    end, function() return summerCfg.LeaveWhenFound end, function(item)
+        summerCfg.LeaveWhenFound = item.value
+    end, { compact = true, searchable = false })
+
+    summerToggle(leaveGroup, "Leave If Few Players", "Checks from 20s after match load until match ends", "LeaveIfFewPlayers", C.red)
+    makeDropdownCard(leaveGroup, "Leave Under", nil, function()
+        local out = {}
+        for i = 2, 6 do
+            table.insert(out, { value = i, label = i .. " players" })
+        end
+        return out
+    end, function() return summerCfg.LeaveUnder end, function(item)
+        summerCfg.LeaveUnder = item.value
+    end, { compact = true, searchable = false })
+
+    makeMultiDropdownCard(merchGroup, "Items To Buy", nil, getMerchantOptions,
+        function() return summerCfg.MerchantItems end,
+        function(map) summerCfg.MerchantItems = map end,
+        { compact = true, searchable = true })
+    summerNumInput(merchGroup, "Keep Summer Pearls", "0", "KeepSummerPearls", false)
+    summerNumInput(merchGroup, "Keep Gems", "0", "KeepGems", false)
+    summerToggle(merchGroup, "Auto Buy Traveling Merchant", "Buys picked items from Bulby while keeping minimums", "AutoBuyTravelingMerchant", C.cyan)
+
+    -- 3. CARDS
+    local cardsSettings = makeGroup(cardsPage, "CardsMainGroup", "Cards", "layers")
+    summerToggle(cardsSettings, "Auto Pick Cards", "Automatically votes Wave / Roguelike cards", "AutoPickCards", C.gold)
+    makeSegmentedCard(cardsSettings, "Pick Mode", "Manual: Priority | Smart: Auto",
+        { { value = "Manual", label = "Manual" }, { value = "Smart", label = "Smart" } },
+        function() return summerCfg.PickMode end,
+        function(val) summerCfg.PickMode = val end)
+    makeDropdownCard(cardsSettings, "Smart Level", nil, function()
+        return {
+            { value = "Safest", label = "Safest (Speed +25%, Regen 0.5%, HP +50%)" },
+            { value = "Balanced", label = "Balanced (Speed +100%, Regen 2%, HP +200%)" },
+            { value = "Riskiest", label = "Riskiest (Speed +250%, Regen 5%, HP +800%)" },
+        }
+    end, function() return summerCfg.SmartLevel end, function(item)
+        summerCfg.SmartLevel = item.value
+    end, { compact = true, searchable = false })
+
+    local diffNowVal = makeTelemetryRow(cardsSettings, "Difficulty Now", "x1.0 / x8", C.gold)
+    local teamDmgVal = makeTelemetryRow(cardsSettings, "Team Damage", "Magic 0, Physical 0, Other 0", C.cyan)
+    local currencyBonusVal = makeTelemetryRow(cardsSettings, "Event Currency Bonus", "x1.00 (+0%)", C.green)
+    summerToggle(cardsSettings, "Best For Event Currency", "Picks highest +SummerPearls% without breaking Avoid/Resist (works even if Auto Pick is Off)", "BestForEventCurrency", C.gold)
+
+    local pLeft, pRight = makeColumns(cardsPage)
+    local takeGroup = makeGroup(pLeft, "TakePriorityGroup", "Take Priority", "grid")
+    local avoidGroup = makeGroup(pRight, "AvoidPriorityGroup", "Avoid Priority", "bolt")
+
+    local takeRowsConns, avoidRowsConns = {}, {}
+    local takeRows = {}
+    local avoidRows = {}
+
+    local function clearGroupConns(conns, container)
+        for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+        table.clear(conns)
+        for _, ch in ipairs(container:GetChildren()) do
+            if ch.Name == "PriorityRow" then ch:Destroy() end
+        end
+    end
+
+    local function buildPriorityEditor(group, listKey, limitsKey, conns, rowsStore, isAvoid, allChoices)
+        local addHolder = new("Frame", { Name = "AddRow", BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 32), LayoutOrder = 999 }, group)
+        local addBtn = button(addHolder, "+ Add effect", UDim2.fromOffset(0, 0), UDim2.new(0.55, -4, 1, 0), C.header, C.cyan, 11)
+        stroke(addBtn, C.border)
+        addButtonFeedback(addBtn)
+        local resetListBtn = button(addHolder, "Reset list", UDim2.new(0.55, 4, 0, 0), UDim2.new(0.45, -4, 1, 0), C.header, C.muted, 11)
+        stroke(resetListBtn, C.border)
+        addButtonFeedback(resetListBtn)
+
+        local function rebuild()
+            clearGroupConns(conns, group)
+            table.clear(rowsStore)
+            local list = summerCfg[listKey] or {}
+            local limits = summerCfg[limitsKey] or {}
+            local sc = S.summerCatalog
+            local limitKinds = (sc and sc.AvoidLimitKind) or {}
+
+            for idx, effName in ipairs(list) do
+                local row = new("Frame", {
+                    Name = "PriorityRow",
+                    BackgroundColor3 = C.header,
+                    BorderSizePixel = 0,
+                    Size = UDim2.new(1, -2, 0, 34),
+                    LayoutOrder = idx,
+                }, group)
+                corner(row, 8)
+                stroke(row, C.border, 1, 0.35)
+
+                local rankLbl = label(row, tostring(idx), { 6, 6, 0, 20, 0, 22 }, 11, isAvoid and C.red or C.purple, BOLD, Enum.TextXAlignment.Center)
+                rankLbl.BackgroundColor3 = C.card
+                rankLbl.BackgroundTransparency = 0
+                corner(rankLbl, 5)
+
+                local nameLbl = label(row, effName, { 30, 0, 1, -172, 1, 0 }, 11, C.text, BOLD)
+                local gotLbl = label(row, "", { 0, 0, 0, 44, 1, 0 }, 10, C.muted, FONT, Enum.TextXAlignment.Right)
+                gotLbl.Position = UDim2.new(1, -140, 0, 0)
+
+                local curLim = tonumber(limits[effName]) or 0
+                local kind = isAvoid and (limitKinds[effName] or "cards") or "cards"
+                local limBox = new("TextBox", {
+                    BackgroundColor3 = C.card,
+                    BorderSizePixel = 0,
+                    Position = UDim2.new(1, -92, 0, 5),
+                    Size = UDim2.fromOffset(38, 24),
+                    Text = curLim > 0 and tostring(curLim) or "∞",
+                    ClearTextOnFocus = true,
+                    TextColor3 = curLim > 0 and C.gold or C.muted,
+                    TextSize = 11,
+                    Font = BOLD,
+                }, row)
+                corner(limBox, 6)
+                stroke(limBox, C.border, 1, 0.4)
+
+                local upBtn = controlButton(row, "↑", UDim2.new(1, -50, 0, 5), UDim2.fromOffset(22, 24), 11)
+                local dnBtn = controlButton(row, "↓", UDim2.new(1, -26, 0, 5), UDim2.fromOffset(22, 24), 11)
+
+                table.insert(conns, limBox.FocusLost:Connect(function()
+                    local n = tonumber(limBox.Text:match("[%d%.]+") or "")
+                    if n and n > 0 then
+                        if not isAvoid then n = math.clamp(math.floor(n + 0.5), 1, 9) end
+                        summerCfg[limitsKey][effName] = n
+                        limBox.Text = tostring(n)
+                        limBox.TextColor3 = C.gold
+                    else
+                        summerCfg[limitsKey][effName] = nil
+                        limBox.Text = "∞"
+                        limBox.TextColor3 = C.muted
+                    end
+                    onConfigCommit()
+                end))
+
+                table.insert(conns, upBtn.Activated:Connect(function()
+                    if idx > 1 then
+                        list[idx], list[idx - 1] = list[idx - 1], list[idx]
+                        onConfigCommit()
+                        rebuild()
+                    elseif #list > 1 then
+                        table.remove(list, 1)
+                        onConfigCommit()
+                        rebuild()
+                    end
+                end))
+                table.insert(conns, dnBtn.Activated:Connect(function()
+                    if idx < #list then
+                        list[idx], list[idx + 1] = list[idx + 1], list[idx]
+                        onConfigCommit()
+                        rebuild()
+                    end
+                end))
+
+                rowsStore[effName] = { gotLbl = gotLbl, kind = kind }
+            end
+        end
+
+        addConnection(addBtn.Activated, function()
+            local existing = {}
+            for _, e in ipairs(summerCfg[listKey] or {}) do existing[e] = true end
+            local items = {}
+            for _, eff in ipairs(allChoices) do
+                if not existing[eff] then
+                    table.insert(items, { value = eff, label = eff })
+                end
+            end
+            if #items == 0 then
+                showMessage("All effects already in list")
+                return
+            end
+            openDropdown({
+                anchor = addBtn,
+                items = items,
+                searchable = #items >= 7,
+                minWidth = 190,
+                onSelect = function(item)
+                    table.insert(summerCfg[listKey], item.value)
+                    onConfigCommit()
+                    rebuild()
+                end,
+            })
+        end)
+
+        addConnection(resetListBtn.Activated, function()
+            local def = makeDefaultSummerCfg()
+            summerCfg[listKey] = def[listKey]
+            summerCfg[limitsKey] = {}
+            onConfigCommit()
+            rebuild()
+        end)
+
+        rebuild()
+        table.insert(repainters, rebuild)
+    end
+
+    buildPriorityEditor(takeGroup, "TakePriority", "TakeLimits", takeRowsConns, takeRows, false, {
+        "Summer Pearls", "Secret Drop", "Attack", "Range", "Cooldown", "Active Cooldown",
+        "Money", "Star Golem Chance", "Blessings", "Boss Damage", "Damage vs Flying",
+        "Phys Damage", "Magic Damage", "Crit Chance", "Lightning Strikes",
+    })
+    buildPriorityEditor(avoidGroup, "AvoidPriority", "AvoidLimits", avoidRowsConns, avoidRows, true, {
+        "Enemy Health", "Enemy Speed", "Enemy Regen", "Enemy Shield",
+        "Magic Resist", "Physical Resist", "Unit Cost", "Flying Chance",
+        "New Path", "Curses", "Explosive Deaths", "Burst Speed",
+    })
+
+    -- 4. CHARMS
+    local chLeft, chRight = makeColumns(charmsPage)
+    local charmsGroup = makeGroup(chLeft, "CharmsGroup", "Charms", "sliders")
+    local charmsInfoGroup = makeGroup(chRight, "CharmsRulesGroup", "Keep Thresholds (0 = Off)", "bolt")
+
+    makeMultiDropdownCard(charmsGroup, "Delete Charms", "Unequipped charms of selected tiers", getCharmOptions,
+        function() return summerCfg.DeleteCharms end,
+        function(map) summerCfg.DeleteCharms = map end,
+        { compact = true, searchable = false })
+    summerToggle(charmsGroup, "Auto Delete Charms", "Keeps equipped charm & any charm meeting a Keep rule", "AutoDeleteCharms", C.red)
+
+    summerNumInput(charmsInfoGroup, "Keep Damage % Or More", "0", "KeepDamagePct", true)
+    summerNumInput(charmsInfoGroup, "Keep Rewards % Or More", "0", "KeepRewardsPct", true)
+    summerNumInput(charmsInfoGroup, "Keep Secret % Or More", "0", "KeepSecretPct", true)
+    summerNumInput(charmsInfoGroup, "Keep Final Wave x Or More", "0", "KeepFinalWaveX", true)
+
+    UI.refreshSummerTelemetry = function()
+        if not AutoSummer or type(AutoSummer.GetLiveState) ~= "function" then return end
+        local ok, st = pcall(AutoSummer.GetLiveState)
+        if not ok or type(st) ~= "table" then return end
+        currentMapVal.Text = tostring(st.currentMap or "Unknown")
+        weatherNowVal.Text = tostring(st.weatherNow or "Unknown")
+        nextWeatherVal.Text = tostring(st.nextWeather or "Unknown")
+        diffNowVal.Text = tostring(st.difficultyNow or "x1.0 / x8")
+        teamDmgVal.Text = tostring(st.teamDamage or "Magic 0, Physical 0, Other 0")
+        currencyBonusVal.Text = tostring(st.eventCurrencyBonus or "x1.00 (+0%)")
+
+        for effName, info in pairs(takeRows) do
+            local got = (st.cardsPicked and st.cardsPicked[effName]) or 0
+            local lim = tonumber((summerCfg.TakeLimits or {})[effName]) or 0
+            if info.gotLbl and info.gotLbl.Parent then
+                info.gotLbl.Text = lim > 0 and string.format("%d/%d", got, lim) or (got > 0 and tostring(got) or "")
+            end
+        end
+        for effName, info in pairs(avoidRows) do
+            local got = (st.avoidAmounts and st.avoidAmounts[effName]) or 0
+            local lim = tonumber((summerCfg.AvoidLimits or {})[effName]) or 0
+            if info.gotLbl and info.gotLbl.Parent then
+                local fmtGot = (got % 1 ~= 0) and string.format("%.1f", got) or tostring(got)
+                local suf = info.kind == "pct" and "%" or (info.kind == "pts" and "p" or "")
+                info.gotLbl.Text = lim > 0 and string.format("%s/%s%s", fmtGot, tostring(lim), suf) or (got > 0 and (fmtGot .. suf) or "")
+            end
+        end
+    end
+end
+
+-- Build all 6 tabs
 buildMainTab()
 buildPlacementTab()
 buildMatchTab()
 buildSlotsTab()
 buildConfigTab()
+buildSummerTab()
 
 local function selectTab(which)
     closeDropdown(true)
@@ -3655,8 +4334,9 @@ local function selectTab(which)
         animate(tabButtons[previous], { BackgroundColor3 = C.header, TextColor3 = C.muted }, 0.23)
         animate(tabButtons[which], { BackgroundColor3 = C.accentSurface, TextColor3 = C.purple }, 0.23)
     end
-    if which == 1 then refreshCatalog() end
+    if which == 1 or which == 6 then refreshCatalog() end
     if which == 4 then refreshSlots() end
+    if which == 6 and UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
 end
 
 for i, btn in ipairs(tabButtons) do
@@ -3771,12 +4451,14 @@ local function refreshHeader()
     local res = stats and stats:FindFirstChild("resource")
     UI.yenLabel.Text = "¥ " .. prettyNumber(res and res.Value or 0)
 
-    local active = S.placeRunning or S.mainRunning
+    local active = S.placeRunning or S.mainRunning or S.summerRunning
     local wave = active and readWave() or nil
     if S.placeRunning and wave then
         UI.statusLabel.Text = "Wave " .. tostring(wave)
     elseif S.placeRunning then
         UI.statusLabel.Text = "Placement on"
+    elseif S.summerRunning then
+        UI.statusLabel.Text = "Summer on"
     elseif S.mainRunning then
         UI.statusLabel.Text = "Lobby on"
     else
@@ -3795,6 +4477,7 @@ S.bgThread = task.spawn(function()
     local nextHeader = 0
     local nextSlots = 0
     local nextMain = 0
+    local nextSummer = 0
     while not S.disposed do
         restoreUiCapability()
         if #uiTasks > 0 then
@@ -3821,6 +4504,10 @@ S.bgThread = task.spawn(function()
             nextSlots = now + 7
             refreshSlots()
         end
+        if S.currentTab == 6 and now >= nextSummer then
+            nextSummer = now + 1.0
+            if UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
+        end
         task.wait(0.08)
     end
 end)
@@ -3833,6 +4520,7 @@ local function cleanup()
     S.saveRevision += 1
     if AutoPlace then pcall(AutoPlace.Stop) end
     if AutoMain then pcall(AutoMain.Stop) end
+    if AutoSummer then pcall(AutoSummer.Stop) end
     if S.bgThread then pcall(task.cancel, S.bgThread) end
     if S.slotThread then pcall(task.cancel, S.slotThread) end
     for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end

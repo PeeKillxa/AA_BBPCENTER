@@ -167,6 +167,14 @@ else
     warn("[AutoHub Loader] AutoMain:", amErr)
 end
 
+-- 2b. Load Summer Engine
+local asOk, asEngine, asErr = loadModuleFile("AutoSummer.luau")
+if asOk and type(asEngine) == "table" and type(asEngine.Start) == "function" then
+    ENV._AS_ENGINE = asEngine
+else
+    warn("[AutoHub Loader] AutoSummer:", asErr)
+end
+
 -- 3. Pre-queue reload if enabled
 if isTeleportAutoloadEnabled() then
     pcall(queueReloadNow)

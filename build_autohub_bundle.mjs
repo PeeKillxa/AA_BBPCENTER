@@ -8,6 +8,7 @@ const bundleDir = "e:\\Downloads\\AnimeAdventures_AutoPlacement_Bundle";
 
 const placeSrc = await readFile(join(root, "AutoPlacement.luau"), "utf8");
 const mainSrc = await readFile(join(root, "AutoMain.luau"), "utf8");
+const summerSrc = await readFile(join(root, "AutoSummer.luau"), "utf8");
 const uiSrc = await readFile(join(root, "AutoPlacement_UI.luau"), "utf8");
 const logoBase64 = (await readFile(join(root, "assets", "bbp-center.png"))).toString("base64");
 
@@ -130,13 +131,15 @@ if not ENV._AP_TELEPORT_HOOKED then
     end)
 end
 
-local SRC_PLACE = ${wrapLongString(placeSrc)}
-local SRC_MAIN  = ${wrapLongString(mainSrc)}
-local SRC_UI    = ${wrapLongString(uiSrc)}
+local SRC_PLACE  = ${wrapLongString(placeSrc)}
+local SRC_MAIN   = ${wrapLongString(mainSrc)}
+local SRC_SUMMER = ${wrapLongString(summerSrc)}
+local SRC_UI     = ${wrapLongString(uiSrc)}
 local LOGO_BASE64 = ${JSON.stringify(logoBase64)}
 
 ENV._AP_ENGINE = assert(loadstring(SRC_PLACE, "@AutoPlacement.luau"))()
 ENV._AM_ENGINE = assert(loadstring(SRC_MAIN, "@AutoMain.luau"))()
+ENV._AS_ENGINE = assert(loadstring(SRC_SUMMER, "@AutoSummer.luau"))()
 
 if isTeleportAutoloadEnabled() then
     pcall(queueReloadNow)

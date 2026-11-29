@@ -175,6 +175,14 @@ else
     warn("[AutoHub Loader] AutoSummer:", asErr)
 end
 
+-- 2c. Load Webhook Engine
+local awOk, awEngine, awErr = loadModuleFile("AutoWebhook.luau")
+if awOk and type(awEngine) == "table" and type(awEngine.Start) == "function" then
+    ENV._AW_ENGINE = awEngine
+else
+    warn("[AutoHub Loader] AutoWebhook:", awErr)
+end
+
 -- 3. Pre-queue reload if enabled
 if isTeleportAutoloadEnabled() then
     pcall(queueReloadNow)

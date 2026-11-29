@@ -78,6 +78,13 @@ local AutoSummer, summerEngineError = loadEngineModule(
     function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" end
 )
 
+local AutoWebhook, webhookEngineError = loadEngineModule(
+    "_AW_ENGINE",
+    "AutoWebhook",
+    { "AutoWebhook.luau", "AnimeAdventures_AutoPlacement_Bundle/AutoWebhook.luau" },
+    function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" end
+)
+
 local function makeDefaultPlaceCfg()
     return {
         AutoPlace = false,
@@ -233,10 +240,24 @@ local function makeDefaultSummerCfg()
     }
 end
 
+local function makeDefaultWebhookCfg()
+    return {
+        Enabled = false,
+        WebhookUrl = "",
+        PingUserId = "",
+        HideUsername = true,
+        ShowPortals = true,
+        ShowUnits = true,
+        SendOnDefeat = true,
+        PingOnRareDrop = true,
+    }
+end
+
 local placeCfg = makeDefaultPlaceCfg()
 local mainCfg = makeDefaultMainCfg()
 local metaCfg = makeDefaultMetaCfg()
 local summerCfg = makeDefaultSummerCfg()
+local webhookCfg = makeDefaultWebhookCfg()
 
 local PROFILES = { "Default", "Story", "Mansion", "Portal", "Raid" }
 local MODES = { "Story", "Legend", "Raid", "Mansion", "Challenge", "DailyChallenge", "Portal", "Artifact" }
@@ -271,6 +292,7 @@ local S = {
     placeRunning = false,
     mainRunning = false,
     summerRunning = false,
+    webhookRunning = false,
     visible = false,
     minimized = false,
     currentTab = 1,
@@ -598,6 +620,15 @@ local function applyLoadedPayload(decoded)
             end
         end
     end
+    local defWebhook = makeDefaultWebhookCfg()
+    if type(decoded.webhook) == "table" then
+        for k, defVal in pairs(defWebhook) do
+            local v = decoded.webhook[k]
+            if v ~= nil and type(v) == type(defVal) then
+                webhookCfg[k] = v
+            end
+        end
+    end
     if tonumber(decoded.version) == 2 then
         -- Reset v2 lobby-test automation flags so fresh v3 XT-style starts cleanly under user toggles
         placeCfg.AutoPlace = false
@@ -637,6 +668,7 @@ local function saveConfigToDisk(profileOverride)
         main = copyShallowDeep(mainCfg),
         meta = copyShallowDeep(metaCfg),
         summer = copyShallowDeep(summerCfg),
+        webhook = copyShallowDeep(webhookCfg),
     }
     local ok, err = pcall(function()
         writefile(path, HttpService:JSONEncode(payload))
@@ -1469,6 +1501,10 @@ local function shouldSummerEngineRun()
         or summerCfg.AutoDeleteCharms == true
 end
 
+local function shouldWebhookEngineRun()
+    return webhookCfg.Enabled == true and tostring(webhookCfg.WebhookUrl or ""):match("^%s*(.-)%s*$") ~= ""
+end
+
 local function scheduleAutoSave()
     if not metaCfg.AutoSave then return end
     S.saveRevision += 1
@@ -1579,6 +1615,28 @@ local function syncEnginesLive()
             showMessage("Summer updated")
         end
         if UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
+    end
+
+    -- Sync AutoWebhook automatically from Webhook settings
+    local wantWebhook = shouldWebhookEngineRun()
+    if AutoWebhook then
+        if type(AutoWebhook.SetConfig) == "function" then
+            pcall(AutoWebhook.SetConfig, webhookCfg)
+        end
+        if wantWebhook and not S.webhookRunning then
+            local ok, err = pcall(AutoWebhook.Start, webhookCfg)
+            if ok then
+                S.webhookRunning = true
+                showMessage("Webhook active")
+            else
+                warn("[AP UI] AutoWebhook start failed:", err)
+                showMessage("Webhook error")
+            end
+        elseif not wantWebhook and S.webhookRunning then
+            pcall(AutoWebhook.Stop)
+            S.webhookRunning = false
+            showMessage("Webhook stopped")
+        end
     end
 end
 
@@ -3816,7 +3874,7 @@ end
 -- TAB 5: CONFIG & AUTOEXEC
 -- ============================================================================
 local function buildConfigTab()
-    local profiles, startup = makeSectionPages(tabPages[5], { "Profiles", "Startup" })
+    local profiles, startup, webhook = makeSectionPages(tabPages[5], { "Profiles", "Startup", "Webhook" })
     local profLeft, profRight = makeColumns(profiles)
     local profileSettings = makeGroup(profLeft, "ProfileSettings", "Profile settings")
     local codeGroup = makeGroup(profRight, "ConfigCodeTools", "Config code (XT / BBP)")
@@ -3876,6 +3934,7 @@ local function buildConfigTab()
         mainCfg = makeDefaultMainCfg()
         metaCfg = makeDefaultMetaCfg()
         summerCfg = makeDefaultSummerCfg()
+        webhookCfg = makeDefaultWebhookCfg()
         metaCfg.Profile = keepProfile
         repaintAll()
         onConfigCommit()
@@ -3979,6 +4038,66 @@ local function buildConfigTab()
         else
             showMessage("Run via AutoHub_Loader.luau to enable queue")
         end
+    end)
+
+    local whLeft, whRight = makeColumns(webhook)
+    local whCore = makeGroup(whLeft, "DiscordWebhookGroup", "Discord Webhook", "bolt")
+    local whNotif = makeGroup(whRight, "WebhookNotifyGroup", "Notifications & Test", "sliders")
+
+    makeTextInputCard(whCore, "Webhook URL", "https://discord.com/api/webhooks/...",
+        function() return webhookCfg.WebhookUrl end,
+        function(v) webhookCfg.WebhookUrl = v end,
+        { compact = true })
+    makeToggle(whCore, "Enable Match Webhook", "Sends 3-column Discord report when a match ends",
+        function() return webhookCfg.Enabled end,
+        function(v) webhookCfg.Enabled = v end,
+        { compact = true, accent = C.green })
+    makeToggle(whCore, "Hide Username (Spoiler)", "Wraps Name (@user) in Discord ||spoilers||",
+        function() return webhookCfg.HideUsername end,
+        function(v) webhookCfg.HideUsername = v end,
+        { compact = true })
+    makeToggle(whCore, "Include Portals", "Lists your owned portals & counts in column 3",
+        function() return webhookCfg.ShowPortals end,
+        function(v) webhookCfg.ShowPortals = v end,
+        { compact = true })
+    makeToggle(whCore, "Include Units", "Lists placed match units (or equipped slots in lobby)",
+        function() return webhookCfg.ShowUnits end,
+        function(v) webhookCfg.ShowUnits = v end,
+        { compact = true })
+
+    makeTextInputCard(whNotif, "Discord User ID (Ping)", "Optional numeric ID e.g. 123456789012345678",
+        function() return webhookCfg.PingUserId end,
+        function(v) webhookCfg.PingUserId = v:gsub("%D", "") end,
+        { compact = true })
+    makeToggle(whNotif, "Ping On Rare / Portal Drop", "Mentions your Discord ID on Secret / Mythic / Portal / Charm drops",
+        function() return webhookCfg.PingOnRareDrop end,
+        function(v) webhookCfg.PingOnRareDrop = v end,
+        { compact = true, accent = C.gold })
+    makeToggle(whNotif, "Send On Defeat", "Send webhook report even when a match is defeated",
+        function() return webhookCfg.SendOnDefeat end,
+        function(v) webhookCfg.SendOnDefeat = v end,
+        { compact = true })
+
+    local testWhBtn = button(whNotif, "Test Webhook", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 40), C.accentSurface, C.purple, 12)
+    testWhBtn.Name = "TestWebhook"
+    stroke(testWhBtn, C.purple, 1, 0.55)
+    addButtonFeedback(testWhBtn)
+    local whStatusLbl = label(whNotif, "Paste a Discord webhook URL and press Test Webhook", { 4, 0, 1, -8, 0, 20 }, 11, C.muted)
+    addConnection(testWhBtn.Activated, function()
+        if not AutoWebhook or type(AutoWebhook.SendTest) ~= "function" then
+            whStatusLbl.Text = "AutoWebhook engine missing"
+            whStatusLbl.TextColor3 = C.red
+            showMessage("Webhook engine missing")
+            return
+        end
+        whStatusLbl.Text = "Sending test payload..."
+        whStatusLbl.TextColor3 = C.cyan
+        task.spawn(function()
+            local ok, msg = AutoWebhook.SendTest(webhookCfg)
+            whStatusLbl.Text = tostring(msg)
+            whStatusLbl.TextColor3 = ok and C.green or C.red
+            showMessage(ok and "Webhook test sent!" or ("Webhook: " .. tostring(msg)))
+        end)
     end)
 end
 
@@ -4617,6 +4736,7 @@ local function cleanup()
     if AutoPlace then pcall(AutoPlace.Stop) end
     if AutoMain then pcall(AutoMain.Stop) end
     if AutoSummer then pcall(AutoSummer.Stop) end
+    if AutoWebhook then pcall(AutoWebhook.Stop) end
     if S.bgThread then pcall(task.cancel, S.bgThread) end
     if S.slotThread then pcall(task.cancel, S.slotThread) end
     for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end

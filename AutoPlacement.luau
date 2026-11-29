@@ -125,6 +125,7 @@ local state = {
     lastFarmAction = "place",
     lastAreaRenderAt = 0,
     nextPreviewSig = nil,
+    nextPreviewLabel = nil,
     pickConn = nil,
     pickKeyConn = nil,
     lastBuffAt = setmetatable({}, { __mode = "k" }),
@@ -1203,6 +1204,7 @@ end
 
 function AutoPlace.ClearVisuals()
     state.nextPreviewSig = nil
+    state.nextPreviewLabel = nil
     destroyWorkspaceFolder(NEXT_FOLDER_NAME)
     destroyWorkspaceFolder(AREA_FOLDER_NAME)
 end
@@ -1261,6 +1263,146 @@ local function addFloatingTag(parent, adornee, text, accentColor, offsetY, width
     lbl.TextTruncate = Enum.TextTruncate.AtEnd
     lbl.Text = text
     lbl.Parent = bg
+    return lbl
+end
+
+local function findUnitModelTemplate(slotNum, unitId)
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local su = pgui and pgui:FindFirstChild("spawn_units")
+    if su and slotNum then
+        local slotStr = tostring(slotNum)
+        for _, d in ipairs(su:GetDescendants()) do
+            if d:IsA("ViewportFrame") then
+                local p1 = d.Parent
+                local p2 = p1 and p1.Parent
+                if (p1 and p1.Name == slotStr) or (p2 and p2.Name == slotStr) then
+                    local wm = d:FindFirstChildOfClass("WorldModel") or d
+                    local mdl = wm:FindFirstChildOfClass("Model")
+                    if mdl then return mdl end
+                end
+            end
+        end
+    end
+    local uf = workspace:FindFirstChild("_UNITS")
+    if uf and unitId then
+        for _, u in ipairs(uf:GetChildren()) do
+            if u:IsA("Model") and (u.Name == unitId or readStatValue(u:FindFirstChild("_stats"), "id", "") == unitId) then
+                return u
+            end
+        end
+    end
+    return nil
+end
+
+local function findIdleAnimationId(unitEntry)
+    local pa = ReplicatedStorage:FindFirstChild("packages")
+    local assets = pa and pa:FindFirstChild("assets")
+    local passive = assets and assets:FindFirstChild("passive_anims")
+    if passive then
+        local candidates = {}
+        local animSet = unitEntry and unitEntry.def and unitEntry.def.animation_set
+        if type(animSet) == "string" and animSet ~= "" then table.insert(candidates, animSet) end
+        if unitEntry and type(unitEntry.id) == "string" and unitEntry.id ~= "" then table.insert(candidates, unitEntry.id) end
+        table.insert(candidates, "default")
+        for _, folderName in ipairs(candidates) do
+            local f = passive:FindFirstChild(folderName)
+            if f then
+                local idle = f:FindFirstChild("idle", true)
+                if idle and idle:IsA("Animation") and tostring(idle.AnimationId) ~= "" then
+                    return idle.AnimationId
+                end
+            end
+        end
+    end
+    return "rbxassetid://128685996586916"
+end
+
+local function spawnGhostUnitModel(folder, unitEntry, pos, lookVec)
+    local template = findUnitModelTemplate(unitEntry.slot, unitEntry.id)
+    if not template then return nil end
+
+    local prevArch = template.Archivable
+    template.Archivable = true
+    local okClone, clone = pcall(function() return template:Clone() end)
+    template.Archivable = prevArch
+    if not okClone or not clone then return nil end
+
+    clone.Name = "GhostUnit_" .. tostring(unitEntry.id or "unit")
+    for _, d in ipairs(clone:GetDescendants()) do
+        if d:IsA("BaseScript") or d:IsA("Sound") or d:IsA("BillboardGui") or d:IsA("SurfaceGui")
+            or d.Name == "_stats" or d.Name == "_hitbox" then
+            d:Destroy()
+        end
+    end
+
+    local hrp = clone:FindFirstChild("HumanoidRootPart") or clone.PrimaryPart or clone:FindFirstChildWhichIsA("BasePart")
+    if not hrp then
+        clone:Destroy()
+        return nil
+    end
+    clone.PrimaryPart = hrp
+
+    for _, d in ipairs(clone:GetDescendants()) do
+        if d:IsA("BasePart") then
+            d.CanCollide = false
+            d.CanQuery = false
+            d.CanTouch = false
+            d.CastShadow = false
+            d.Massless = true
+            d.Anchored = (d == hrp)
+            if d.Transparency < 1 then
+                d.Transparency = math.clamp(math.max(d.Transparency, 0.45), 0.45, 0.72)
+            end
+        elseif d:IsA("Decal") or d:IsA("Texture") then
+            d.Transparency = math.max(d.Transparency, 0.45)
+        end
+    end
+
+    local hum = clone:FindFirstChildOfClass("Humanoid")
+    if hum then
+        hum.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+        hum.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+        hum.AutoRotate = false
+    end
+
+    local dir = (lookVec and lookVec.Magnitude > 0.05) and lookVec.Unit or Vector3.new(0, 0, -1)
+    clone:PivotTo(CFrame.lookAt(pos, pos + dir, Vector3.new(0, 1, 0)))
+    local okBB, bbCF, bbSize = pcall(function() return clone:GetBoundingBox() end)
+    if okBB and bbCF and bbSize then
+        local bottomY = bbCF.Position.Y - bbSize.Y * 0.5
+        local snapPos = pos + Vector3.new(0, pos.Y - bottomY, 0)
+        clone:PivotTo(CFrame.lookAt(snapPos, snapPos + dir, Vector3.new(0, 1, 0)))
+    end
+
+    local hl = Instance.new("Highlight")
+    hl.Name = "GhostGlow"
+    hl.FillColor = Color3.fromRGB(175, 176, 255)
+    hl.FillTransparency = 0.62
+    hl.OutlineColor = Color3.fromRGB(220, 222, 255)
+    hl.OutlineTransparency = 0.20
+    hl.DepthMode = Enum.HighlightDepthMode.Occluded
+    hl.Parent = clone
+
+    clone.Parent = folder
+
+    local animController = hum or clone:FindFirstChildOfClass("AnimationController")
+    if animController then
+        local animator = animController:FindFirstChildOfClass("Animator")
+        if not animator then
+            animator = Instance.new("Animator")
+            animator.Parent = animController
+        end
+        local idleAnim = Instance.new("Animation")
+        idleAnim.AnimationId = findIdleAnimationId(unitEntry)
+        idleAnim.Parent = animController
+        pcall(function()
+            local track = animator:LoadAnimation(idleAnim)
+            track.Looped = true
+            track:Play()
+        end)
+    end
+
+    return hrp
 end
 
 local function drawRingOutline(parent, center, radius, color)
@@ -1281,18 +1423,28 @@ local function updateNextPlacementVisual(cfg, nextCandidate, yen)
     if not cfg.ShowNextPlacement or not nextCandidate or not nextCandidate.spot then
         if state.nextPreviewSig then
             state.nextPreviewSig = nil
+            state.nextPreviewLabel = nil
             destroyWorkspaceFolder(NEXT_FOLDER_NAME)
         end
         return
     end
     local entry = nextCandidate.unitEntry
-    local pos = nextCandidate.spot.pos
-    local cost = entry.def.cost or 0
-    local sig = string.format("%s_%.1f_%.1f_%d", tostring(entry.id), pos.X, pos.Z, math.floor(yen))
+    local spot = nextCandidate.spot
+    local pos = spot.pos
+    local cost = (entry.def and entry.def.cost) or 0
+    local displayName = tostring((entry.def and entry.def.name) or entry.id or "Unit")
+    local tagText = string.format("%s · %d/%d¥", displayName, math.floor(yen), math.floor(cost))
+    local sig = string.format("%s_%d_%.1f_%.1f", tostring(entry.id), tonumber(entry.slot) or 0, pos.X, pos.Z)
+
     if sig == state.nextPreviewSig and workspace:FindFirstChild(NEXT_FOLDER_NAME) then
+        if state.nextPreviewLabel and state.nextPreviewLabel.Parent then
+            state.nextPreviewLabel.Text = tagText
+        end
         return
     end
+
     state.nextPreviewSig = sig
+    state.nextPreviewLabel = nil
     destroyWorkspaceFolder(NEXT_FOLDER_NAME)
 
     local folder = Instance.new("Folder")
@@ -1302,13 +1454,43 @@ local function updateNextPlacementVisual(cfg, nextCandidate, yen)
     local accent = Color3.fromRGB(175, 176, 255)
     local ring = makeVisualPart(
         folder, "NextRing", accent, 0.45,
-        Vector3.new(0.18, 2.2, 2.2),
-        CFrame.new(pos + Vector3.new(0, 0.15, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+        Vector3.new(0.16, 2.4, 2.4),
+        CFrame.new(pos + Vector3.new(0, 0.14, 0)) * CFrame.Angles(0, 0, math.rad(90)),
         Enum.PartType.Cylinder
     )
-    makeVisualPart(folder, "GhostBody", accent, 0.62, Vector3.new(1.4, 3.0, 1.4), CFrame.new(pos + Vector3.new(0, 1.65, 0)))
-    makeVisualPart(folder, "GhostHead", accent, 0.55, Vector3.new(1.1, 1.1, 1.1), CFrame.new(pos + Vector3.new(0, 3.65, 0)), Enum.PartType.Ball)
-    addFloatingTag(folder, ring, string.format("%s · %d/%d¥", tostring(entry.id or "Unit"), math.floor(yen), math.floor(cost)), accent, 4.7, 152)
+
+    local lookVec = Vector3.new(0, 0, -1)
+    if cfg.FaceRoad and spot.roadPos then
+        local dir = Vector3.new(spot.roadPos.X - pos.X, 0, spot.roadPos.Z - pos.Z)
+        if dir.Magnitude > 0.05 then lookVec = dir.Unit end
+    end
+
+    local ghostRoot = spawnGhostUnitModel(folder, entry, pos, lookVec)
+    if not ghostRoot then
+        makeVisualPart(folder, "FallbackMarker", accent, 0.55, Vector3.new(0.35, 3.2, 0.35), CFrame.new(pos + Vector3.new(0, 1.6, 0)))
+    end
+    state.nextPreviewLabel = addFloatingTag(folder, ghostRoot or ring, tagText, accent, ghostRoot and 3.6 or 4.2, 168)
+end
+
+function AutoPlace.PreviewGhostSlot(slotNum, pos)
+    local core = resolveCore()
+    local cfg = mergeConfig(state.cfg or DEFAULT_CONFIG)
+    cfg.ShowNextPlacement = true
+    local equipped = getEquippedSlots(core, cfg)
+    local target = nil
+    for _, e in ipairs(equipped) do
+        if e.slot == (slotNum or 1) then target = e break end
+    end
+    target = target or equipped[1]
+    if not target then return false, "no_equipped" end
+    local spotPos = pos
+    if not spotPos then
+        local ch = LocalPlayer and LocalPlayer.Character
+        local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+        spotPos = hrp and (hrp.Position + hrp.CFrame.LookVector * 6 - Vector3.new(0, 3, 0)) or Vector3.new(0, 5, 0)
+    end
+    updateNextPlacementVisual(cfg, { unitEntry = target, spot = { pos = spotPos } }, 0)
+    return true, target.id
 end
 
 local function updatePlaceAreaVisual(core, cfg, placed, equipped)

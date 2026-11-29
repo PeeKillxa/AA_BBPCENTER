@@ -31,6 +31,7 @@ local DEFAULT_CONFIG = {
     Enabled = false,
     WebhookUrl = "",
     PingUserId = "",
+    CustomEmojis = "",
     HideUsername = true,
     ShowPortals = true,
     ShowUnits = true,
@@ -211,7 +212,19 @@ local function collectPlayerHeader(cfg)
     return userTag, lvl, xp
 end
 
-local function collectStatsColumn()
+local function parseCustomEmojis(raw)
+    local map = {}
+    if type(raw) ~= "string" or raw == "" then return map end
+    for entry in raw:gmatch("[^,\n;]+") do
+        local k, v = entry:match("^%s*(.-)%s*=%s*(.-)%s*$")
+        if k and v and k ~= "" and v ~= "" then
+            map[k:lower()] = v
+        end
+    end
+    return map
+end
+
+local function collectStatsColumn(emojiMap)
     local sess = getSession()
     local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
     local prof = sess and sess.profile_data
@@ -223,17 +236,24 @@ local function collectStatsColumn()
     local trophies = tonumber(st and readValue(st, "trophies", nil)) or tonumber(prof and prof.trophies) or 0
     local remnants = (tonumber(invNorm.star_remnant) or 0) + (tonumber(invNorm.star_remnant_limited) or 0)
 
+    local em = emojiMap or {}
+    local iGems = em.gems or em.gem or "💎"
+    local iGold = em.gold or "🪙"
+    local iPearls = em.pearls or em.pearl or em.summerpearls or "🐚"
+    local iTrophies = em.trophies or em.trophy or "🏆"
+    local iRemnants = em.remnants or em.remnant or em.star_remnant or "✨"
+
     local lines = {
-        "💎 " .. formatCommas(gems) .. " Gems",
-        "🪙 " .. formatCommas(gold) .. " Gold",
-        "🐚 " .. formatCommas(pearls) .. " Pearls",
-        "🏆 " .. formatCommas(trophies) .. " Trophies",
-        "✨ " .. formatCommas(remnants) .. " Remnants",
+        iGems .. " " .. formatCommas(gems),
+        iGold .. " " .. formatCommas(gold),
+        iPearls .. " " .. formatCommas(pearls),
+        iTrophies .. " " .. formatCommas(trophies),
+        iRemnants .. " " .. formatCommas(remnants),
     }
     return table.concat(lines, "\n")
 end
 
-local function collectPortalsColumn()
+local function collectPortalsColumn(emojiMap)
     local data = loadGameData()
     local sess = getSession()
     local uniqueItems = sess and sess.inventory and sess.inventory.inventory_profile_data and sess.inventory.inventory_profile_data.unique_items
@@ -261,10 +281,12 @@ local function collectPortalsColumn()
         return "None"
     end
 
+    local em = emojiMap or {}
     local out = {}
     for i, r in ipairs(rows) do
         if i <= 12 then
-            table.insert(out, string.format("🌀 %s x%d", r.name, r.count))
+            local icon = em[r.name:lower()] or em.portal or em.portals or "🌀"
+            table.insert(out, string.format("%s %s x%d", icon, r.name, r.count))
         end
     end
     if #rows > 12 then
@@ -343,7 +365,7 @@ local function collectUnitsSection()
         if #slots > 0 then
             local lines = {}
             for _, s in ipairs(slots) do
-                table.insert(lines, string.format("[ Slot %d ] %s (Lv. %d)", s.slot, s.name, s.lvl))
+                table.insert(lines, string.format("[ %d ] %s (Lv. %d)", s.slot, s.name, s.lvl))
             end
             return table.concat(lines, "\n")
         end
@@ -500,10 +522,11 @@ end
 
 function AutoWebhook.BuildPayload(userCfg, resultData, isTest)
     local cfg = mergeConfig(userCfg or state.cfg)
+    local emojiMap = parseCustomEmojis(cfg.CustomEmojis)
     local userTag, lvl, xp = collectPlayerHeader(cfg)
-    local statsText = collectStatsColumn()
+    local statsText = collectStatsColumn(emojiMap)
     local rewardsText, rareDrops = collectRewardsAndRare(resultData, state.bufferedDrops, isTest)
-    local portalsText = cfg.ShowPortals and collectPortalsColumn() or nil
+    local portalsText = cfg.ShowPortals and collectPortalsColumn(emojiMap) or nil
     local unitsText = cfg.ShowUnits and collectUnitsSection() or nil
     local matchText, embedColor = collectMatchResult(resultData, isTest)
 

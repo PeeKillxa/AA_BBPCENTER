@@ -245,6 +245,7 @@ local function makeDefaultWebhookCfg()
         Enabled = false,
         WebhookUrl = "",
         PingUserId = "",
+        CustomEmojis = "",
         HideUsername = true,
         ShowPortals = true,
         ShowUnits = true,
@@ -4068,6 +4069,10 @@ local function buildConfigTab()
     makeTextInputCard(whNotif, "Discord User ID (Ping)", "Optional numeric ID e.g. 123456789012345678",
         function() return webhookCfg.PingUserId end,
         function(v) webhookCfg.PingUserId = v:gsub("%D", "") end,
+        { compact = true })
+    makeTextInputCard(whNotif, "Custom Emojis (Optional)", "Gems=<:gem:id>, Gold=<:gold:id>, Pearls=<:pearl:id>",
+        function() return webhookCfg.CustomEmojis end,
+        function(v) webhookCfg.CustomEmojis = v end,
         { compact = true })
     makeToggle(whNotif, "Ping On Rare / Portal Drop", "Mentions your Discord ID on Secret / Mythic / Portal / Charm drops",
         function() return webhookCfg.PingOnRareDrop end,

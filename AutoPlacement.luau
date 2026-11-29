@@ -27,6 +27,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
+local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -51,6 +52,7 @@ local DEFAULT_CONFIG = {
     FaceRoad = true,
     AutoUpgrade = false,
     UpgradeFarmsFirst = true,
+    SmartFarmUpgrade = false,
     AutoStart = false,
     AutoSkip = false,
     PlaceDelay = 0.35,
@@ -59,9 +61,23 @@ local DEFAULT_CONFIG = {
     SlotLimit = { 6, 6, 6, 6, 6, 6 },
     SlotOrder = { 1, 2, 3, 4, 5, 6 },
     SlotTargetPath = {}, -- Optional per-slot override: [slot] = 0.25
+    SlotLane = {},       -- Optional per-slot lane pin: [slot] = 1..5
+    LanePaths = {},      -- Advanced Lanes: [lane] = 0.0..1.0
+    MapSpots = {},       -- [mapKey] = { x = number, y = number, z = number }
+    UnitSpots = {},      -- [mapKey] = { [slot] = { x = number, y = number, z = number } }
     SlotMaxUpgrade = {}, -- Optional per-slot upgrade cap
     SlotTarget = {},     -- Optional per-slot priority: [slot] = "First"|"Last"|"Strongest"|"Closest"|"Boss"
     NoUpgradeIds = { erwin = true, wendy = true },
+    -- New Auto Play Features
+    PlaceAnywhere = false,
+    StickToPlayers = false,
+    AttackLeakedEnemies = false,
+    LeakAheadPct = 0.08,
+    LeakAttackers = {},  -- [unitId] = true; empty = any attacker
+    AutoUseAbilities = false,
+    AntiPunishments = false,
+    ShowNextPlacement = false,
+    ShowPlaceArea = false,
     -- Auto Buffs (active_attack)
     AutoCommander = false, -- erwin / commander
     AutoWindsong = false,  -- wendy / wenda / windsong
@@ -85,6 +101,8 @@ local BUFF_GROUPS = {
 }
 
 local PREVIEW_FOLDER_NAME = "_AP_PREVIEW_3D"
+local AREA_FOLDER_NAME = "_AP_PLACE_AREA"
+local NEXT_FOLDER_NAME = "_AP_NEXT_PREVIEW"
 
 local state = {
     running = false,
@@ -93,10 +111,22 @@ local state = {
     core = nil,
     spots = nil,
     mapBases = nil,
-    pending = {}, -- { pos = Vector3, expires = number, radius = number, uuid = string }
+    matchStartedAt = 0,
+    pending = {}, -- { pos = Vector3, expires = number, radius = number, uuid = string, id = string }
+    pendingLeakSpawns = {}, -- { pos = Vector3, lane = number, expires = number }
+    leakDeployed = {},      -- [model] = { lane = number, clearSince = number?, uuid = string }
     lastPlaceAt = {},
+    failStreak = {},
+    blockedUntil = {},
     lastVoteStart = 0,
     lastVoteSkip = 0,
+    lastWalkAt = 0,
+    nextWalkGap = 6,
+    lastFarmAction = "place",
+    lastAreaRenderAt = 0,
+    nextPreviewSig = nil,
+    pickConn = nil,
+    pickKeyConn = nil,
     lastBuffAt = setmetatable({}, { __mode = "k" }),
     lastGroupBuffAt = {},
     lastPriorityAt = setmetatable({}, { __mode = "k" }),
@@ -107,29 +137,57 @@ local state = {
     preview3DActive = false,
 }
 
-local function mergeConfig(userCfg)
-    local cfg = {}
-    for k, v in pairs(DEFAULT_CONFIG) do
-        if type(v) == "table" then
-            local copy = {}
-            for sk, sv in pairs(v) do copy[sk] = sv end
-            cfg[k] = copy
-        else
-            cfg[k] = v
-        end
+local function deepCopy(val)
+    if type(val) ~= "table" then return val end
+    local copy = {}
+    for k, v in pairs(val) do
+        copy[k] = deepCopy(v)
     end
+    return copy
+end
+
+local function mergeConfig(userCfg)
+    local cfg = deepCopy(DEFAULT_CONFIG)
     if type(userCfg) == "table" then
         for k, v in pairs(userCfg) do
             if type(v) == "table" and type(cfg[k]) == "table" then
-                local replaced = {}
-                for sk, sv in pairs(v) do replaced[sk] = sv end
-                cfg[k] = replaced
+                cfg[k] = deepCopy(v)
             else
                 cfg[k] = v
             end
         end
     end
     return cfg
+end
+
+function AutoPlace.GetMapKey()
+    local df = workspace:FindFirstChild("_DATA")
+    if df then
+        for _, field in ipairs({ "Level", "MapName", "Map", "World", "CurrentMap" }) do
+            local obj = df:FindFirstChild(field)
+            if obj and obj:IsA("ValueBase") then
+                local s = tostring(obj.Value or ""):match("^%s*(.-)%s*$") or ""
+                if s ~= "" and s ~= "nil" then return s end
+            end
+        end
+    end
+    local mf = workspace:FindFirstChild("_map") or workspace:FindFirstChild("_MAP")
+    if mf then
+        local first = mf:GetChildren()[1]
+        if first and first.Name ~= "" then
+            return mf.Name .. ":" .. first.Name
+        end
+    end
+    return "place_" .. tostring(game.PlaceId)
+end
+
+function AutoPlace.GetLaneCount()
+    if state.spots and state.spots.road and state.spots.road.laneMeta then
+        local n = 0
+        for _ in pairs(state.spots.road.laneMeta) do n += 1 end
+        if n > 0 then return n end
+    end
+    return 1
 end
 
 local function invokeRemote(remote, ...)
@@ -250,7 +308,23 @@ local function getTerrainFolders(core)
     return ground, hill, rawTerrain
 end
 
-local function raycastPlacement(core, origin, dir)
+local function raycastPlacement(core, origin, dir, placeAnywhere)
+    if placeAnywhere then
+        local exclude = {}
+        local uf = workspace:FindFirstChild("_UNITS")
+        if uf then table.insert(exclude, uf) end
+        for _, fName in ipairs({ PREVIEW_FOLDER_NAME, AREA_FOLDER_NAME, NEXT_FOLDER_NAME }) do
+            local f = workspace:FindFirstChild(fName)
+            if f then table.insert(exclude, f) end
+        end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then table.insert(exclude, plr.Character) end
+        end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = exclude
+        return workspace:Raycast(origin, dir, params)
+    end
     if core.PlacementCore and core.PlacementCore._initialized and core.PlacementCore.raycast then
         return core.PlacementCore.raycast(origin, dir)
     end
@@ -265,11 +339,18 @@ local function raycastPlacement(core, origin, dir)
     return workspace:Raycast(origin, dir, params)
 end
 
-local function isValidHit(core, inst, def)
+local function isValidHit(core, inst, def, placeAnywhere)
     if not inst or inst.Name == "_donotplace" then return false, nil end
     local ground, hill = getTerrainFolders(core)
     local onHill = hill and inst:IsDescendantOf(hill) or false
     local onGround = ground and inst:IsDescendantOf(ground) or false
+
+    if placeAnywhere then
+        if def.hill_unit and not onHill then
+            return true, "ground" -- allow placement on map/road even for hill units when PlaceAnywhere is on
+        end
+        return true, onHill and "hill" or "ground"
+    end
 
     if core.PlacementCore and core.PlacementCore.is_valid_raycast_hit then
         if not core.PlacementCore.is_valid_raycast_hit(inst, def) then
@@ -471,16 +552,18 @@ function AutoPlace.ScanMap(cfg)
 
     local list, groundCount, hillCount = {}, 0, 0
     local budgetStart = os.clock()
+    local placeAnywhere = cfg.PlaceAnywhere == true
+    local minOff = placeAnywhere and 0 or (tonumber(cfg.MinRoadOffset) or 3)
 
     for x = gxStart, gxEnd, step do
         for z = gzStart, gzEnd, step do
             local proj = projectPoint(road, x, z)
-            if proj and proj.off <= maxOff and proj.off >= cfg.MinRoadOffset then
-                local hit = raycastPlacement(core, Vector3.new(x, proj.roadY + 60, z), Vector3.new(0, -180, 0))
+            if proj and proj.off <= maxOff and proj.off >= minOff then
+                local hit = raycastPlacement(core, Vector3.new(x, proj.roadY + 60, z), Vector3.new(0, -180, 0), placeAnywhere)
                 if hit and hit.Instance and hit.Instance.Name ~= "_donotplace" then
                     local isHill = hill and hit.Instance:IsDescendantOf(hill) or false
                     local isGround = ground and hit.Instance:IsDescendantOf(ground) or false
-                    if isGround or isHill then
+                    if isGround or isHill or placeAnywhere then
                         local spot = {
                             i = #list + 1,
                             k = proj.lane,
@@ -538,7 +621,8 @@ local function getEquippedSlots(core, cfg)
             local unitId = okRec and type(rec) == "table" and rec.unit_id or nil
             local def = unitId and core.UnitsData[unitId]
             if def then
-                local cap = isUniqueRec(rec) and 1 or (def.spawn_cap or 6)
+                local gameCap = isUniqueRec(rec) and 1 or (def.spawn_cap or 6)
+                local cap = gameCap
                 if cfg.SlotLimit[slotNum] then
                     cap = math.min(cap, cfg.SlotLimit[slotNum])
                 end
@@ -550,6 +634,7 @@ local function getEquippedSlots(core, cfg)
                     def = def,
                     rec = rec,
                     cap = cap,
+                    gameCap = gameCap,
                     isFarm = isFarmDef(def),
                 })
             end
@@ -571,6 +656,7 @@ local function snapshotPlacedUnits(core, cfg)
     local unitsFolder = workspace:FindFirstChild("_UNITS")
     local placed = {}
     local countByUuid = {}
+    local countById = {}
     local countByLane = {}
     local now = os.clock()
 
@@ -579,11 +665,20 @@ local function snapshotPlacedUnits(core, cfg)
             if CollectionService:HasTag(u, "player_units") and not CollectionService:HasTag(u, "minion_units") then
                 local st = u:FindFirstChild("_stats")
                 local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
-                local isMine = plr and (plr.Value == LocalPlayer or tostring(plr.Value) == LocalPlayer.Name)
+                local isMine = plr and (plr.Value == LocalPlayer or tostring(plr.Value) == LocalPlayer.Name) or false
                 local uuidVal = st and st:FindFirstChild("uuid")
                 local uuid = uuidVal and uuidVal.Value or nil
-                if isMine and uuid then
-                    countByUuid[uuid] = (countByUuid[uuid] or 0) + 1
+                local uid = (st and st:FindFirstChild("id") and st.id.Value) or u.Name
+                local udef = uid and core.UnitsData[uid]
+                local farmFlag = (udef and isFarmDef(udef))
+                    or ((tonumber(readStatValue(st, "farm_amount", 0)) or 0) > 0)
+                if isMine then
+                    if uuid then
+                        countByUuid[uuid] = (countByUuid[uuid] or 0) + 1
+                    end
+                    if uid then
+                        countById[uid] = (countById[uid] or 0) + 1
+                    end
                 end
                 local hb = u:FindFirstChild("_hitbox")
                 if hb and hb:IsA("BasePart") then
@@ -592,14 +687,14 @@ local function snapshotPlacedUnits(core, cfg)
                         radius = math.min(cfg.UnitGapMax, math.max(hb.Size.Z * 0.5, cfg.UnitGap * 0.5))
                     end
                     local p = u:GetPivot().Position
-                    local uid = st and st:FindFirstChild("id") and st.id.Value
-                    table.insert(placed, { pos = p, radius = radius, model = u, uuid = uuid, id = uid, isMine = isMine })
-                    local udef = uid and core.UnitsData[uid]
-                    if state.spots and not (udef and isFarmDef(udef)) then
-                        local proj = projectPoint(state.spots.road, p.X, p.Z)
-                        if proj then
-                            countByLane[proj.lane] = (countByLane[proj.lane] or 0) + 1
-                        end
+                    local proj = state.spots and projectPoint(state.spots.road, p.X, p.Z) or nil
+                    local lane = proj and proj.lane or nil
+                    table.insert(placed, {
+                        pos = p, radius = radius, model = u, uuid = uuid, id = uid,
+                        isMine = isMine, isFarm = farmFlag, lane = lane,
+                    })
+                    if isMine and not farmFlag and lane then
+                        countByLane[lane] = (countByLane[lane] or 0) + 1
                     end
                 end
             end
@@ -610,21 +705,28 @@ local function snapshotPlacedUnits(core, cfg)
     for _, pend in ipairs(state.pending) do
         if pend.expires > now then
             table.insert(keptPending, pend)
-            table.insert(placed, { pos = pend.pos, radius = pend.radius })
-            countByUuid[pend.uuid] = (countByUuid[pend.uuid] or 0) + 1
+            table.insert(placed, { pos = pend.pos, radius = pend.radius, isMine = true, isFarm = pend.isFarm })
+            if pend.uuid then
+                countByUuid[pend.uuid] = (countByUuid[pend.uuid] or 0) + 1
+            end
+            if pend.id then
+                countById[pend.id] = (countById[pend.id] or 0) + 1
+            end
         end
     end
     state.pending = keptPending
 
-    return placed, countByUuid, countByLane
+    return placed, countByUuid, countById, countByLane
 end
 
-local function isSpotFree(spot, neededGap, placed)
+local function isSpotFree(spot, neededGap, placed, placeAnywhere)
+    local gapLimit = placeAnywhere and math.min(neededGap, 0.85) or neededGap
     local sx, sy, sz = spot.pos.X, spot.pos.Y, spot.pos.Z
     for _, other in ipairs(placed) do
         if math.abs(sy - other.pos.Y) < 4.5 then
             local distXZ = math.sqrt((sx - other.pos.X) ^ 2 + (sz - other.pos.Z) ^ 2)
-            local gap = math.max(neededGap, other.radius)
+            local otherR = placeAnywhere and math.min(other.radius, 0.85) or other.radius
+            local gap = math.max(gapLimit, otherR)
             if distXZ < gap then
                 return false
             end
@@ -645,43 +747,158 @@ local function chooseTargetLane(spots, countByLane)
     return bestLane
 end
 
-function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane)
+local function analyzeOtherPlayerAnchors(placed)
+    local sumByLane, countByLane = {}, {}
+    local anyOther = false
+    for _, u in ipairs(placed) do
+        if not u.isMine and u.model and not u.isFarm then
+            anyOther = true
+            local lane = u.lane or 1
+            sumByLane[lane] = (sumByLane[lane] or Vector3.zero) + u.pos
+            countByLane[lane] = (countByLane[lane] or 0) + 1
+        end
+    end
+    local centroids = {}
+    for lane, total in pairs(sumByLane) do
+        centroids[lane] = total / countByLane[lane]
+    end
+    return centroids, anyOther
+end
+
+local function resolveAnchorForUnit(unitEntry, cfg, ss, placed, countByLane)
+    local mapKey = AutoPlace.GetMapKey()
+    local slot = unitEntry and unitEntry.slot
+    local rawSlotLane = slot and cfg.SlotLane and (cfg.SlotLane[slot] or cfg.SlotLane[tostring(slot)])
+    local forcedLane = rawSlotLane and tonumber(rawSlotLane) or nil
+    if forcedLane and not ss.road.laneMeta[forcedLane] then
+        forcedLane = nil -- Lane not open yet / not on this map = placed like any unit
+    end
+    local targetLane = forcedLane or chooseTargetLane(ss, countByLane or {})
+
+    -- 1. Unit Spot (skips Map Spot, Advanced Lanes, Stick To Players, and Unit Path)
+    local unitSpot = slot and cfg.UnitSpots and cfg.UnitSpots[mapKey]
+        and (cfg.UnitSpots[mapKey][slot] or cfg.UnitSpots[mapKey][tostring(slot)])
+    if type(unitSpot) == "table" and unitSpot.x and unitSpot.y and unitSpot.z then
+        local pt = Vector3.new(unitSpot.x, unitSpot.y, unitSpot.z)
+        local proj = projectPoint(ss.road, pt.X, pt.Z)
+        return {
+            lane = (proj and proj.lane) or targetLane,
+            t = (proj and proj.t) or cfg.TargetPathPos,
+            anchorPt = pt,
+            pointMode = true,
+            lockLane = false,
+            source = "unit_spot",
+        }
+    end
+
+    -- 2. Map Spot (replaces Auto Place Path, Unit Path, and Advanced Lanes)
+    local mapSpot = cfg.MapSpots and cfg.MapSpots[mapKey]
+    if type(mapSpot) == "table" and mapSpot.x and mapSpot.y and mapSpot.z then
+        local pt = Vector3.new(mapSpot.x, mapSpot.y, mapSpot.z)
+        local proj = projectPoint(ss.road, pt.X, pt.Z)
+        return {
+            lane = forcedLane or (proj and proj.lane) or targetLane,
+            t = (proj and proj.t) or cfg.TargetPathPos,
+            anchorPt = pt,
+            pointMode = true,
+            lockLane = forcedLane ~= nil,
+            source = "map_spot",
+        }
+    end
+
+    -- 3. Stick To Players (before Auto Place Path, Unit Path, and Advanced Lanes)
+    if cfg.StickToPlayers then
+        local centroids, anyOther = analyzeOtherPlayerAnchors(placed or {})
+        local multiPlayer = #Players:GetPlayers() > 1
+        if multiPlayer and not anyOther and (os.clock() - (state.matchStartedAt or 0)) < 20 then
+            return { waitPlayers = true, lane = targetLane }
+        end
+        local peerPt = centroids[targetLane]
+        if peerPt then
+            local proj = projectPoint(ss.road, peerPt.X, peerPt.Z)
+            return {
+                lane = targetLane,
+                t = (proj and proj.t) or cfg.TargetPathPos,
+                anchorPt = peerPt,
+                pointMode = true,
+                lockLane = forcedLane ~= nil,
+                source = "stick_players",
+            }
+        end
+    end
+
+    -- 4. Units On A Lane -> Lane %, or Unit's Custom Path -> Advanced Lanes -> Auto Place Path
+    local lanePct = cfg.LanePaths and (cfg.LanePaths[targetLane] or cfg.LanePaths[tostring(targetLane)])
+    local targetT
+    if forcedLane then
+        targetT = lanePct or cfg.TargetPathPos
+    else
+        targetT = (slot and cfg.SlotTargetPath and cfg.SlotTargetPath[slot]) or lanePct or cfg.TargetPathPos
+    end
+    return {
+        lane = targetLane,
+        t = targetT,
+        anchorPt = roadPointAt(ss.road, targetLane, targetT),
+        pointMode = false,
+        lockLane = forcedLane ~= nil,
+        source = forcedLane and "slot_lane" or "path",
+    }
+end
+
+function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane, overrideAnchor)
     cfg = cfg or state.cfg or DEFAULT_CONFIG
     local core = resolveCore()
     local ss = state.spots or AutoPlace.ScanMap(cfg)
     if not ss or #ss.list == 0 then return nil end
 
     local def = unitEntry.def
-    local targetLane = chooseTargetLane(ss, countByLane or {})
-    local targetT = cfg.SlotTargetPath[unitEntry.slot] or cfg.TargetPathPos
-    local anchorPt = roadPointAt(ss.road, targetLane, targetT)
+    local resolved = overrideAnchor or resolveAnchorForUnit(unitEntry, cfg, ss, placed, countByLane)
+    if resolved.waitPlayers then
+        return nil, "waiting_players"
+    end
+
+    local targetLane = resolved.lane
+    local targetT = resolved.t
+    local anchorPt = resolved.anchorPt
+    local placeAnywhere = cfg.PlaceAnywhere == true
 
     local minGap = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap
     local bestSpot, bestScore = nil, math.huge
 
-    local radiiToTry = unitEntry.isFarm and { cfg.SpotMaxWidth, math.huge } or { cfg.AreaRadius, cfg.AreaRadius * 1.75, math.huge }
+    local radiiToTry = unitEntry.isFarm
+        and { cfg.SpotMaxWidth, math.huge }
+        or { cfg.AreaRadius, cfg.AreaRadius * 1.75, math.huge }
+
     for _, searchR in ipairs(radiiToTry) do
         for _, spot in ipairs(ss.list) do
-            if spot.k == targetLane or searchR == math.huge then
-                local validSurface = isValidHit(core, spot.inst, def)
-                if validSurface and isSpotFree(spot, minGap, placed) then
+            local laneOk = (spot.k == targetLane) or (searchR == math.huge and not resolved.lockLane)
+            if laneOk then
+                local validSurface = isValidHit(core, spot.inst, def, placeAnywhere)
+                if validSurface and isSpotFree(spot, minGap, placed, placeAnywhere) then
                     local inRadius = true
-                    if anchorPt and searchR < math.huge then
-                        local dAnchor = math.sqrt((spot.pos.X - anchorPt.X) ^ 2 + (spot.pos.Z - anchorPt.Z) ^ 2)
-                        inRadius = (dAnchor <= searchR)
+                    local dAnchor = 0
+                    if anchorPt then
+                        dAnchor = math.sqrt((spot.pos.X - anchorPt.X) ^ 2 + (spot.pos.Z - anchorPt.Z) ^ 2)
+                        if searchR < math.huge then
+                            inRadius = (dAnchor <= searchR)
+                        end
                     end
 
                     if inRadius then
                         local score
                         if unitEntry.isFarm then
-                            score = -spot.off + math.abs(spot.t - targetT) * 2
+                            score = (resolved.pointMode and dAnchor * 0.4 or 0) - spot.off + math.abs(spot.t - targetT) * 2
                         else
                             local surfacePenalty = 0
                             if def.hybrid_placement then
                                 if cfg.HybridPreferHill and spot.surface ~= "hill" then surfacePenalty = 4
                                 elseif not cfg.HybridPreferHill and spot.surface ~= "ground" then surfacePenalty = 4 end
                             end
-                            score = math.abs(spot.t - targetT) * 120 + spot.off * 1.5 + surfacePenalty
+                            if resolved.pointMode then
+                                score = dAnchor * 2.0 + spot.off * 0.4 + surfacePenalty
+                            else
+                                score = math.abs(spot.t - targetT) * 120 + spot.off * 1.5 + surfacePenalty
+                            end
                         end
 
                         if score < bestScore then
@@ -756,11 +973,13 @@ end
 
 local function stepBuffs(core, cfg, placed)
     if not core.AbilityRF then return end
-    if not (cfg.AutoCommander or cfg.AutoWindsong or cfg.AutoElfy) then return end
+    local wantGroups = cfg.AutoCommander or cfg.AutoWindsong or cfg.AutoElfy
+    if not wantGroups and not cfg.AutoUseAbilities then return end
 
     local now = os.clock()
     local minInterval = math.max(0.25, tonumber(cfg.BuffInterval) or 0.8)
     local stagger = math.max(0, tonumber(cfg.BuffStaggerDelay) or 15.0)
+    local handledModels = {}
 
     for _, grp in ipairs(BUFF_GROUPS) do
         if cfg[grp.key] then
@@ -772,6 +991,7 @@ local function stepBuffs(core, cfg, placed)
                     for _, pat in ipairs(grp.patterns) do
                         if string.find(uid, pat, 1, true) then
                             table.insert(matching, { model = u.model, stats = st })
+                            handledModels[u.model] = true
                             break
                         end
                     end
@@ -799,6 +1019,30 @@ local function stepBuffs(core, cfg, placed)
             end
         end
     end
+
+    if cfg.AutoUseAbilities then
+        for _, u in ipairs(placed) do
+            if u.isMine and u.model and not handledModels[u.model] then
+                local st = u.model:FindFirstChild("_stats")
+                if st then
+                    local activeAtk = tostring(readStatValue(st, "active_attack", ""))
+                    local cd = tonumber(readStatValue(st, "active_attack_cooldown", 0)) or 0
+                    if (activeAtk ~= "" and activeAtk ~= "nil") or cd > 0 then
+                        local lastUnit = state.lastBuffAt[u.model] or -math.huge
+                        if (now - lastUnit) >= math.max(0.5, minInterval) then
+                            local lastCast = tonumber(readStatValue(st, "last_active_cast", -math.huge)) or -math.huge
+                            if cd <= 0 or (tick() - lastCast) >= cd then
+                                state.lastBuffAt[u.model] = now
+                                state.lastAction = "Ability " .. tostring(u.id or u.model.Name)
+                                invokeRemote(core.AbilityRF, u.model)
+                                return
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function stepSellAtWave(core, cfg, placed)
@@ -810,6 +1054,8 @@ local function stepSellAtWave(core, cfg, placed)
 
     if cfg.AutoSellFarmsAtWave and not state.soldFarms and wave >= (tonumber(cfg.SellFarmsWave) or 15) then
         state.soldFarms = true
+        state.failStreak = {}
+        state.blockedUntil = {}
         state.lastAction = "Sell Farms @ W" .. tostring(wave)
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
@@ -826,6 +1072,8 @@ local function stepSellAtWave(core, cfg, placed)
 
     if cfg.AutoSellAllAtWave and not state.soldAll and wave >= (tonumber(cfg.SellAllWave) or 25) then
         state.soldAll = true
+        state.failStreak = {}
+        state.blockedUntil = {}
         state.lastAction = "Sell All @ W" .. tostring(wave)
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
@@ -836,58 +1084,583 @@ local function stepSellAtWave(core, cfg, placed)
     end
 end
 
-local function stepUpgrade(core, cfg, placed)
-    if not cfg.AutoUpgrade or not core.UpgradeRF then return end
+local function collectUpgradeCandidates(core, cfg, placed)
     local yenObj = LocalPlayer:FindFirstChild("_stats") and LocalPlayer._stats:FindFirstChild("resource")
     local yen = yenObj and yenObj.Value or 0
+    local allFarms, allOthers = {}, {}
 
-    local candidates = {}
     for _, u in ipairs(placed) do
         if u.isMine and u.model then
             local st = u.model:FindFirstChild("_stats")
             local id = st and st:FindFirstChild("id") and st.id.Value
             local upg = st and st:FindFirstChild("upgrade") and st.upgrade.Value or 0
             local def = id and core.UnitsData[id]
-            if def and not cfg.NoUpgradeIds[id] and type(def.upgrade) == "table" then
+            if def and not (cfg.NoUpgradeIds and cfg.NoUpgradeIds[id]) and type(def.upgrade) == "table" then
                 local slotMax = cfg.SlotMaxUpgrade and cfg.SlotMaxUpgrade[id]
                 if not slotMax or upg < slotMax then
                     local nextLvl = def.upgrade[upg + 1]
-                    if nextLvl and nextLvl.cost and yen >= nextLvl.cost then
-                        table.insert(candidates, {
+                    if nextLvl and nextLvl.cost then
+                        local entry = {
                             model = u.model,
                             id = id,
                             cost = nextLvl.cost,
                             upg = upg,
                             isFarm = isFarmDef(def),
-                        })
+                            farmAmt = tonumber(def.farm_amount) or 0,
+                        }
+                        if entry.isFarm then
+                            table.insert(allFarms, entry)
+                        else
+                            table.insert(allOthers, entry)
+                        end
                     end
                 end
             end
         end
     end
+    return yen, allFarms, allOthers
+end
 
-    if #candidates == 0 then return end
-    table.sort(candidates, function(a, b)
+local function pickBestFarmUpgrade(cfg, yen, allFarms)
+    if #allFarms == 0 then return nil, false end
+    -- Main farm = highest base payout / lowest upgrade stage
+    table.sort(allFarms, function(a, b)
+        if a.upg ~= b.upg then return a.upg < b.upg end
+        if a.farmAmt ~= b.farmAmt then return a.farmAmt > b.farmAmt end
+        return a.cost > b.cost
+    end)
+    local primary = allFarms[1]
+    if yen >= primary.cost then
+        return primary, true
+    end
+    if cfg.SmartFarmUpgrade then
+        local affordable = {}
+        for _, f in ipairs(allFarms) do
+            if yen >= f.cost then table.insert(affordable, f) end
+        end
+        if #affordable > 0 then
+            table.sort(affordable, function(a, b) return a.cost < b.cost end)
+            return affordable[1], true
+        end
+    end
+    return primary, false
+end
+
+local function stepUpgrade(core, cfg, placed, farmsOnly)
+    if not cfg.AutoUpgrade or not core.UpgradeRF then return false end
+    local yen, allFarms, allOthers = collectUpgradeCandidates(core, cfg, placed)
+
+    if cfg.UpgradeFarmsFirst and #allFarms > 0 then
+        local farmPick, canPay = pickBestFarmUpgrade(cfg, yen, allFarms)
+        if farmPick and canPay then
+            state.lastAction = "Upgrade " .. tostring(farmPick.id)
+            invokeRemote(core.UpgradeRF, farmPick.model)
+            return true
+        end
+        if farmsOnly then
+            return false
+        end
+    end
+
+    if farmsOnly then return false end
+
+    local affordable = {}
+    for _, cand in ipairs(allFarms) do
+        if yen >= cand.cost then table.insert(affordable, cand) end
+    end
+    for _, cand in ipairs(allOthers) do
+        if yen >= cand.cost then table.insert(affordable, cand) end
+    end
+    if #affordable == 0 then return false end
+
+    table.sort(affordable, function(a, b)
         if cfg.UpgradeFarmsFirst and a.isFarm ~= b.isFarm then
             return a.isFarm
         end
         return a.cost < b.cost
     end)
 
-    state.lastAction = "Upgrade " .. tostring(candidates[1].id)
-    invokeRemote(core.UpgradeRF, candidates[1].model)
+    state.lastAction = "Upgrade " .. tostring(affordable[1].id)
+    invokeRemote(core.UpgradeRF, affordable[1].model)
+    return true
 end
 
 --[[
     3D In-World DryRun Preview Markers
     Renders neon rings + BillboardGui tags directly at planned placement spots.
 ]]
-function AutoPlace.ClearPreview3D()
-    state.preview3DActive = false
-    local old = workspace:FindFirstChild(PREVIEW_FOLDER_NAME)
+local function destroyWorkspaceFolder(name)
+    local old = workspace:FindFirstChild(name)
     if old then
         pcall(function() old:Destroy() end)
     end
+end
+
+function AutoPlace.ClearPreview3D()
+    state.preview3DActive = false
+    destroyWorkspaceFolder(PREVIEW_FOLDER_NAME)
+end
+
+function AutoPlace.ClearVisuals()
+    state.nextPreviewSig = nil
+    destroyWorkspaceFolder(NEXT_FOLDER_NAME)
+    destroyWorkspaceFolder(AREA_FOLDER_NAME)
+end
+
+local function makeVisualPart(parent, name, color, transparency, size, cframe, shape)
+    local p = Instance.new("Part")
+    p.Name = name
+    if shape then p.Shape = shape end
+    p.Material = Enum.Material.Neon
+    p.Color = color
+    p.Transparency = transparency
+    p.Anchored = true
+    p.CanCollide = false
+    p.CanQuery = false
+    p.CanTouch = false
+    p.CastShadow = false
+    p.Size = size
+    p.CFrame = cframe
+    p.Parent = parent
+    return p
+end
+
+local function addFloatingTag(parent, adornee, text, accentColor, offsetY, width)
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "Tag"
+    bb.Adornee = adornee
+    bb.Size = UDim2.fromOffset(width or 148, 34)
+    bb.StudsOffset = Vector3.new(0, offsetY or 2.4, 0)
+    bb.AlwaysOnTop = true
+    bb.MaxDistance = 180
+    bb.Parent = parent
+
+    local bg = Instance.new("Frame")
+    bg.Size = UDim2.fromScale(1, 1)
+    bg.BackgroundColor3 = Color3.fromRGB(15, 19, 27)
+    bg.BackgroundTransparency = 0.16
+    bg.BorderSizePixel = 0
+    bg.Parent = bb
+
+    local cr = Instance.new("UICorner")
+    cr.CornerRadius = UDim.new(0, 7)
+    cr.Parent = bg
+
+    local st = Instance.new("UIStroke")
+    st.Color = accentColor
+    st.Thickness = 1.2
+    st.Parent = bg
+
+    local lbl = Instance.new("TextLabel")
+    lbl.BackgroundTransparency = 1
+    lbl.Size = UDim2.new(1, -10, 1, 0)
+    lbl.Position = UDim2.fromOffset(5, 0)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.TextColor3 = Color3.fromRGB(242, 245, 253)
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.Text = text
+    lbl.Parent = bg
+end
+
+local function drawRingOutline(parent, center, radius, color)
+    local segs = 20
+    local chord = 2 * radius * math.sin(math.pi / segs) + 0.12
+    for i = 1, segs do
+        local a0 = ((i - 1) / segs) * math.pi * 2
+        local a1 = (i / segs) * math.pi * 2
+        local mid = (a0 + a1) * 0.5
+        local px = center.X + math.cos(mid) * radius
+        local pz = center.Z + math.sin(mid) * radius
+        local cf = CFrame.new(px, center.Y + 0.2, pz) * CFrame.Angles(0, -mid, 0)
+        makeVisualPart(parent, "RingSeg", color, 0.25, Vector3.new(0.24, 0.16, chord), cf)
+    end
+end
+
+local function updateNextPlacementVisual(cfg, nextCandidate, yen)
+    if not cfg.ShowNextPlacement or not nextCandidate or not nextCandidate.spot then
+        if state.nextPreviewSig then
+            state.nextPreviewSig = nil
+            destroyWorkspaceFolder(NEXT_FOLDER_NAME)
+        end
+        return
+    end
+    local entry = nextCandidate.unitEntry
+    local pos = nextCandidate.spot.pos
+    local cost = entry.def.cost or 0
+    local sig = string.format("%s_%.1f_%.1f_%d", tostring(entry.id), pos.X, pos.Z, math.floor(yen))
+    if sig == state.nextPreviewSig and workspace:FindFirstChild(NEXT_FOLDER_NAME) then
+        return
+    end
+    state.nextPreviewSig = sig
+    destroyWorkspaceFolder(NEXT_FOLDER_NAME)
+
+    local folder = Instance.new("Folder")
+    folder.Name = NEXT_FOLDER_NAME
+    folder.Parent = workspace
+
+    local accent = Color3.fromRGB(175, 176, 255)
+    local ring = makeVisualPart(
+        folder, "NextRing", accent, 0.45,
+        Vector3.new(0.18, 2.2, 2.2),
+        CFrame.new(pos + Vector3.new(0, 0.15, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+        Enum.PartType.Cylinder
+    )
+    makeVisualPart(folder, "GhostBody", accent, 0.62, Vector3.new(1.4, 3.0, 1.4), CFrame.new(pos + Vector3.new(0, 1.65, 0)))
+    makeVisualPart(folder, "GhostHead", accent, 0.55, Vector3.new(1.1, 1.1, 1.1), CFrame.new(pos + Vector3.new(0, 3.65, 0)), Enum.PartType.Ball)
+    addFloatingTag(folder, ring, string.format("%s · %d/%d¥", tostring(entry.id or "Unit"), math.floor(yen), math.floor(cost)), accent, 4.7, 152)
+end
+
+local function updatePlaceAreaVisual(core, cfg, placed, equipped)
+    if not cfg.ShowPlaceArea then
+        if workspace:FindFirstChild(AREA_FOLDER_NAME) then
+            destroyWorkspaceFolder(AREA_FOLDER_NAME)
+        end
+        return
+    end
+    local now = os.clock()
+    if (now - (state.lastAreaRenderAt or 0)) < 0.75 and workspace:FindFirstChild(AREA_FOLDER_NAME) then
+        return
+    end
+    local ss = state.spots
+    if not ss or #ss.list == 0 then return end
+    state.lastAreaRenderAt = now
+    destroyWorkspaceFolder(AREA_FOLDER_NAME)
+
+    local folder = Instance.new("Folder")
+    folder.Name = AREA_FOLDER_NAME
+    folder.Parent = workspace
+
+    local radius = tonumber(cfg.AreaRadius) or 18
+    local pink = Color3.fromRGB(244, 114, 182)
+    local blue = Color3.fromRGB(56, 189, 248)
+    local occupied = Color3.fromRGB(148, 163, 184)
+    local gap = tonumber(cfg.UnitGap) or 1.97
+    local mapKey = AutoPlace.GetMapKey()
+
+    local function drawZone(anchorPt, laneIdx, tagPrefix)
+        if not anchorPt then return end
+        drawRingOutline(folder, anchorPt, radius, pink)
+
+        local inRing, freeCount, freeHills = {}, 0, 0
+        for _, spot in ipairs(ss.list) do
+            if not laneIdx or spot.k == laneIdx then
+                local dXZ = math.sqrt((spot.pos.X - anchorPt.X) ^ 2 + (spot.pos.Z - anchorPt.Z) ^ 2)
+                if dXZ <= radius then
+                    local free = isSpotFree(spot, gap, placed, cfg.PlaceAnywhere == true)
+                    if free then
+                        freeCount += 1
+                        if spot.surface == "hill" then freeHills += 1 end
+                    end
+                    table.insert(inRing, { spot = spot, free = free })
+                end
+            end
+        end
+
+        local dotStride = math.max(1, math.ceil(#inRing / 120))
+        for i = 1, #inRing, dotStride do
+            local item = inRing[i]
+            local col = not item.free and occupied or (item.spot.surface == "hill" and blue or pink)
+            local tr = item.free and 0.28 or 0.78
+            makeVisualPart(
+                folder, "Dot", col, tr,
+                Vector3.new(0.12, 0.75, 0.75),
+                CFrame.new(item.spot.pos + Vector3.new(0, 0.14, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+                Enum.PartType.Cylinder
+            )
+        end
+
+        local marker = makeVisualPart(folder, "Anchor", pink, 1, Vector3.new(0.5, 0.5, 0.5), CFrame.new(anchorPt))
+        addFloatingTag(folder, marker, string.format("%s · %d free", tagPrefix, freeCount), pink, 3.2, 146)
+
+        if freeHills == 0 and laneIdx then
+            local nearHill, nearDist = nil, math.huge
+            for _, spot in ipairs(ss.list) do
+                if spot.k == laneIdx and spot.surface == "hill" and isSpotFree(spot, gap, placed, cfg.PlaceAnywhere == true) then
+                    local dXZ = math.sqrt((spot.pos.X - anchorPt.X) ^ 2 + (spot.pos.Z - anchorPt.Z) ^ 2)
+                    if dXZ < nearDist then
+                        nearDist = dXZ
+                        nearHill = spot
+                    end
+                end
+            end
+            if nearHill then
+                local hPart = makeVisualPart(
+                    folder, "NearestHill", blue, 0.2,
+                    Vector3.new(0.22, 1.8, 1.8),
+                    CFrame.new(nearHill.pos + Vector3.new(0, 0.2, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+                    Enum.PartType.Cylinder
+                )
+                addFloatingTag(folder, hPart, string.format("Nearest hill (%d st)", math.round(nearDist)), blue, 2.6, 150)
+            end
+        end
+    end
+
+    local mapSpot = cfg.MapSpots and cfg.MapSpots[mapKey]
+    if type(mapSpot) == "table" and mapSpot.x then
+        drawZone(Vector3.new(mapSpot.x, mapSpot.y, mapSpot.z), nil, "Map Spot")
+    else
+        local centroids = select(1, analyzeOtherPlayerAnchors(placed))
+        for laneIdx, _ in pairs(ss.road.laneMeta) do
+            local pt = (cfg.StickToPlayers and centroids[laneIdx])
+                or roadPointAt(ss.road, laneIdx, (cfg.LanePaths and cfg.LanePaths[laneIdx]) or cfg.TargetPathPos)
+            drawZone(pt, laneIdx, "Lane " .. tostring(laneIdx))
+        end
+    end
+
+    for _, unitEntry in ipairs(equipped or {}) do
+        local slot = unitEntry.slot
+        local uSpot = cfg.UnitSpots and cfg.UnitSpots[mapKey] and (cfg.UnitSpots[mapKey][slot] or cfg.UnitSpots[mapKey][tostring(slot)])
+        local cPath = cfg.SlotTargetPath and cfg.SlotTargetPath[slot]
+        if type(uSpot) == "table" and uSpot.x then
+            drawZone(Vector3.new(uSpot.x, uSpot.y, uSpot.z), nil, "Slot " .. tostring(slot))
+        elseif cPath ~= nil then
+            local laneIdx = (cfg.SlotLane and cfg.SlotLane[slot]) or 1
+            if not ss.road.laneMeta[laneIdx] then laneIdx = 1 end
+            local pt = roadPointAt(ss.road, laneIdx, cPath)
+            drawZone(pt, laneIdx, "Slot " .. tostring(slot))
+        end
+    end
+end
+
+local function stepAntiPunishments(cfg)
+    if not cfg.AntiPunishments then return end
+    local now = os.clock()
+    if (now - (state.lastWalkAt or 0)) < (state.nextWalkGap or 6) then return end
+    local char = LocalPlayer and LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+    if hum and rootPart and hum.Health > 0 then
+        state.lastWalkAt = now
+        state.nextWalkGap = 4.5 + math.random() * 4.0
+        local angle = math.random() * math.pi * 2
+        local dist = 4 + math.random() * 4
+        local dest = rootPart.Position + Vector3.new(math.cos(angle) * dist, 0, math.sin(angle) * dist)
+        pcall(function() hum:MoveTo(dest) end)
+    end
+end
+
+local function stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, yen)
+    if not cfg.AttackLeakedEnemies or not state.spots then return nil end
+    local uf = workspace:FindFirstChild("_UNITS")
+    if not uf or not core.SpawnRF then return nil end
+    local ss = state.spots
+    local now = os.clock()
+
+    -- Bind recently spawned leak defenders to actual workspace models
+    if #state.pendingLeakSpawns > 0 then
+        local remain = {}
+        for _, ps in ipairs(state.pendingLeakSpawns) do
+            local matched = false
+            for _, u in ipairs(placed) do
+                if u.isMine and u.model and not state.leakDeployed[u.model] then
+                    if (u.pos - ps.pos).Magnitude <= 3.5 then
+                        state.leakDeployed[u.model] = { lane = ps.lane, clearSince = nil }
+                        matched = true
+                        break
+                    end
+                end
+            end
+            if not matched and ps.expires > now then
+                table.insert(remain, ps)
+            end
+        end
+        state.pendingLeakSpawns = remain
+    end
+
+    -- Collect live enemies
+    local enemies = {}
+    for _, mob in ipairs(uf:GetChildren()) do
+        if not CollectionService:HasTag(mob, "player_units") and not CollectionService:HasTag(mob, "minion_units") then
+            local part = mob.PrimaryPart or mob:FindFirstChild("HumanoidRootPart") or mob:FindFirstChildWhichIsA("BasePart")
+            if part then
+                local proj = projectPoint(ss.road, part.Position.X, part.Position.Z)
+                if proj and proj.off <= 14 then
+                    table.insert(enemies, { pos = part.Position, lane = proj.lane, t = proj.t })
+                end
+            end
+        end
+    end
+
+    -- Recall/sell leak defenders if their lane area has been clear for >= 2s
+    for model, info in pairs(state.leakDeployed) do
+        if not model or not model.Parent then
+            state.leakDeployed[model] = nil
+        else
+            local st = model:FindFirstChild("_stats")
+            local range = tonumber(readStatValue(st, "range", 18)) or 18
+            local mPos = model:GetPivot().Position
+            local hasThreat = false
+            for _, en in ipairs(enemies) do
+                if en.lane == info.lane and (en.pos - mPos).Magnitude <= (range + 6) then
+                    hasThreat = true
+                    break
+                end
+            end
+            if hasThreat then
+                info.clearSince = nil
+            else
+                info.clearSince = info.clearSince or now
+                if (now - info.clearSince) >= 2.0 and core.SellRF then
+                    state.leakDeployed[model] = nil
+                    state.lastAction = "Recall Leak Unit"
+                    invokeRemote(core.SellRF, model)
+                    return { action = "leak_recall" }
+                end
+            end
+        end
+    end
+
+    if #enemies == 0 then return nil end
+
+    -- Collect my non-farm attackers and their coverage radius
+    local attackers = {}
+    for _, u in ipairs(placed) do
+        if u.isMine and u.model and not u.isFarm then
+            local st = u.model:FindFirstChild("_stats")
+            local range = tonumber(readStatValue(st, "range", 16)) or 16
+            local spent = tonumber(readStatValue(st, "total_spent", 0)) or 0
+            table.insert(attackers, { model = u.model, id = u.id, pos = u.pos, range = range, spent = spent })
+        end
+    end
+
+    -- Find furthest leaked enemy past our main anchor and uncovered by any attacker
+    local leakedEnemy = nil
+    for _, en in ipairs(enemies) do
+        local laneAnchorT = (cfg.LanePaths and cfg.LanePaths[en.lane]) or cfg.TargetPathPos
+        if en.t > (laneAnchorT + 0.04) then
+            local covered = false
+            for _, att in ipairs(attackers) do
+                if (en.pos - att.pos).Magnitude <= att.range then
+                    covered = true
+                    break
+                end
+            end
+            if not covered and (not leakedEnemy or en.t > leakedEnemy.t) then
+                leakedEnemy = en
+            end
+        end
+    end
+    if not leakedEnemy then return nil end
+
+    local allowList = type(cfg.LeakAttackers) == "table" and next(cfg.LeakAttackers) ~= nil and cfg.LeakAttackers or nil
+    local pickSlot, needSell = nil, nil
+    for _, unitEntry in ipairs(equipped) do
+        if not unitEntry.isFarm and (not allowList or allowList[unitEntry.id]) then
+            local cUuid = countByUuid[unitEntry.uuid] or 0
+            local cId = countById[unitEntry.id] or 0
+            if cUuid < unitEntry.cap and cId < (unitEntry.gameCap or unitEntry.cap) and yen >= (unitEntry.def.cost or 0) then
+                pickSlot = unitEntry
+                break
+            end
+        end
+    end
+
+    if not pickSlot then
+        -- All eligible capped/full -> sell cheapest non-leak attacker so it can move to leak spot next
+        local cheapest = nil
+        for _, att in ipairs(attackers) do
+            if not state.leakDeployed[att.model] and (not allowList or allowList[att.id]) then
+                if not cheapest or att.spent < cheapest.spent then
+                    cheapest = att
+                end
+            end
+        end
+        if cheapest and core.SellRF then
+            state.lastAction = "Move Unit vs Leak"
+            invokeRemote(core.SellRF, cheapest.model)
+            return { action = "leak_sell" }
+        end
+        return nil
+    end
+
+    local leakT = math.clamp(leakedEnemy.t + (tonumber(cfg.LeakAheadPct) or 0.08), 0, 0.98)
+    local overrideAnchor = {
+        lane = leakedEnemy.lane,
+        t = leakT,
+        anchorPt = roadPointAt(ss.road, leakedEnemy.lane, leakT),
+        pointMode = true,
+        lockLane = true,
+        source = "leak",
+    }
+    local spot = AutoPlace.PickBestSpot(pickSlot, cfg, placed, {}, overrideAnchor)
+    if not spot then return nil end
+
+    local lookVec = Vector3.new(0, 0, -1)
+    if spot.roadPos then
+        local dir = Vector3.new(spot.roadPos.X - spot.pos.X, 0, spot.roadPos.Z - spot.pos.Z)
+        if dir.Magnitude > 0.05 then lookVec = dir.Unit end
+    end
+    local spawnCF = CFrame.lookAt(spot.pos, spot.pos + lookVec, Vector3.new(0, 1, 0))
+    local ok, res = invokeRemote(core.SpawnRF, pickSlot.uuid, spawnCF)
+    if ok and res ~= false and type(res) ~= "string" then
+        state.lastAction = "Intercept " .. tostring(pickSlot.id)
+        table.insert(state.pendingLeakSpawns, { pos = spot.pos, lane = leakedEnemy.lane, expires = now + 2.5 })
+        table.insert(state.pending, {
+            uuid = pickSlot.uuid, id = pickSlot.id, pos = spot.pos,
+            radius = cfg.UnitGap, expires = now + 1.5, isFarm = false,
+        })
+        return { action = "leak_spawn", unit = pickSlot.id }
+    end
+    return nil
+end
+
+function AutoPlace.PickSpotFromClick(callback)
+    if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
+    if state.pickKeyConn then pcall(function() state.pickKeyConn:Disconnect() end); state.pickKeyConn = nil end
+
+    local function cancelPick()
+        if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
+        if state.pickKeyConn then pcall(function() state.pickKeyConn:Disconnect() end); state.pickKeyConn = nil end
+    end
+
+    state.pickKeyConn = UserInputService.InputBegan:Connect(function(input)
+        if input.KeyCode == Enum.KeyCode.Escape or input.UserInputType == Enum.UserInputType.MouseButton2 then
+            cancelPick()
+            if callback then callback(nil) end
+        end
+    end)
+
+    -- Delay connecting click by one frame so clicking UI "Pick" button doesn't self-trigger
+    task.defer(function()
+        if not state.pickKeyConn then return end
+        state.pickConn = UserInputService.InputBegan:Connect(function(input, processed)
+            if processed then return end
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+                return
+            end
+            local cam = workspace.CurrentCamera
+            if not cam then return end
+            local ray = cam:ViewportPointToRay(input.Position.X, input.Position.Y)
+            local exclude = {}
+            local uf = workspace:FindFirstChild("_UNITS")
+            if uf then table.insert(exclude, uf) end
+            for _, fName in ipairs({ PREVIEW_FOLDER_NAME, AREA_FOLDER_NAME, NEXT_FOLDER_NAME }) do
+                local f = workspace:FindFirstChild(fName)
+                if f then table.insert(exclude, f) end
+            end
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr.Character then table.insert(exclude, plr.Character) end
+            end
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = exclude
+            local hit = workspace:Raycast(ray.Origin, ray.Direction * 1200, params)
+            if hit then
+                cancelPick()
+                local pos = hit.Position
+                if callback then
+                    callback({
+                        x = math.round(pos.X * 100) / 100,
+                        y = math.round(pos.Y * 100) / 100,
+                        z = math.round(pos.Z * 100) / 100,
+                        mapKey = AutoPlace.GetMapKey(),
+                    })
+                end
+            end
+        end)
+    end)
+    return cancelPick
 end
 
 function AutoPlace.ShowPreview3D(userCfg, existingResult)
@@ -1000,9 +1773,14 @@ function AutoPlace.Step(cfg)
         core = resolveCore()
         state.spots = nil
         if isNewMap then
+            state.matchStartedAt = os.clock()
             state.soldFarms = false
             state.soldAll = false
             state.lastGroupBuffAt = {}
+            state.leakDeployed = {}
+            state.pendingLeakSpawns = {}
+            state.lastFarmAction = "place"
+            state.lastAreaRenderAt = 0
         end
         local ss = AutoPlace.ScanMap(cfg)
         if ss then
@@ -1015,59 +1793,127 @@ function AutoPlace.Step(cfg)
     local dataFolder = workspace:FindFirstChild("_DATA")
     local gameFinished = dataFolder and dataFolder:FindFirstChild("GameFinished")
     if gameFinished and gameFinished.Value then
+        AutoPlace.ClearVisuals()
         state.lastAction = "Game Finished"
         return nil
     end
+
+    stepAntiPunishments(cfg)
 
     local yenObj = LocalPlayer:FindFirstChild("_stats") and LocalPlayer._stats:FindFirstChild("resource")
     local yen = yenObj and yenObj.Value or 0
     local now = os.clock()
 
     local equipped = getEquippedSlots(core, cfg)
-    local placed, countByUuid, countByLane = snapshotPlacedUnits(core, cfg)
+    local placed, countByUuid, countById, countByLane = snapshotPlacedUnits(core, cfg)
 
     stepSellAtWave(core, cfg, placed)
     if state.soldAll then
+        AutoPlace.ClearVisuals()
         return nil
     end
 
     stepBuffs(core, cfg, placed)
     stepTargetPriority(core, cfg, equipped, placed)
 
+    local leakAct = stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, yen)
+    if leakAct then
+        updateNextPlacementVisual(cfg, nil, yen)
+        updatePlaceAreaVisual(core, cfg, placed, equipped)
+        return leakAct
+    end
+
+    local myAttackers = 0
+    for _, u in ipairs(placed) do
+        if u.isMine and u.model and not u.isFarm then
+            myAttackers += 1
+        end
+    end
+    local _, allFarms = collectUpgradeCandidates(core, cfg, placed)
+    local skipNewFarms = false
+    if cfg.AutoUpgrade and cfg.UpgradeFarmsFirst and myAttackers >= 1 and #allFarms > 0 then
+        skipNewFarms = true
+        if state.lastFarmAction ~= "upgrade" then
+            if stepUpgrade(core, cfg, placed, true) then
+                state.lastFarmAction = "upgrade"
+                updatePlaceAreaVisual(core, cfg, placed, equipped)
+                return { action = "upgrade_farm" }
+            end
+        end
+    end
+
+    local nextCandidate = nil
     if cfg.AutoPlace ~= false and core.SpawnRF then
         for _, unitEntry in ipairs(equipped) do
-            if unitEntry.isFarm and not cfg.PlaceFarms then
+            if unitEntry.isFarm and (not cfg.PlaceFarms or skipNewFarms) then
                 continue
             end
-            local currentCount = countByUuid[unitEntry.uuid] or 0
+            local currentByUuid = countByUuid[unitEntry.uuid] or 0
+            local currentById = countById[unitEntry.id] or 0
             local lastT = state.lastPlaceAt[unitEntry.uuid] or 0
-            if currentCount < unitEntry.cap and (now - lastT) >= cfg.PlaceDelay and yen >= (unitEntry.def.cost or 0) then
-                local spot = AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane)
-                if spot then
-                    local lookVec = Vector3.new(0, 0, -1)
-                    if cfg.FaceRoad and spot.roadPos then
-                        local dir = Vector3.new(spot.roadPos.X - spot.pos.X, 0, spot.roadPos.Z - spot.pos.Z)
-                        if dir.Magnitude > 0.05 then lookVec = dir.Unit end
+            local blocked = (state.blockedUntil[unitEntry.uuid] or 0) > now
+                or (unitEntry.id and (state.blockedUntil[unitEntry.id] or 0) > now)
+            if not blocked
+                and currentByUuid < unitEntry.cap
+                and currentById < (unitEntry.gameCap or unitEntry.cap) then
+                local spot, reason = AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane)
+                if reason == "waiting_players" then
+                    state.lastAction = "Waiting for teammates"
+                elseif spot then
+                    local cost = unitEntry.def.cost or 0
+                    if yen < cost then
+                        if not nextCandidate and cfg.ShowNextPlacement then
+                            nextCandidate = { unitEntry = unitEntry, spot = spot }
+                        end
+                    elseif (now - lastT) >= cfg.PlaceDelay then
+                        local lookVec = Vector3.new(0, 0, -1)
+                        if cfg.FaceRoad and spot.roadPos then
+                            local dir = Vector3.new(spot.roadPos.X - spot.pos.X, 0, spot.roadPos.Z - spot.pos.Z)
+                            if dir.Magnitude > 0.05 then lookVec = dir.Unit end
+                        end
+                        local spawnCF = CFrame.lookAt(spot.pos, spot.pos + lookVec, Vector3.new(0, 1, 0))
+                        state.lastPlaceAt[unitEntry.uuid] = now
+                        local ok, res = invokeRemote(core.SpawnRF, unitEntry.uuid, spawnCF)
+                        if ok and res ~= false and type(res) ~= "string" then
+                            state.failStreak[unitEntry.uuid] = nil
+                            state.blockedUntil[unitEntry.uuid] = nil
+                            state.lastFarmAction = "place"
+                            state.lastAction = "Placed " .. tostring(unitEntry.id)
+                            table.insert(state.pending, {
+                                uuid = unitEntry.uuid,
+                                id = unitEntry.id,
+                                pos = spot.pos,
+                                radius = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap,
+                                isFarm = unitEntry.isFarm,
+                                expires = now + 1.5,
+                            })
+                            updateNextPlacementVisual(cfg, nil, yen)
+                            updatePlaceAreaVisual(core, cfg, placed, equipped)
+                            return { action = "spawn", unit = unitEntry.id, pos = spot.pos, off = spot.off, t = spot.t, surface = spot.surface }
+                        else
+                            local streak = (state.failStreak[unitEntry.uuid] or 0) + 1
+                            state.failStreak[unitEntry.uuid] = streak
+                            local errLower = tostring(res or ""):lower()
+                            local isLimitErr = errLower:find("more than", 1, true)
+                                or errLower:find("limit", 1, true)
+                                or errLower:find("max", 1, true)
+                                or errLower:find("cap", 1, true)
+                            local backoff = isLimitErr and 15 or math.min(20, 1.5 * (2 ^ (streak - 1)))
+                            state.blockedUntil[unitEntry.uuid] = now + backoff
+                            if isLimitErr and unitEntry.id then
+                                state.blockedUntil[unitEntry.id] = now + backoff
+                            end
+                            state.lastAction = "Place blocked: " .. tostring(unitEntry.id)
+                        end
                     end
-                    local spawnCF = CFrame.lookAt(spot.pos, spot.pos + lookVec, Vector3.new(0, 1, 0))
-                    state.lastPlaceAt[unitEntry.uuid] = now
-                    local ok, res = invokeRemote(core.SpawnRF, unitEntry.uuid, spawnCF)
-                    if ok and res ~= false then
-                        state.lastAction = "Placed " .. tostring(unitEntry.id)
-                        table.insert(state.pending, {
-                            uuid = unitEntry.uuid,
-                            pos = spot.pos,
-                            radius = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap,
-                            expires = now + 1.5,
-                        })
-                    end
-                    return { action = "spawn", unit = unitEntry.id, pos = spot.pos, off = spot.off, t = spot.t, surface = spot.surface }
                 end
             end
         end
     end
 
-    stepUpgrade(core, cfg, placed)
+    updateNextPlacementVisual(cfg, nextCandidate, yen)
+    updatePlaceAreaVisual(core, cfg, placed, equipped)
+    stepUpgrade(core, cfg, placed, false)
     return nil
 end
 
@@ -1081,15 +1927,22 @@ function AutoPlace.DryRun(userCfg)
     if not ss then return { error = "no_map_spots" } end
 
     local equipped = getEquippedSlots(core, cfg)
-    local simPlaced, simLaneCount, plan = {}, {}, {}
+    local simPlaced, simLaneCount, simCountById, plan = {}, {}, {}, {}
 
     for _, unitEntry in ipairs(equipped) do
         if not (unitEntry.isFarm and not cfg.PlaceFarms) then
+            local maxById = unitEntry.gameCap or unitEntry.cap
             for n = 1, unitEntry.cap do
+                if unitEntry.id and (simCountById[unitEntry.id] or 0) >= maxById then
+                    break
+                end
                 local spot = AutoPlace.PickBestSpot(unitEntry, cfg, simPlaced, simLaneCount)
                 if not spot then break end
                 local r = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap
                 table.insert(simPlaced, { pos = spot.pos, radius = r })
+                if unitEntry.id then
+                    simCountById[unitEntry.id] = (simCountById[unitEntry.id] or 0) + 1
+                end
                 if not unitEntry.isFarm then
                     simLaneCount[spot.k] = (simLaneCount[spot.k] or 0) + 1
                 end
@@ -1127,8 +1980,18 @@ function AutoPlace.SetConfig(userCfg)
         or prev.SpotMaxWidth ~= nextCfg.SpotMaxWidth
         or prev.MinRoadOffset ~= nextCfg.MinRoadOffset
         or prev.CellSize ~= nextCfg.CellSize
+        or prev.PlaceAnywhere ~= nextCfg.PlaceAnywhere
     )
     state.cfg = nextCfg
+    state.lastAreaRenderAt = 0
+    if not nextCfg.ShowNextPlacement and not nextCfg.ShowPlaceArea then
+        AutoPlace.ClearVisuals()
+    elseif not nextCfg.ShowNextPlacement then
+        state.nextPreviewSig = nil
+        destroyWorkspaceFolder(NEXT_FOLDER_NAME)
+    elseif not nextCfg.ShowPlaceArea then
+        destroyWorkspaceFolder(AREA_FOLDER_NAME)
+    end
     if needRescan then
         state.spots = nil
     end
@@ -1156,6 +2019,8 @@ function AutoPlace.Start(userCfg)
     state.spots = nil
     state.mapBases = nil
     state.pending = {}
+    state.failStreak = {}
+    state.blockedUntil = {}
     state.soldFarms = false
     state.soldAll = false
     state.lastGroupBuffAt = {}
@@ -1195,7 +2060,15 @@ end
 
 function AutoPlace.Stop()
     state.running = false
+    state.failStreak = {}
+    state.blockedUntil = {}
+    state.leakDeployed = {}
+    state.pendingLeakSpawns = {}
+    state.lastFarmAction = "place"
     state.lastAction = "Stopped"
+    AutoPlace.ClearVisuals()
+    if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
+    if state.pickKeyConn then pcall(function() state.pickKeyConn:Disconnect() end); state.pickKeyConn = nil end
     if state.thread then
         pcall(task.cancel, state.thread)
         state.thread = nil

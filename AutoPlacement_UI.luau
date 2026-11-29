@@ -96,6 +96,16 @@ local function makeDefaultPlaceCfg()
         SlotTargetPath = {},
         SlotTarget = {},
         NoUpgradeIds = { erwin = true, wendy = true },
+        PlaceAnywhere = false,
+        StickToPlayers = false,
+        AttackLeakedEnemies = false,
+        LeakAheadPct = 0.08,
+        LeakAttackers = {},
+        SmartFarmUpgrade = false,
+        AutoUseAbilities = false,
+        AntiPunishments = false,
+        ShowNextPlacement = false,
+        ShowPlaceArea = false,
         AutoCommander = false,
         AutoWindsong = false,
         AutoElfy = false,
@@ -105,6 +115,10 @@ local function makeDefaultPlaceCfg()
         SellFarmsWave = 15,
         AutoSellAllAtWave = false,
         SellAllWave = 25,
+        LanePaths = {},
+        SlotLane = {},
+        MapSpots = {},
+        UnitSpots = {},
     }
 end
 
@@ -209,12 +223,16 @@ local S = {
     catalog = nil,
     refreshingSlots = false,
     activeGesture = nil,
+    activeDropdown = nil,
     bgThread = nil,
     slotThread = nil,
 }
 
 local connections = {}
 local chipConnections = {}
+local spotRowConnections = {}
+local dropdownRowConnections = {}
+local dropdownSessionConnections = {}
 local tweens = setmetatable({}, { __mode = "k" })
 local repainters = {}
 local slotViews = {}
@@ -439,14 +457,46 @@ local function applyLoadedPayload(decoded)
             if v ~= nil then
                 if k == "SlotEnabled" or k == "SlotLimit" or k == "SlotOrder" then
                     placeCfg[k] = decodeSlotMap(v, defVal, false)
-                elseif k == "SlotTargetPath" or k == "SlotTarget" then
+                elseif k == "SlotTargetPath" or k == "SlotTarget" or k == "SlotLane" then
                     placeCfg[k] = decodeSlotMap(v, nil, true)
-                elseif k == "NoUpgradeIds" and type(v) == "table" then
+                elseif k == "LanePaths" and type(v) == "table" then
+                    local map = {}
+                    for lk, lv in pairs(v) do
+                        local n = tonumber(lk)
+                        if n and n >= 1 and n <= 5 and type(lv) == "number" then
+                            map[n] = lv
+                        end
+                    end
+                    placeCfg.LanePaths = map
+                elseif (k == "NoUpgradeIds" or k == "LeakAttackers") and type(v) == "table" then
                     local map = {}
                     for nk, nv in pairs(v) do
                         if nv == true then map[tostring(nk)] = true end
                     end
-                    placeCfg.NoUpgradeIds = map
+                    placeCfg[k] = map
+                elseif k == "MapSpots" and type(v) == "table" then
+                    local map = {}
+                    for mk, mv in pairs(v) do
+                        if type(mv) == "table" and tonumber(mv.x) and tonumber(mv.y) and tonumber(mv.z) then
+                            map[tostring(mk)] = { x = tonumber(mv.x), y = tonumber(mv.y), z = tonumber(mv.z) }
+                        end
+                    end
+                    placeCfg.MapSpots = map
+                elseif k == "UnitSpots" and type(v) == "table" then
+                    local map = {}
+                    for mk, slotsTbl in pairs(v) do
+                        if type(slotsTbl) == "table" then
+                            local smap = {}
+                            for sk, sv in pairs(slotsTbl) do
+                                local n = tonumber(sk)
+                                if n and n >= 1 and n <= 6 and type(sv) == "table" and tonumber(sv.x) and tonumber(sv.y) and tonumber(sv.z) then
+                                    smap[n] = { x = tonumber(sv.x), y = tonumber(sv.y), z = tonumber(sv.z) }
+                                end
+                            end
+                            if next(smap) ~= nil then map[tostring(mk)] = smap end
+                        end
+                    end
+                    placeCfg.UnitSpots = map
                 elseif type(v) == type(defVal) then
                     placeCfg[k] = v
                 end
@@ -493,6 +543,13 @@ local function saveConfigToDisk(profileOverride)
     placeOut.SlotOrder = encodeSlotMap(placeCfg.SlotOrder)
     placeOut.SlotTargetPath = encodeSlotMap(placeCfg.SlotTargetPath)
     placeOut.SlotTarget = encodeSlotMap(placeCfg.SlotTarget)
+    placeOut.SlotLane = encodeSlotMap(placeCfg.SlotLane)
+    placeOut.LanePaths = encodeSlotMap(placeCfg.LanePaths)
+    local unitSpotsOut = {}
+    for mk, slotsTbl in pairs(placeCfg.UnitSpots or {}) do
+        unitSpotsOut[tostring(mk)] = encodeSlotMap(slotsTbl)
+    end
+    placeOut.UnitSpots = unitSpotsOut
 
     local payload = {
         version = 3,
@@ -641,11 +698,308 @@ UI.footerHint = label(footer, "Ready", { 11, 0, 1, -22, 1, 0 }, 12, C.muted)
 UI.footerHint.Name = "Feedback"
 UI.footerHint.TextWrapped = true
 
-UI.pill = button(root, "Open BBP Center", UDim2.new(1, -145, 0.55, 0), UDim2.fromOffset(133, 40), C.purple, C.onAccent, 12)
+UI.pill = button(root, "Open BBP Center", UDim2.new(0.5, -68, 0, 12), UDim2.fromOffset(136, 40), C.purple, C.onAccent, 12)
 UI.pill.Name = "OpenHub"
 UI.pill.Visible = false
 stroke(UI.pill, C.focus)
 local pillScale = new("UIScale", { Name = "LauncherScale" }, UI.pill)
+
+-- Floating Searchable Dropdown Overlay (rendered on ScreenGui root to avoid clipping)
+local dropdownBackdrop = new("TextButton", {
+    Name = "DropdownBackdrop",
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Size = UDim2.fromScale(1, 1),
+    Text = "",
+    AutoButtonColor = false,
+    ZIndex = 90,
+    Visible = false,
+}, root)
+
+local dropdownMenu = new("Frame", {
+    Name = "DropdownOverlay",
+    BackgroundColor3 = C.card,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Active = true,
+    ZIndex = 100,
+    Visible = false,
+}, root)
+corner(dropdownMenu, 12)
+stroke(dropdownMenu, C.purple, 1, 0.45)
+local dropdownScale = new("UIScale", { Name = "DropdownScale", Scale = 1 }, dropdownMenu)
+
+local dropdownSearchWrap = new("Frame", {
+    Name = "SearchWrap",
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(8, 8),
+    Size = UDim2.new(1, -16, 0, 34),
+    ZIndex = 101,
+    Visible = false,
+}, dropdownMenu)
+local dropdownSearch = new("TextBox", {
+    Name = "SearchInput",
+    BackgroundColor3 = C.header,
+    BorderSizePixel = 0,
+    Size = UDim2.fromScale(1, 1),
+    PlaceholderText = "Search…",
+    PlaceholderColor3 = C.dim,
+    Text = "",
+    ClearTextOnFocus = false,
+    TextColor3 = C.text,
+    TextSize = 12,
+    Font = FONT,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 102,
+}, dropdownSearchWrap)
+corner(dropdownSearch, 8)
+local dropdownSearchStroke = stroke(dropdownSearch, C.border)
+new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, dropdownSearch)
+
+local dropdownList = new("ScrollingFrame", {
+    Name = "OptionsList",
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(0, 6),
+    Size = UDim2.new(1, 0, 1, -12),
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = C.border,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+    VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+    CanvasSize = UDim2.fromOffset(0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ZIndex = 101,
+}, dropdownMenu)
+new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, dropdownList)
+new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, dropdownList)
+
+local function clearDropdownRows()
+    for _, conn in ipairs(dropdownRowConnections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(dropdownRowConnections)
+    for _, child in ipairs(dropdownList:GetChildren()) do
+        if not child:IsA("UIListLayout") and not child:IsA("UIPadding") then
+            child:Destroy()
+        end
+    end
+end
+
+local function clearDropdownSession()
+    clearDropdownRows()
+    for _, conn in ipairs(dropdownSessionConnections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(dropdownSessionConnections)
+end
+
+local function closeDropdown(immediate)
+    local active = S.activeDropdown
+    S.activeDropdown = nil
+    clearDropdownSession()
+    if dropdownSearch:IsFocused() then
+        pcall(function() dropdownSearch:ReleaseFocus() end)
+    end
+    if active then
+        if active.chevron and active.chevron.Parent then
+            animate(active.chevron, { Rotation = 0 }, immediate and 0 or 0.16)
+        end
+        if active.outline and active.outline.Parent then
+            animate(active.outline, { Color = C.border }, immediate and 0 or 0.16)
+        end
+    end
+    dropdownBackdrop.Visible = false
+    if immediate or not dropdownMenu.Visible then
+        cancelAnimation(dropdownScale)
+        dropdownMenu.Visible = false
+        dropdownScale.Scale = 1
+        return
+    end
+    animate(dropdownScale, { Scale = 0.96 }, 0.12, function()
+        if not S.activeDropdown then
+            dropdownMenu.Visible = false
+            dropdownScale.Scale = 1
+        end
+    end, Enum.EasingDirection.In)
+end
+
+addConnection(dropdownBackdrop.Activated, function()
+    closeDropdown()
+end)
+addConnection(dropdownSearch.Focused, function()
+    animate(dropdownSearchStroke, { Color = C.focus }, 0.16)
+end)
+addConnection(dropdownSearch.FocusLost, function()
+    animate(dropdownSearchStroke, { Color = C.border }, 0.16)
+end)
+
+local function openDropdown(config)
+    if S.disposed or not config or not config.anchor then return end
+    if S.activeDropdown and S.activeDropdown.anchor == config.anchor then
+        closeDropdown()
+        return
+    end
+    closeDropdown(true)
+
+    local items = config.items or {}
+    local showSearch = config.searchable == true or (config.searchable ~= false and #items >= 7)
+    local maxRows = config.maxVisibleRows or 7
+
+    S.activeDropdown = {
+        anchor = config.anchor,
+        chevron = config.chevron,
+        outline = config.outline,
+    }
+    if config.chevron and config.chevron.Parent then
+        animate(config.chevron, { Rotation = 180 }, 0.18)
+    end
+    if config.outline and config.outline.Parent then
+        animate(config.outline, { Color = C.purple }, 0.18)
+    end
+
+    dropdownSearch.PlaceholderText = config.searchPlaceholder or "Search…"
+    dropdownSearch.Text = ""
+    dropdownSearchWrap.Visible = showSearch
+    local searchOffset = showSearch and 46 or 6
+    dropdownList.Position = UDim2.fromOffset(0, searchOffset)
+    dropdownList.Size = UDim2.new(1, 0, 1, -(searchOffset + 6))
+
+    local anchorPos = config.anchor.AbsolutePosition - root.AbsolutePosition
+    local anchorSize = config.anchor.AbsoluteSize
+    local cam = workspace.CurrentCamera
+    local vp = root.AbsoluteSize
+    if vp.X <= 0 or vp.Y <= 0 then
+        vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    end
+
+    local menuW = math.clamp(math.max(anchorSize.X, config.minWidth or 210), 180, math.max(180, vp.X - 16))
+    local visibleRows = math.max(1, math.min(#items, maxRows))
+    local searchH = showSearch and 44 or 0
+    local maxMenuH = math.min(searchH + visibleRows * 36 + 12, 300)
+
+    local spaceBelow = vp.Y - (anchorPos.Y + anchorSize.Y + 6)
+    local spaceAbove = anchorPos.Y - 6
+    local openUpward = spaceBelow < maxMenuH and spaceAbove > spaceBelow
+    local posX = math.clamp(anchorPos.X + anchorSize.X - menuW, 8, math.max(8, vp.X - menuW - 8))
+
+    local function applyMenuBounds(rowCount)
+        local usedRows = math.max(1, math.min(rowCount, maxRows))
+        local menuH = math.min(searchH + usedRows * 36 + 12, 300)
+        local posY = openUpward
+            and math.max(8, anchorPos.Y - 6 - menuH)
+            or math.min(vp.Y - menuH - 8, anchorPos.Y + anchorSize.Y + 6)
+        dropdownMenu.Position = UDim2.fromOffset(posX, posY)
+        dropdownMenu.Size = UDim2.fromOffset(menuW, menuH)
+    end
+    applyMenuBounds(visibleRows)
+
+    local function renderRows(queryText)
+        clearDropdownRows()
+        local query = tostring(queryText or ""):lower():match("^%s*(.-)%s*$") or ""
+        local filtered = {}
+        for _, item in ipairs(items) do
+            local labelText = tostring(item.label or item.value or "")
+            local metaText = tostring(item.meta or "")
+            if query == ""
+                or labelText:lower():find(query, 1, true)
+                or tostring(item.value or ""):lower():find(query, 1, true)
+                or metaText:lower():find(query, 1, true) then
+                table.insert(filtered, item)
+            end
+        end
+
+        applyMenuBounds(#filtered)
+
+        if #filtered == 0 then
+            local emptyLbl = label(dropdownList, "No matches", { 0, 0, 1, 0, 0, 34 }, 12, C.muted, FONT, Enum.TextXAlignment.Center)
+            emptyLbl.ZIndex = 102
+            dropdownList.CanvasPosition = Vector2.zero
+            return
+        end
+
+        local selectedIndex = nil
+        for idx, item in ipairs(filtered) do
+            local isSelected = item.value == config.selectedValue
+            if isSelected and not selectedIndex then selectedIndex = idx end
+
+            local row = new("TextButton", {
+                Name = "Option" .. idx,
+                BackgroundColor3 = isSelected and C.accentSurface or C.card,
+                BackgroundTransparency = isSelected and 0 or 1,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 34),
+                Text = "",
+                AutoButtonColor = false,
+                LayoutOrder = idx,
+                ZIndex = 102,
+            }, dropdownList)
+            corner(row, 8)
+
+            if isSelected then
+                local bar = new("Frame", {
+                    BackgroundColor3 = C.purple,
+                    BorderSizePixel = 0,
+                    Position = UDim2.fromOffset(4, 8),
+                    Size = UDim2.fromOffset(3, 18),
+                    ZIndex = 103,
+                }, row)
+                corner(bar, 2)
+            end
+
+            local hasMeta = item.meta and tostring(item.meta) ~= ""
+            local rightReserve = (isSelected and 24 or 10) + (hasMeta and 58 or 0)
+            local optLbl = label(row, tostring(item.label or item.value), { isSelected and 14 or 10, 0, 1, -(rightReserve + (isSelected and 14 or 10)), 1, 0 }, 12,
+                isSelected and C.focus or C.text, isSelected and BOLD or FONT)
+            optLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            optLbl.ZIndex = 103
+
+            if hasMeta then
+                local metaLbl = label(row, tostring(item.meta), { 0, 0, 0, 56, 1, 0 }, 11, C.muted, FONT, Enum.TextXAlignment.Right)
+                metaLbl.Position = UDim2.new(1, -(isSelected and 78 or 64), 0, 0)
+                metaLbl.ZIndex = 103
+            end
+
+            if isSelected then
+                local checkLbl = label(row, "✓", { 0, 0, 0, 20, 1, 0 }, 12, C.purple, BOLD, Enum.TextXAlignment.Center)
+                checkLbl.Position = UDim2.new(1, -24, 0, 0)
+                checkLbl.ZIndex = 103
+            end
+
+            if not isSelected then
+                table.insert(dropdownRowConnections, row.MouseEnter:Connect(function()
+                    row.BackgroundColor3 = C.raised
+                    row.BackgroundTransparency = 0
+                end))
+                table.insert(dropdownRowConnections, row.MouseLeave:Connect(function()
+                    row.BackgroundTransparency = 1
+                end))
+            end
+
+            table.insert(dropdownRowConnections, row.Activated:Connect(function()
+                closeDropdown(true)
+                if config.onSelect then config.onSelect(item) end
+            end))
+        end
+
+        dropdownList.CanvasPosition = selectedIndex and selectedIndex > maxRows
+            and Vector2.new(0, math.max(0, (selectedIndex - 2) * 36))
+            or Vector2.zero
+    end
+
+    renderRows("")
+    if showSearch then
+        table.insert(dropdownSessionConnections, dropdownSearch:GetPropertyChangedSignal("Text"):Connect(function()
+            if S.activeDropdown and S.activeDropdown.anchor == config.anchor then
+                renderRows(dropdownSearch.Text)
+            end
+        end))
+    end
+
+    dropdownBackdrop.Visible = true
+    dropdownScale.Scale = 0.96
+    dropdownMenu.Visible = true
+    animate(dropdownScale, { Scale = 1 }, 0.14)
+end
 
 local tabTitles = { "Lobby & Join", "Placement", "Match & Buffs", "Unit Slots", "Settings" }
 local compactTitles = { "Lobby", "Place", "Match", "Units", "Settings" }
@@ -801,11 +1155,15 @@ local function shouldPlaceEngineRun()
         or placeCfg.AutoUpgrade == true
         or placeCfg.AutoStart == true
         or placeCfg.AutoSkip == true
+        or placeCfg.AutoUseAbilities == true
         or placeCfg.AutoCommander == true
         or placeCfg.AutoWindsong == true
         or placeCfg.AutoElfy == true
         or placeCfg.AutoSellFarmsAtWave == true
         or placeCfg.AutoSellAllAtWave == true
+        or placeCfg.AntiPunishments == true
+        or placeCfg.ShowNextPlacement == true
+        or placeCfg.ShowPlaceArea == true
 end
 
 local function shouldMainEngineRun()
@@ -964,6 +1322,7 @@ end
 
 addConnection(header.InputBegan, function(input)
     if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    closeDropdown(true)
     local originPos = input.Position
     local start
     capture(input, function(pos)
@@ -1298,7 +1657,29 @@ local function makeStepper(parent, caption, lo, hi, read, write)
     return holder, paint
 end
 
-local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
+local function createChevron(parent, color)
+    local chevron = new("Frame", {
+        Name = "Chevron",
+        BackgroundTransparency = 1,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(1, -16, 0.5, 0),
+        Size = UDim2.fromOffset(18, 18),
+    }, parent)
+    for _, arm in ipairs({ { -2.2, 42 }, { 2.2, -42 } }) do
+        local bar = new("Frame", {
+            BackgroundColor3 = color or C.muted,
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, arm[1], 0.5, 0.5),
+            Size = UDim2.fromOffset(7, 2),
+            Rotation = arm[2],
+        }, chevron)
+        corner(bar, 1)
+    end
+    return chevron
+end
+
+local function makeDropdownCard(parent, title, subtitle, getOptions, getSelected, onSelect, opts)
     opts = opts or {}
     local compact = opts.compact == true
     local card = controlCard(parent, compact and 44 or 91, compact)
@@ -1327,45 +1708,169 @@ local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
         subLbl = label(card, subtitle or "", { 14, 28, 1, -28, 0, 16 }, 11, C.muted)
     end
 
-    local railHeight = compact and 36 or 34
-    local buttonWidth = compact and 32 or 42
-    local valueInset = compact and 35 or 50
-    local rail = new("Frame", {
-        BackgroundColor3 = compact and C.header or C.card, BorderSizePixel = 0,
-        Position = compact and UDim2.new(0.43, 0, 0.5, -railHeight / 2) or UDim2.fromOffset(14, 47),
-        Size = compact and UDim2.new(0.57, -6, 0, railHeight) or UDim2.new(1, -28, 0, railHeight),
+    local triggerHeight = compact and 36 or 34
+    local trigger = new("TextButton", {
+        Name = compact and "Choices" or "Trigger",
+        BackgroundColor3 = compact and C.header or C.card,
+        BorderSizePixel = 0,
+        Position = compact and UDim2.new(0.43, 0, 0.5, -triggerHeight / 2) or UDim2.fromOffset(14, 47),
+        Size = compact and UDim2.new(0.57, -6, 0, triggerHeight) or UDim2.new(1, -28, 0, triggerHeight),
+        Text = "",
+        AutoButtonColor = false,
     }, card)
-    corner(rail, 8)
-    stroke(rail)
-    local buttonSize = UDim2.fromOffset(buttonWidth, railHeight)
-    local prevBtn = controlButton(rail, "‹", UDim2.fromOffset(0, 0), buttonSize, 20)
-    local valLbl = label(rail, tostring(getLabel()), { valueInset, 0, 1, -2 * valueInset, 0, railHeight }, 12, opts.color or C.focus, BOLD, Enum.TextXAlignment.Center)
-    valLbl.TextWrapped = true
-    local nextBtn = controlButton(rail, "›", UDim2.new(1, -buttonWidth, 0, 0), buttonSize, 20)
-    if compact then
-        rail.Name = "Choices"
-        prevBtn.Name = "Previous"
-        nextBtn.Name = "Next"
+    corner(trigger, 8)
+    local outline = stroke(trigger)
+    bindControlFeedback(trigger, outline, compact and C.header or C.card)
+
+    local valLbl = label(trigger, "", { 12, 0, 1, -34, 1, 0 }, 12, opts.color or C.focus, BOLD)
+    valLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    local chevron = createChevron(trigger, C.muted)
+
+    local function resolveLabel(options, selected)
+        for _, item in ipairs(options or {}) do
+            if item.value == selected then
+                return tostring(item.label or item.value)
+            end
+        end
+        if opts.formatSelected then
+            return tostring(opts.formatSelected(selected))
+        end
+        if selected ~= nil and tostring(selected) ~= "" then
+            return tostring(selected)
+        end
+        return opts.placeholder or "Select…"
     end
 
     local function paint()
-        valLbl.Text = tostring(getLabel())
+        valLbl.Text = resolveLabel(getOptions(), getSelected())
     end
+    paint()
     table.insert(repainters, paint)
-    local function stepValue(delta)
-        local previous = valLbl.Text
-        onStep(delta)
-        paint()
-        if valLbl.Text ~= previous then
-            cancelAnimation(valLbl)
-            valLbl.Position = UDim2.fromOffset(valueInset + delta * (compact and 3 or 6), 0)
-            valLbl.TextTransparency = 0.34
-            animate(valLbl, { Position = UDim2.fromOffset(valueInset, 0), TextTransparency = 0 }, 0.24)
-        end
-        if opts.commit ~= false then onConfigCommit() end
+
+    addConnection(trigger.Activated, function()
+        local options = getOptions() or {}
+        openDropdown({
+            anchor = trigger,
+            chevron = chevron,
+            outline = outline,
+            items = options,
+            selectedValue = getSelected(),
+            searchable = opts.searchable,
+            searchPlaceholder = opts.searchPlaceholder or ("Search " .. title:lower() .. "…"),
+            minWidth = opts.minWidth or math.max(trigger.AbsoluteSize.X, 210),
+            maxVisibleRows = opts.maxVisibleRows or 7,
+            onSelect = function(item)
+                if onSelect then onSelect(item) end
+                paint()
+                revealValue(valLbl)
+                if opts.commit ~= false then onConfigCommit() end
+            end,
+        })
+    end)
+
+    return card, paint, subLbl
+end
+
+local function makeSegmentedCard(parent, title, subtitle, options, getSelected, onSelect, opts)
+    opts = opts or {}
+    local card = controlCard(parent, 44, true)
+    card.Name = title
+    card.AutomaticSize = Enum.AutomaticSize.Y
+    local copy = new("Frame", {
+        AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(6, subtitle and subtitle ~= "" and 5 or 12),
+        Size = UDim2.new(0.36, -10, 0, 0),
+    }, card)
+    new("UIPadding", { PaddingBottom = UDim.new(0, 5) }, copy)
+    new("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }, copy)
+    local heading = label(copy, title, { 0, 0, 1, 0, 0, 18 }, 13, C.text, BOLD)
+    local subLbl = label(copy, subtitle or "", { 0, 0, 1, 0, 0, 14 }, 11, C.muted)
+    subLbl.LayoutOrder = 1
+    subLbl.Visible = subLbl.Text ~= ""
+    for _, copyLabel in ipairs({ heading, subLbl }) do
+        copyLabel.AutomaticSize = Enum.AutomaticSize.Y
+        copyLabel.TextWrapped = true
+        copyLabel.TextTruncate = Enum.TextTruncate.None
     end
-    addConnection(prevBtn.Activated, function() stepValue(-1) end)
-    addConnection(nextBtn.Activated, function() stepValue(1) end)
+
+    local rail = new("Frame", {
+        Name = "Choices",
+        BackgroundColor3 = C.header,
+        BorderSizePixel = 0,
+        Position = UDim2.new(0.36, 0, 0.5, -18),
+        Size = UDim2.new(0.64, -6, 0, 36),
+    }, card)
+    corner(rail, 8)
+    stroke(rail)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3), PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 3) }, rail)
+
+    local count = math.max(1, #options)
+    local segmentButtons = {}
+    for idx, opt in ipairs(options) do
+        local optValue = type(opt) == "table" and opt.value or opt
+        local optLabel = type(opt) == "table" and (opt.label or tostring(opt.value)) or tostring(opt)
+        local segBtn = new("TextButton", {
+            Name = tostring(optValue),
+            BackgroundColor3 = C.accentSurface,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Position = UDim2.new((idx - 1) / count, 1, 0, 0),
+            Size = UDim2.new(1 / count, -2, 1, 0),
+            Text = optLabel,
+            TextColor3 = C.muted,
+            TextSize = 10,
+            Font = FONT,
+            AutoButtonColor = false,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, rail)
+        corner(segBtn, 6)
+        local segStroke = stroke(segBtn, C.purple, 1, 1)
+        segmentButtons[idx] = { value = optValue, button = segBtn, outline = segStroke, hovered = false }
+
+        addConnection(segBtn.MouseEnter, function()
+            segmentButtons[idx].hovered = true
+            if getSelected() ~= optValue then
+                animate(segBtn, { BackgroundColor3 = C.raised, BackgroundTransparency = 0 }, 0.14)
+            end
+        end)
+        addConnection(segBtn.MouseLeave, function()
+            segmentButtons[idx].hovered = false
+            if getSelected() ~= optValue then
+                animate(segBtn, { BackgroundTransparency = 1 }, 0.14)
+            end
+        end)
+        addConnection(segBtn.Activated, function()
+            closeDropdown(true)
+            if getSelected() ~= optValue then
+                if onSelect then onSelect(optValue) end
+                if opts.commit ~= false then onConfigCommit() end
+            end
+            for _, entry in ipairs(segmentButtons) do
+                local active = entry.value == getSelected()
+                entry.button.Font = active and BOLD or FONT
+                animate(entry.button, {
+                    BackgroundColor3 = active and C.accentSurface or C.raised,
+                    BackgroundTransparency = active and 0 or (entry.hovered and 0 or 1),
+                    TextColor3 = active and C.focus or C.muted,
+                }, 0.16)
+                animate(entry.outline, { Transparency = active and 0.45 or 1 }, 0.16)
+            end
+        end)
+    end
+
+    local function paint()
+        local current = getSelected()
+        for _, entry in ipairs(segmentButtons) do
+            local active = entry.value == current
+            entry.button.Font = active and BOLD or FONT
+            entry.button.BackgroundColor3 = active and C.accentSurface or C.raised
+            entry.button.BackgroundTransparency = active and 0 or (entry.hovered and 0 or 1)
+            entry.button.TextColor3 = active and C.focus or C.muted
+            entry.outline.Transparency = active and 0.45 or 1
+        end
+    end
+    paint()
+    table.insert(repainters, paint)
     return card, paint, subLbl
 end
 
@@ -1681,8 +2186,16 @@ local function buildMainTab()
         mainStateLbl.Text = where and (where .. "  ·  " .. tostring(status)) or tostring(status)
         local portalsN = (S.catalog and S.catalog.OwnedPortals and #S.catalog.OwnedPortals) or 0
         local mode = mainCfg.ModeKind
+        local overrideId = tostring(mainCfg.LevelId or ""):match("^%s*(.-)%s*$") or ""
         local targetId = (type(check) == "table" and check.levelId) or mainCfg.WorldId or "—"
-        if mode == "Mansion" then
+        if overrideId ~= "" then
+            if mode == "Artifact" then
+                local item = currentWorldEntry()
+                targetId = (item and item.name) or overrideId
+            else
+                targetId = overrideId .. " (override)"
+            end
+        elseif mode == "Mansion" then
             targetId = "Room " .. tostring((mainCfg.JoinLastRoom and type(check) == "table" and check.furthestRoom) or mainCfg.MansionRoom)
         elseif mode == "Portal" then
             targetId = (type(check) == "table" and check.portal and (check.portal.name .. " T" .. tostring(check.portal.tier))) or "Auto-select portal"
@@ -1698,13 +2211,16 @@ local function buildMainTab()
     local join = makeGroup(stageRight, "LobbyBehavior", "Joining")
     local actions = makeGroup(stageRight, "LobbyActions", "Lobby actions")
 
-    makeSelectorCard(target, "Join Mode", nil, function()
-        return modeName(mainCfg.ModeKind)
-    end, function(delta)
-        local idx = 1
-        for i, m in ipairs(MODES) do if m == mainCfg.ModeKind then idx = i break end end
-        idx = ((idx - 1 + delta) % #MODES) + 1
-        mainCfg.ModeKind = MODES[idx]
+    makeDropdownCard(target, "Join Mode", nil, function()
+        local out = {}
+        for _, m in ipairs(MODES) do
+            table.insert(out, { value = m, label = modeName(m) })
+        end
+        return out
+    end, function()
+        return mainCfg.ModeKind
+    end, function(opt)
+        mainCfg.ModeKind = opt.value
         local list = getWorldListForMode()
         if list[1] then
             if mainCfg.ModeKind == "Artifact" then
@@ -1716,57 +2232,83 @@ local function buildMainTab()
         end
         repaintAll()
         UI.refreshMainBanner()
-    end, compact)
+    end, { compact = true, searchable = false, maxVisibleRows = 8 })
     configToggle(target, "Auto Join", "Join the selected activity", "AutoJoin")
 
-    local world = makeSelectorCard(target, "World / Stage", nil, function()
+    local world = makeDropdownCard(target, "World / Stage", nil, function()
+        local out = {}
+        for _, item in ipairs(getWorldListForMode()) do
+            table.insert(out, {
+                value = item.id,
+                label = item.name or tostring(item.id),
+                meta = item.acts and (tostring(item.acts) .. (item.acts == 1 and " act" or " acts")) or nil,
+            })
+        end
+        return out
+    end, function()
         local item = currentWorldEntry()
-        return item and item.name or tostring(mainCfg.WorldId)
-    end, function(delta)
-        local _, idx, list = currentWorldEntry()
-        if #list == 0 then return end
-        idx = ((idx - 1 + delta) % #list) + 1
+        return item and item.id or (mainCfg.ModeKind == "Artifact" and mainCfg.LevelId or mainCfg.WorldId)
+    end, function(opt)
         if mainCfg.ModeKind == "Artifact" then
-            mainCfg.LevelId = list[idx].id
+            mainCfg.LevelId = opt.value
         else
-            mainCfg.WorldId = list[idx].id
+            mainCfg.WorldId = opt.value
             mainCfg.LevelId = ""
         end
+        repaintAll()
         UI.refreshMainBanner()
-    end, compact)
-    local act = makeSelectorCard(target, "Act", nil, function()
-        return "Act " .. tostring(mainCfg.Act)
-    end, function(delta)
+    end, { compact = true, searchable = true, searchPlaceholder = "Search world or stage…" })
+
+    local act = makeDropdownCard(target, "Act", nil, function()
         local item = currentWorldEntry()
         local maxAct = (item and item.acts) or 6
-        mainCfg.Act = math.clamp((tonumber(mainCfg.Act) or 1) + delta, 1, maxAct)
-        UI.refreshMainBanner()
-    end, compact)
-    local room = makeSelectorCard(target, "Room", nil, function()
-        return tostring(mainCfg.MansionRoom)
-    end, function(delta)
-        mainCfg.MansionRoom = math.clamp((tonumber(mainCfg.MansionRoom) or 1) + delta, 1, 200)
-        UI.refreshMainBanner()
-    end, compact)
-    local difficulty = makeSelectorCard(target, "Difficulty", nil, function()
-        return mainCfg.ModeKind == "Mansion" and mainCfg.MansionDifficulty or mainCfg.Difficulty
-    end, function(delta)
-        local cur = mainCfg.ModeKind == "Mansion" and mainCfg.MansionDifficulty or mainCfg.Difficulty
-        local idx = 1
-        for i, d in ipairs(DIFFS) do if d == cur then idx = i break end end
-        idx = ((idx - 1 + delta) % #DIFFS) + 1
-        if mainCfg.ModeKind == "Mansion" then
-            mainCfg.MansionDifficulty = DIFFS[idx]
-        else
-            mainCfg.Difficulty = DIFFS[idx]
+        local out = {}
+        for a = 1, maxAct do
+            table.insert(out, { value = a, label = "Act " .. tostring(a) })
         end
-    end, compact)
+        return out
+    end, function()
+        return tonumber(mainCfg.Act) or 1
+    end, function(opt)
+        mainCfg.Act = opt.value
+        UI.refreshMainBanner()
+    end, { compact = true, searchable = false, minWidth = 170 })
 
-    local latestAct = configToggle(target, "Latest Story Act", nil, "JoinLastAct")
-    local latestRoom = configToggle(target, "Latest Mansion Room", nil, "JoinLastRoom")
+    local room = makeDropdownCard(target, "Room", nil, function()
+        local out = {}
+        for r = 1, 200 do
+            table.insert(out, { value = r, label = "Room " .. tostring(r) })
+        end
+        return out
+    end, function()
+        return tonumber(mainCfg.MansionRoom) or 1
+    end, function(opt)
+        mainCfg.MansionRoom = opt.value
+        UI.refreshMainBanner()
+    end, { compact = true, searchable = true, searchPlaceholder = "Type room # (1-200)…" })
+
+    local difficulty = makeSegmentedCard(target, "Difficulty", nil, DIFFS, function()
+        return mainCfg.ModeKind == "Mansion" and mainCfg.MansionDifficulty or mainCfg.Difficulty
+    end, function(value)
+        if mainCfg.ModeKind == "Mansion" then
+            mainCfg.MansionDifficulty = value
+        else
+            mainCfg.Difficulty = value
+        end
+        UI.refreshMainBanner()
+    end)
+
+    local latestAct = makeToggle(target, "Latest Story Act", nil,
+        function() return mainCfg.JoinLastAct end,
+        function(v) mainCfg.JoinLastAct = v; UI.refreshMainBanner() end,
+        compact)
+    local latestRoom = makeToggle(target, "Latest Mansion Room", nil,
+        function() return mainCfg.JoinLastRoom end,
+        function(v) mainCfg.JoinLastRoom = v; UI.refreshMainBanner() end,
+        compact)
     makeTextInputCard(target, "Level ID Override", "Blank uses the stage selection",
         function() return mainCfg.LevelId end,
-        function(v) mainCfg.LevelId = v end,
+        function(v) mainCfg.LevelId = v; UI.refreshMainBanner() end,
         compact)
 
     configToggle(join, "Auto Start Lobby", nil, "AutoStartLobby")
@@ -1817,11 +2359,19 @@ local function buildMainTab()
     end)
 
     local function tierSelector(parent, title, description, key)
-        makeSelectorCard(parent, title, description, function()
-            return "T" .. tostring(mainCfg[key])
-        end, function(delta)
-            mainCfg[key] = math.clamp((tonumber(mainCfg[key]) or 0) + delta, 0, 25)
-        end, compact)
+        makeDropdownCard(parent, title, description, function()
+            local out = {
+                { value = 0, label = "Any (T0)", meta = description },
+            }
+            for t = 1, 25 do
+                table.insert(out, { value = t, label = "T" .. tostring(t) })
+            end
+            return out
+        end, function()
+            return tonumber(mainCfg[key]) or 0
+        end, function(opt)
+            mainCfg[key] = opt.value
+        end, { compact = true, searchable = true, searchPlaceholder = "Search tier (0-25)…", minWidth = 190 })
     end
 
     local portalsLeft, portalsRight = makeColumns(portals)
@@ -1857,14 +2407,18 @@ end
 -- TAB 2: PLACEMENT
 -- ============================================================================
 local function buildPlacementTab()
-    local layout, rules = makeSectionPages(tabPages[2], { "Layout", "Rules" })
+    local layout, rules, spotsPage = makeSectionPages(tabPages[2], { "Layout", "Rules", "Lanes & Spots" })
     local layoutLeft, layoutRight = makeColumns(layout)
     local area = makeGroup(layoutLeft, "PlacementArea", "Placement area")
+    local visuals = makeGroup(layoutLeft, "PlacementVisuals", "Visuals")
     local spacing = makeGroup(layoutRight, "Spacing", "Spacing")
+    local movement = makeGroup(layoutRight, "MovementSafety", "Safety & Bypass")
+
     local rulesLeft, rulesRight = makeColumns(rules)
     local farms = makeGroup(rulesLeft, "FarmUnits", "Farm units")
-    local positioning = makeGroup(rulesRight, "Positioning", "Positioning")
-    local timing = makeGroup(rulesRight, "PlacementTiming", "Timing")
+    local preview = makeGroup(rulesLeft, "PreviewTools", "Preview")
+    local positioning = makeGroup(rulesLeft, "Positioning", "Positioning")
+    local leaks = makeGroup(rulesRight, "LeaksTeammates", "Leaks & Teammates")
 
     local function slider(parent, title, key, minValue, maxValue, step, formatValue)
         makeSlider(parent, title, minValue, maxValue, step,
@@ -1875,11 +2429,11 @@ local function buildPlacementTab()
             end,
             formatValue, { flat = true, height = 54 })
     end
-    local function rule(parent, title, key, description)
+    local function rule(parent, title, key, description, accent)
         makeToggle(parent, title, description,
             function() return placeCfg[key] end,
             function(value) placeCfg[key] = value end,
-            { compact = true })
+            { compact = true, accent = accent })
     end
 
     makeToggle(area, "Auto Place Units", "Place units automatically",
@@ -1887,21 +2441,278 @@ local function buildPlacementTab()
         function(v) placeCfg.AutoPlace = v end,
         { compact = true })
     slider(area, "Path Position", "TargetPathPos", 0, 1, 0.01, percent)
-    slider(area, "Search Radius", "AreaRadius", 6, 40, 1, function(value)
+    slider(area, "Place Area Size", "AreaRadius", 10, 30, 1, function(value)
         return tostring(math.floor(value)) .. " st"
     end)
     slider(area, "Min. Road Offset", "MinRoadOffset", 1, 8, 0.25, studs)
+
+    rule(visuals, "Show Next Placement", "ShowNextPlacement", "Ghost copy + Yen progress", C.cyan)
+    rule(visuals, "Show Place Area", "ShowPlaceArea", "Rings & spot availability", C.cyan)
+
     slider(spacing, "Spot Step", "SpotStep", 1, 4, 0.5, studs)
     slider(spacing, "Unit Gap", "UnitGap", 1.5, 3.0, 0.01, num2)
     slider(spacing, "Farm Gap", "FarmGap", 2.0, 4.0, 0.05, num2)
+    rule(movement, "Place Anywhere", "PlaceAnywhere", "Allow enemy road & tight spots")
+    rule(movement, "Anti Punishments", "AntiPunishments", "Walk around automatically")
 
     rule(farms, "Place Farms", "PlaceFarms", "Include economy units")
     rule(farms, "Farms Before Attackers", "FarmsBeforeAttackers")
+    local previewRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 38) }, preview)
+    local dryRunBtn = button(previewRow, "Preview spots", UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.text, 12)
+    dryRunBtn.Name = "DryRun"
+    stroke(dryRunBtn)
+    addButtonFeedback(dryRunBtn)
+    local preview3dBtn = button(previewRow, "3D markers", UDim2.new(0.5, 4, 0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.cyan, 12)
+    preview3dBtn.Name = "Preview3D"
+    stroke(preview3dBtn)
+    addButtonFeedback(preview3dBtn)
+    addConnection(dryRunBtn.Activated, function()
+        if AutoPlace and type(AutoPlace.DryRun) == "function" then
+            local ok, res = pcall(AutoPlace.DryRun, placeCfg)
+            if not ok then
+                showMessage("DryRun err: " .. tostring(res))
+            elseif type(res) == "table" and res.error then
+                showMessage("DryRun: " .. tostring(res.error))
+            elseif type(res) == "table" and type(res.plan) == "table" then
+                showMessage(string.format("DryRun: %d planned spot%s", #res.plan, #res.plan == 1 and "" or "s"))
+            else
+                showMessage("DryRun completed")
+            end
+        else
+            showMessage("AutoPlacement unavailable")
+        end
+    end)
+    addConnection(preview3dBtn.Activated, function()
+        if AutoPlace and type(AutoPlace.ShowPreview3D) == "function" then
+            local ok, res = pcall(AutoPlace.ShowPreview3D, placeCfg)
+            if not ok then
+                showMessage("Preview3D err: " .. tostring(res))
+            elseif type(res) == "table" and res.error then
+                showMessage("Preview3D: " .. tostring(res.error))
+            elseif type(res) == "table" and type(res.plan) == "table" then
+                showMessage(string.format("Showing %d 3D marker%s", #res.plan, #res.plan == 1 and "" or "s"))
+            else
+                showMessage("3D markers updated")
+            end
+        else
+            showMessage("AutoPlacement unavailable")
+        end
+    end)
     rule(positioning, "Prefer Hill for Hybrids", "HybridPreferHill")
     rule(positioning, "Face Road", "FaceRoad", "Orient attackers toward the path")
-    slider(timing, "Place Delay", "PlaceDelay", 0.1, 1.5, 0.05, function(value)
+    slider(positioning, "Place Delay", "PlaceDelay", 0.1, 1.5, 0.05, function(value)
         return num2(value) .. "s"
     end)
+
+    rule(leaks, "Stick To Players", "StickToPlayers", "Cluster near teammates per lane")
+    rule(leaks, "Attack Leaked Enemies", "AttackLeakedEnemies", "Intercept enemies past area")
+    slider(leaks, "Leak Ahead %", "LeakAheadPct", 0, 0.30, 0.02, percent)
+    makeTextInputCard(leaks, "Leak Attackers Filter", "Blank uses any attacker (e.g. goku naruto)",
+        function()
+            local keys = {}
+            for k, v in pairs(placeCfg.LeakAttackers or {}) do
+                if v then table.insert(keys, k) end
+            end
+            table.sort(keys)
+            return table.concat(keys, " ")
+        end,
+        function(v)
+            local map = {}
+            for tok in tostring(v or ""):lower():gmatch("[%w_%-]+") do
+                map[tok] = true
+            end
+            placeCfg.LeakAttackers = map
+        end,
+        { compact = true })
+
+    -- Lanes & Spots Page
+    local spotsLeft, spotsRight = makeColumns(spotsPage)
+    local spotPickGroup = makeGroup(spotsLeft, "SpotTargets", "Map Spot & Unit Spots")
+    local savedSpotsGroup = makeGroup(spotsLeft, "SavedSpots", "Saved map & unit spots")
+    local lanesGroup = makeGroup(spotsRight, "AdvancedLanes", "Advanced Lanes (Lane 1–5)")
+
+    local function currentMapKey()
+        if AutoPlace and type(AutoPlace.GetMapKey) == "function" then
+            local ok, mk = pcall(AutoPlace.GetMapKey)
+            if ok and type(mk) == "string" and mk ~= "" then return mk end
+        end
+        return "place_" .. tostring(game.PlaceId)
+    end
+
+    local spotStatusLbl = label(spotPickGroup, "Map: —", { 6, 0, 1, -12, 0, 20 }, 11, C.muted)
+    local laneStatusLbl = label(lanesGroup, "Default uses Auto Place Path %", { 6, 0, 1, -12, 0, 20 }, 11, C.muted)
+
+    local selectedPickSlot = 1
+    local pickMapBtn = button(spotPickGroup, "Pick Map Spot (click ground)", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 36), C.accentSurface, C.purple, 12)
+    pickMapBtn.Name = "PickMapSpot"
+    stroke(pickMapBtn, C.purple, 1, 0.5)
+    addButtonFeedback(pickMapBtn)
+
+    makeDropdownCard(spotPickGroup, "Unit Spot Slot", nil, function()
+        local out = {}
+        for s = 1, 6 do
+            table.insert(out, { value = s, label = "Slot " .. tostring(s) })
+        end
+        return out
+    end, function()
+        return selectedPickSlot
+    end, function(opt)
+        selectedPickSlot = opt.value
+    end, { compact = true, searchable = false, commit = false })
+
+    local pickUnitBtn = button(spotPickGroup, "Pick Unit Spot for Selected Slot", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 36), C.raised, C.cyan, 12)
+    pickUnitBtn.Name = "PickUnitSpot"
+    stroke(pickUnitBtn, C.cyan, 1, 0.6)
+    addButtonFeedback(pickUnitBtn)
+
+    local savedEmptyLbl = label(savedSpotsGroup, "No saved Map Spots or Unit Spots yet", { 6, 0, 1, -12, 0, 24 }, 11, C.muted)
+    local spotRowsHolder = new("Frame", {
+        Name = "SpotRows", BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y,
+        Size = UDim2.new(1, -2, 0, 0),
+    }, savedSpotsGroup)
+    new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, spotRowsHolder)
+
+    local function repaintSpotControls()
+        local mk = currentMapKey()
+        local hasMapSpot = placeCfg.MapSpots and placeCfg.MapSpots[mk] ~= nil
+        spotStatusLbl.Text = hasMapSpot
+            and ("Map: " .. mk .. "  ·  Map Spot active")
+            or ("Map: " .. mk .. "  ·  No Map Spot")
+        spotStatusLbl.TextColor3 = hasMapSpot and C.purple or C.muted
+        laneStatusLbl.Text = hasMapSpot
+            and "Locked on this map (Map Spot overrides lanes)"
+            or "Set % per lane (Default uses Path Position)"
+        laneStatusLbl.TextColor3 = hasMapSpot and C.gold or C.muted
+
+        for _, conn in ipairs(spotRowConnections) do pcall(function() conn:Disconnect() end) end
+        table.clear(spotRowConnections)
+        for _, child in ipairs(spotRowsHolder:GetChildren()) do
+            if not child:IsA("UIListLayout") then child:Destroy() end
+        end
+
+        local entries = {}
+        for mapId, pt in pairs(placeCfg.MapSpots or {}) do
+            if type(pt) == "table" and pt.x then
+                table.insert(entries, {
+                    kind = "map", mapKey = mapId, pt = pt,
+                    title = "Map · " .. tostring(mapId),
+                    detail = string.format("(%.0f, %.0f, %.0f)", pt.x, pt.y, pt.z),
+                })
+            end
+        end
+        for mapId, slotsMap in pairs(placeCfg.UnitSpots or {}) do
+            for s, pt in pairs(slotsMap or {}) do
+                if type(pt) == "table" and pt.x then
+                    table.insert(entries, {
+                        kind = "unit", mapKey = mapId, slot = s, pt = pt,
+                        title = string.format("Slot %s · %s", tostring(s), tostring(mapId)),
+                        detail = string.format("(%.0f, %.0f, %.0f)", pt.x, pt.y, pt.z),
+                    })
+                end
+            end
+        end
+        table.sort(entries, function(a, b) return a.title < b.title end)
+        savedEmptyLbl.Visible = #entries == 0
+
+        for idx, item in ipairs(entries) do
+            local row = controlCard(spotRowsHolder, 38, false)
+            row.LayoutOrder = idx
+            local tLbl = label(row, item.title, { 10, 2, 1, -86, 0, 18 }, 11, item.kind == "map" and C.purple or C.cyan, BOLD)
+            tLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            local dLbl = label(row, item.detail, { 10, 19, 1, -86, 0, 15 }, 10, C.muted)
+            dLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            local delBtn = button(row, "×", UDim2.new(1, -70, 0.5, -13), UDim2.fromOffset(62, 26), C.card, C.muted, 11)
+            stroke(delBtn)
+            local armed = false
+            table.insert(spotRowConnections, delBtn.Activated:Connect(function()
+                if not armed then
+                    armed = true
+                    delBtn.Text = "Confirm ×"
+                    delBtn.TextColor3 = C.red
+                    task.delay(3, function()
+                        if armed and delBtn.Parent then
+                            armed = false
+                            delBtn.Text = "×"
+                            delBtn.TextColor3 = C.muted
+                        end
+                    end)
+                else
+                    if item.kind == "map" then
+                        placeCfg.MapSpots[item.mapKey] = nil
+                    elseif placeCfg.UnitSpots[item.mapKey] then
+                        placeCfg.UnitSpots[item.mapKey][item.slot] = nil
+                        if next(placeCfg.UnitSpots[item.mapKey]) == nil then
+                            placeCfg.UnitSpots[item.mapKey] = nil
+                        end
+                    end
+                    repaintAll()
+                    onConfigCommit()
+                    showMessage("Spot removed")
+                end
+            end))
+        end
+    end
+    repaintSpotControls()
+    table.insert(repainters, repaintSpotControls)
+
+    local function beginSpotPick(kind)
+        if not matchAvailable() then
+            showMessage("Enter a match first to pick ground spots")
+            return
+        end
+        if not AutoPlace or type(AutoPlace.PickSpotFromClick) ~= "function" then
+            showMessage("AutoPlacement picker unavailable")
+            return
+        end
+        UI.pickingSpot = true
+        UI.pill.Size = UDim2.fromOffset(252, 40)
+        UI.pill.Text = kind == "map"
+            and "Click ground: Map Spot (Esc=cancel)"
+            or ("Click ground: Slot " .. tostring(selectedPickSlot) .. " (Esc=cancel)")
+        UI.setVisible(false)
+        AutoPlace.PickSpotFromClick(function(picked)
+            enqueueUiTask(function()
+                UI.pickingSpot = false
+                UI.pill.Size = UDim2.fromOffset(136, 40)
+                UI.pill.Text = "Open BBP Center"
+                UI.setVisible(true)
+                if picked then
+                    local mk = picked.mapKey or currentMapKey()
+                    if kind == "map" then
+                        placeCfg.MapSpots[mk] = { x = picked.x, y = picked.y, z = picked.z }
+                        showMessage("Saved Map Spot for " .. mk)
+                    else
+                        placeCfg.UnitSpots[mk] = placeCfg.UnitSpots[mk] or {}
+                        placeCfg.UnitSpots[mk][selectedPickSlot] = { x = picked.x, y = picked.y, z = picked.z }
+                        showMessage("Saved Slot " .. selectedPickSlot .. " Spot for " .. mk)
+                    end
+                    repaintAll()
+                    onConfigCommit()
+                else
+                    showMessage("Spot pick cancelled")
+                end
+            end)
+        end)
+    end
+    addConnection(pickMapBtn.Activated, function() beginSpotPick("map") end)
+    addConnection(pickUnitBtn.Activated, function() beginSpotPick("unit") end)
+
+    local function laneOptions()
+        local out = { { value = -1, label = "Default", meta = "Global" } }
+        for pct = 0, 100, 5 do
+            table.insert(out, { value = pct / 100, label = tostring(pct) .. "%" })
+        end
+        return out
+    end
+    for laneIdx = 1, 5 do
+        makeDropdownCard(lanesGroup, "Lane " .. tostring(laneIdx), nil, laneOptions, function()
+            local v = placeCfg.LanePaths and placeCfg.LanePaths[laneIdx]
+            return v ~= nil and (math.round(v * 20) / 20) or -1
+        end, function(opt)
+            placeCfg.LanePaths = placeCfg.LanePaths or {}
+            placeCfg.LanePaths[laneIdx] = (opt.value and opt.value >= 0) and opt.value or nil
+        end, { compact = true, searchable = false, minWidth = 170 })
+    end
 end
 
 -- ============================================================================
@@ -1951,7 +2762,8 @@ local function buildMatchTab()
     local checkTiming = makeGroup(upgradesLeft, "AutomationTiming", "Automation timing")
     local exclusions = makeGroup(upgradesRight, "ExcludedUpgrades", "Upgrade exclusions")
     placeToggle(upgradeRules, "Auto Upgrade", "Spend Yen on placed units", "AutoUpgrade")
-    placeToggle(upgradeRules, "Upgrade Farms First", nil, "UpgradeFarmsFirst")
+    placeToggle(upgradeRules, "Upgrade Farms First", "Alternate farm upgrades & attackers", "UpgradeFarmsFirst")
+    placeToggle(upgradeRules, "Smart Farm Upgrade", "Upgrade affordable farms while saving", "SmartFarmUpgrade")
     makeSlider(checkTiming, "Tick Interval", 0.1, 1.0, 0.05,
         function() return placeCfg.TickInterval end,
         function(v) placeCfg.TickInterval = v end,
@@ -2033,6 +2845,7 @@ local function buildMatchTab()
     local buffsLeft, buffsRight = makeColumns(buffs)
     local support = makeGroup(buffsLeft, "SupportUnits", "Auto-cast support buffs")
     local buffTiming = makeGroup(buffsRight, "BuffTiming", "Buff timing")
+    placeToggle(support, "Auto Use Abilities", "Cast active skills on all units", "AutoUseAbilities", C.cyan)
     placeToggle(support, "Commander", "Erwin", "AutoCommander", C.cyan)
     placeToggle(support, "Windsong", "Wendy / Wenda", "AutoWindsong", C.cyan)
     placeToggle(support, "Elfy", "Sylph / evolved Leafa", "AutoElfy", C.cyan)
@@ -2110,7 +2923,7 @@ local function buildSlotsTab()
         summary.Name = "Summary"
         local card = new("Frame", {
             Name = "UnitSlot" .. slot, BackgroundColor3 = C.card, BorderSizePixel = 0,
-            Size = UDim2.new(1, -2, 0, 270),
+            Size = UDim2.new(1, -2, 0, 326),
         }, page)
         corner(card, 11)
         stroke(card)
@@ -2161,36 +2974,119 @@ local function buildSlotsTab()
             function() return placeCfg.SlotLimit[slot] or 6 end,
             function(v) placeCfg.SlotLimit[slot] = v end)
 
-        -- Target Priority Cycle
+        -- Target Priority Dropdown
         local targetLabel = label(card, "Target priority", { 0, 52, 0.5, -18, 0, 17 }, 12, C.muted, BOLD)
         targetLabel.Position = UDim2.new(0.5, 6, 0, 52)
-        local targetBtn = button(card, "Default", UDim2.new(0.5, 6, 0, 73), UDim2.new(0.5, -18, 0, 34), C.raised, C.purple, 12)
-        stroke(targetBtn)
+        local targetBtn = new("TextButton", {
+            Name = "TargetPriority",
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Position = UDim2.new(0.5, 6, 0, 73),
+            Size = UDim2.new(0.5, -18, 0, 34),
+            Text = "",
+            AutoButtonColor = false,
+        }, card)
+        corner(targetBtn, 8)
+        local targetOutline = stroke(targetBtn)
+        bindControlFeedback(targetBtn, targetOutline, C.raised)
+        local targetValLbl = label(targetBtn, "Default", { 12, 0, 1, -34, 1, 0 }, 12, C.text, BOLD)
+        targetValLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        local targetChevron = createChevron(targetBtn, C.muted)
         local function paintTarget()
             local cur = placeCfg.SlotTarget[slot] or "Default"
-            targetBtn.Text = cur .. "  ›"
-            targetBtn.TextColor3 = cur == "Default" and C.text or C.purple
+            targetValLbl.Text = cur
+            targetValLbl.TextColor3 = cur == "Default" and C.text or C.purple
         end
         paintTarget()
         table.insert(repainters, paintTarget)
         addConnection(targetBtn.Activated, function()
-            local cur = placeCfg.SlotTarget[slot] or "Default"
-            local idx = 1
-            for i, t in ipairs(TARGETS) do if t == cur then idx = i break end end
-            idx = (idx % #TARGETS) + 1
-            placeCfg.SlotTarget[slot] = TARGETS[idx] == "Default" and nil or TARGETS[idx]
-            paintTarget()
-            onConfigCommit()
+            local options = {}
+            for _, t in ipairs(TARGETS) do
+                table.insert(options, { value = t, label = t })
+            end
+            openDropdown({
+                anchor = targetBtn,
+                chevron = targetChevron,
+                outline = targetOutline,
+                items = options,
+                selectedValue = placeCfg.SlotTarget[slot] or "Default",
+                searchable = false,
+                minWidth = math.max(targetBtn.AbsoluteSize.X, 180),
+                onSelect = function(opt)
+                    placeCfg.SlotTarget[slot] = opt.value == "Default" and nil or opt.value
+                    paintTarget()
+                    revealValue(targetValLbl)
+                    onConfigCommit()
+                end,
+            })
+        end)
+
+        -- Assigned Lane Dropdown
+        label(card, "Assigned lane", { 12, 186, 0.42, -16, 0, 32 }, 12, C.text, BOLD)
+        local laneBtn = new("TextButton", {
+            Name = "AssignedLane",
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Position = UDim2.new(0.42, 4, 0, 185),
+            Size = UDim2.new(0.58, -16, 0, 34),
+            Text = "",
+            AutoButtonColor = false,
+        }, card)
+        corner(laneBtn, 8)
+        local laneOutline = stroke(laneBtn)
+        bindControlFeedback(laneBtn, laneOutline, C.raised)
+        local laneValLbl = label(laneBtn, "Any", { 12, 0, 1, -34, 1, 0 }, 12, C.text, BOLD)
+        laneValLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        local laneChevron = createChevron(laneBtn, C.muted)
+        local function paintLane()
+            local mk = AutoPlace and type(AutoPlace.GetMapKey) == "function" and select(2, pcall(AutoPlace.GetMapKey)) or nil
+            local hasUnitSpot = mk and placeCfg.UnitSpots and placeCfg.UnitSpots[mk]
+                and (placeCfg.UnitSpots[mk][slot] or placeCfg.UnitSpots[mk][tostring(slot)]) ~= nil
+            local assigned = placeCfg.SlotLane and placeCfg.SlotLane[slot]
+            if hasUnitSpot then
+                laneValLbl.Text = "Locked (Unit Spot)"
+                laneValLbl.TextColor3 = C.gold
+            elseif assigned then
+                laneValLbl.Text = "Lane " .. tostring(assigned)
+                laneValLbl.TextColor3 = C.cyan
+            else
+                laneValLbl.Text = "Any (spread)"
+                laneValLbl.TextColor3 = C.text
+            end
+        end
+        paintLane()
+        table.insert(repainters, paintLane)
+        addConnection(laneBtn.Activated, function()
+            local opts = { { value = 0, label = "Any (spread)" } }
+            for l = 1, 5 do
+                table.insert(opts, { value = l, label = "Lane " .. tostring(l) })
+            end
+            openDropdown({
+                anchor = laneBtn,
+                chevron = laneChevron,
+                outline = laneOutline,
+                items = opts,
+                selectedValue = (placeCfg.SlotLane and placeCfg.SlotLane[slot]) or 0,
+                searchable = false,
+                minWidth = math.max(laneBtn.AbsoluteSize.X, 180),
+                onSelect = function(opt)
+                    placeCfg.SlotLane = placeCfg.SlotLane or {}
+                    placeCfg.SlotLane[slot] = (opt.value and opt.value > 0) and opt.value or nil
+                    repaintAll()
+                    revealValue(laneValLbl)
+                    onConfigCommit()
+                end,
+            })
         end)
 
         -- Custom Path Override
         new("Frame", {
             BackgroundColor3 = C.border, BorderSizePixel = 0,
-            Position = UDim2.fromOffset(12, 183), Size = UDim2.new(1, -24, 0, 1),
+            Position = UDim2.fromOffset(12, 231), Size = UDim2.new(1, -24, 0, 1),
         }, card)
-        local customToggle = button(card, "Custom path off", UDim2.new(1, -127, 0, 193), UDim2.fromOffset(115, 32), C.raised, C.muted, 11)
+        local customToggle = button(card, "Custom path off", UDim2.new(1, -127, 0, 241), UDim2.fromOffset(115, 32), C.raised, C.muted, 11)
         stroke(customToggle)
-        label(card, "Path position", { 12, 193, 1, -145, 0, 32 }, 12, C.text, BOLD)
+        label(card, "Path position", { 12, 241, 1, -145, 0, 32 }, 12, C.text, BOLD)
         local sliderCard, repaintPath = makeSlider(card, "Path position", 0, 1, 0.01,
             function() return placeCfg.SlotTargetPath[slot] end,
             function(v) placeCfg.SlotTargetPath[slot] = v end,
@@ -2203,12 +3099,26 @@ local function buildSlotsTab()
                 fallbackValue = function() return placeCfg.TargetPathPos end,
                 disabledText = function() return "Global " .. percent(placeCfg.TargetPathPos) end,
             })
-        sliderCard.Position = UDim2.fromOffset(0, 220)
+        sliderCard.Position = UDim2.fromOffset(0, 268)
         local function repaintCustom()
+            local mk = AutoPlace and type(AutoPlace.GetMapKey) == "function" and select(2, pcall(AutoPlace.GetMapKey)) or nil
+            local hasUnitSpot = mk and placeCfg.UnitSpots and placeCfg.UnitSpots[mk]
+                and (placeCfg.UnitSpots[mk][slot] or placeCfg.UnitSpots[mk][tostring(slot)]) ~= nil
+            local hasLane = placeCfg.SlotLane and placeCfg.SlotLane[slot] ~= nil
             local enabled = placeCfg.SlotTargetPath[slot] ~= nil
-            customToggle.Text = enabled and "Custom path on" or "Custom path off"
-            customToggle.TextColor3 = enabled and C.purple or C.muted
-            customToggle.BackgroundColor3 = enabled and C.accentSurface or C.raised
+            if hasUnitSpot then
+                customToggle.Text = "Locked (Unit Spot)"
+                customToggle.TextColor3 = C.gold
+                customToggle.BackgroundColor3 = C.raised
+            elseif hasLane then
+                customToggle.Text = "Locked (Lane " .. tostring(placeCfg.SlotLane[slot]) .. ")"
+                customToggle.TextColor3 = C.cyan
+                customToggle.BackgroundColor3 = C.raised
+            else
+                customToggle.Text = enabled and "Custom path on" or "Custom path off"
+                customToggle.TextColor3 = enabled and C.purple or C.muted
+                customToggle.BackgroundColor3 = enabled and C.accentSurface or C.raised
+            end
             repaintPath()
         end
         repaintCustom()
@@ -2278,18 +3188,27 @@ local function buildConfigTab()
     local profiles, startup = makeSectionPages(tabPages[5], { "Profiles", "Startup" })
     local profileSettings = makeGroup(profiles, "ProfileSettings", "Profile settings")
 
-    makeSelectorCard(profileSettings, "Active profile", nil, function()
+    makeDropdownCard(profileSettings, "Active profile", nil, function()
+        local out = {}
+        local canCheck = type(isfile) == "function"
+        for _, p in ipairs(PROFILES) do
+            local saved = canCheck and isfile(configFilePath(p))
+            table.insert(out, {
+                value = p,
+                label = p,
+                meta = saved and "Saved" or nil,
+            })
+        end
+        return out
+    end, function()
         return metaCfg.Profile
-    end, function(delta)
-        local idx = 1
-        for i, p in ipairs(PROFILES) do if p == metaCfg.Profile then idx = i break end end
-        idx = ((idx - 1 + delta) % #PROFILES) + 1
-        metaCfg.Profile = PROFILES[idx]
+    end, function(opt)
+        metaCfg.Profile = opt.value
         local ok = loadConfigFromDisk(metaCfg.Profile)
         repaintAll()
         syncEnginesLive()
         showMessage(ok and ("Loaded " .. metaCfg.Profile) or ("New profile: " .. metaCfg.Profile))
-    end, { compact = true, commit = false })
+    end, { compact = true, searchable = false, commit = false })
 
     local btnRow = new("Frame", { Name = "ProfileActions", BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 44) }, profileSettings)
     local saveBtn = button(btnRow, "Save profile", UDim2.fromOffset(0, 0), UDim2.new(1 / 3, -5, 1, 0), C.purple, C.onAccent, 12)
@@ -2377,6 +3296,7 @@ buildSlotsTab()
 buildConfigTab()
 
 local function selectTab(which)
+    closeDropdown(true)
     local previous = S.currentTab
     S.currentTab = which
     if previous ~= which then
@@ -2415,6 +3335,7 @@ end
 
 local function setVisible(show)
     if S.visible == show then return end
+    if not show then closeDropdown(true) end
     S.visible = show
     main.Interactable = show
     if show then
@@ -2433,15 +3354,50 @@ local function setVisible(show)
         end, Enum.EasingDirection.In)
     end
 end
-addConnection(UI.pill.Activated, function() setVisible(true) end)
+UI.setVisible = setVisible
+local pillDragged = false
+addConnection(UI.pill.InputBegan, function(input)
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    local originPos = input.Position
+    local startPos
+    pillDragged = false
+    capture(input, function(pos)
+        if S.disposed or S.visible then return end
+        local delta = pos - originPos
+        if not startPos then
+            if delta.Magnitude < 6 then return end
+            pillDragged = true
+            startPos = UI.pill.AbsolutePosition - root.AbsolutePosition
+        end
+        local vp = root.AbsoluteSize
+        if vp.X <= 0 or vp.Y <= 0 then
+            local cam = workspace.CurrentCamera
+            vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+        end
+        local x = math.clamp(startPos.X + delta.X, 8, math.max(8, vp.X - UI.pill.AbsoluteSize.X - 8))
+        local y = math.clamp(startPos.Y + delta.Y, 8, math.max(8, vp.Y - UI.pill.AbsoluteSize.Y - 8))
+        UI.pill.Position = UDim2.fromOffset(x, y)
+    end)
+end)
+addConnection(UI.pill.Activated, function()
+    if UI.pickingSpot then return end
+    if pillDragged then
+        pillDragged = false
+        return
+    end
+    setVisible(true)
+end)
 addConnection(UI.hideButton.Activated, function() setVisible(false) end)
 addConnection(UI.minimizeButton.Activated, function()
+    closeDropdown(true)
     S.minimized = not S.minimized
     UI.minimizeButton.Text = S.minimized and "+" or "−"
     layoutWindow(true)
 end)
 addConnection(UserInputService.InputBegan, function(input)
-    if input.KeyCode == Enum.KeyCode.RightControl and not UserInputService:GetFocusedTextBox() then
+    if input.KeyCode == Enum.KeyCode.Escape and S.activeDropdown then
+        closeDropdown()
+    elseif input.KeyCode == Enum.KeyCode.RightControl and not UserInputService:GetFocusedTextBox() then
         setVisible(not S.visible)
     end
 end)
@@ -2545,6 +3501,10 @@ local function cleanup()
     table.clear(connections)
     for _, conn in ipairs(chipConnections) do pcall(function() conn:Disconnect() end) end
     table.clear(chipConnections)
+    for _, conn in ipairs(spotRowConnections) do pcall(function() conn:Disconnect() end) end
+    table.clear(spotRowConnections)
+    clearDropdownSession()
+    S.activeDropdown = nil
     for _, tween in pairs(tweens) do pcall(function() tween:Cancel() end) end
     table.clear(tweens)
     if root then pcall(function() root:Destroy() end) end

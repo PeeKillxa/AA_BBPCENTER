@@ -137,6 +137,7 @@ local SRC_PLACE = [====[
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local CollectionService = game:GetService("CollectionService")
+local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 
@@ -161,6 +162,7 @@ local DEFAULT_CONFIG = {
     FaceRoad = true,
     AutoUpgrade = false,
     UpgradeFarmsFirst = true,
+    SmartFarmUpgrade = false,
     AutoStart = false,
     AutoSkip = false,
     PlaceDelay = 0.35,
@@ -169,9 +171,23 @@ local DEFAULT_CONFIG = {
     SlotLimit = { 6, 6, 6, 6, 6, 6 },
     SlotOrder = { 1, 2, 3, 4, 5, 6 },
     SlotTargetPath = {}, -- Optional per-slot override: [slot] = 0.25
+    SlotLane = {},       -- Optional per-slot lane pin: [slot] = 1..5
+    LanePaths = {},      -- Advanced Lanes: [lane] = 0.0..1.0
+    MapSpots = {},       -- [mapKey] = { x = number, y = number, z = number }
+    UnitSpots = {},      -- [mapKey] = { [slot] = { x = number, y = number, z = number } }
     SlotMaxUpgrade = {}, -- Optional per-slot upgrade cap
     SlotTarget = {},     -- Optional per-slot priority: [slot] = "First"|"Last"|"Strongest"|"Closest"|"Boss"
     NoUpgradeIds = { erwin = true, wendy = true },
+    -- New Auto Play Features
+    PlaceAnywhere = false,
+    StickToPlayers = false,
+    AttackLeakedEnemies = false,
+    LeakAheadPct = 0.08,
+    LeakAttackers = {},  -- [unitId] = true; empty = any attacker
+    AutoUseAbilities = false,
+    AntiPunishments = false,
+    ShowNextPlacement = false,
+    ShowPlaceArea = false,
     -- Auto Buffs (active_attack)
     AutoCommander = false, -- erwin / commander
     AutoWindsong = false,  -- wendy / wenda / windsong
@@ -195,6 +211,8 @@ local BUFF_GROUPS = {
 }
 
 local PREVIEW_FOLDER_NAME = "_AP_PREVIEW_3D"
+local AREA_FOLDER_NAME = "_AP_PLACE_AREA"
+local NEXT_FOLDER_NAME = "_AP_NEXT_PREVIEW"
 
 local state = {
     running = false,
@@ -203,10 +221,22 @@ local state = {
     core = nil,
     spots = nil,
     mapBases = nil,
-    pending = {}, -- { pos = Vector3, expires = number, radius = number, uuid = string }
+    matchStartedAt = 0,
+    pending = {}, -- { pos = Vector3, expires = number, radius = number, uuid = string, id = string }
+    pendingLeakSpawns = {}, -- { pos = Vector3, lane = number, expires = number }
+    leakDeployed = {},      -- [model] = { lane = number, clearSince = number?, uuid = string }
     lastPlaceAt = {},
+    failStreak = {},
+    blockedUntil = {},
     lastVoteStart = 0,
     lastVoteSkip = 0,
+    lastWalkAt = 0,
+    nextWalkGap = 6,
+    lastFarmAction = "place",
+    lastAreaRenderAt = 0,
+    nextPreviewSig = nil,
+    pickConn = nil,
+    pickKeyConn = nil,
     lastBuffAt = setmetatable({}, { __mode = "k" }),
     lastGroupBuffAt = {},
     lastPriorityAt = setmetatable({}, { __mode = "k" }),
@@ -217,29 +247,57 @@ local state = {
     preview3DActive = false,
 }
 
-local function mergeConfig(userCfg)
-    local cfg = {}
-    for k, v in pairs(DEFAULT_CONFIG) do
-        if type(v) == "table" then
-            local copy = {}
-            for sk, sv in pairs(v) do copy[sk] = sv end
-            cfg[k] = copy
-        else
-            cfg[k] = v
-        end
+local function deepCopy(val)
+    if type(val) ~= "table" then return val end
+    local copy = {}
+    for k, v in pairs(val) do
+        copy[k] = deepCopy(v)
     end
+    return copy
+end
+
+local function mergeConfig(userCfg)
+    local cfg = deepCopy(DEFAULT_CONFIG)
     if type(userCfg) == "table" then
         for k, v in pairs(userCfg) do
             if type(v) == "table" and type(cfg[k]) == "table" then
-                local replaced = {}
-                for sk, sv in pairs(v) do replaced[sk] = sv end
-                cfg[k] = replaced
+                cfg[k] = deepCopy(v)
             else
                 cfg[k] = v
             end
         end
     end
     return cfg
+end
+
+function AutoPlace.GetMapKey()
+    local df = workspace:FindFirstChild("_DATA")
+    if df then
+        for _, field in ipairs({ "Level", "MapName", "Map", "World", "CurrentMap" }) do
+            local obj = df:FindFirstChild(field)
+            if obj and obj:IsA("ValueBase") then
+                local s = tostring(obj.Value or ""):match("^%s*(.-)%s*$") or ""
+                if s ~= "" and s ~= "nil" then return s end
+            end
+        end
+    end
+    local mf = workspace:FindFirstChild("_map") or workspace:FindFirstChild("_MAP")
+    if mf then
+        local first = mf:GetChildren()[1]
+        if first and first.Name ~= "" then
+            return mf.Name .. ":" .. first.Name
+        end
+    end
+    return "place_" .. tostring(game.PlaceId)
+end
+
+function AutoPlace.GetLaneCount()
+    if state.spots and state.spots.road and state.spots.road.laneMeta then
+        local n = 0
+        for _ in pairs(state.spots.road.laneMeta) do n += 1 end
+        if n > 0 then return n end
+    end
+    return 1
 end
 
 local function invokeRemote(remote, ...)
@@ -360,7 +418,23 @@ local function getTerrainFolders(core)
     return ground, hill, rawTerrain
 end
 
-local function raycastPlacement(core, origin, dir)
+local function raycastPlacement(core, origin, dir, placeAnywhere)
+    if placeAnywhere then
+        local exclude = {}
+        local uf = workspace:FindFirstChild("_UNITS")
+        if uf then table.insert(exclude, uf) end
+        for _, fName in ipairs({ PREVIEW_FOLDER_NAME, AREA_FOLDER_NAME, NEXT_FOLDER_NAME }) do
+            local f = workspace:FindFirstChild(fName)
+            if f then table.insert(exclude, f) end
+        end
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr.Character then table.insert(exclude, plr.Character) end
+        end
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        params.FilterDescendantsInstances = exclude
+        return workspace:Raycast(origin, dir, params)
+    end
     if core.PlacementCore and core.PlacementCore._initialized and core.PlacementCore.raycast then
         return core.PlacementCore.raycast(origin, dir)
     end
@@ -375,11 +449,18 @@ local function raycastPlacement(core, origin, dir)
     return workspace:Raycast(origin, dir, params)
 end
 
-local function isValidHit(core, inst, def)
+local function isValidHit(core, inst, def, placeAnywhere)
     if not inst or inst.Name == "_donotplace" then return false, nil end
     local ground, hill = getTerrainFolders(core)
     local onHill = hill and inst:IsDescendantOf(hill) or false
     local onGround = ground and inst:IsDescendantOf(ground) or false
+
+    if placeAnywhere then
+        if def.hill_unit and not onHill then
+            return true, "ground" -- allow placement on map/road even for hill units when PlaceAnywhere is on
+        end
+        return true, onHill and "hill" or "ground"
+    end
 
     if core.PlacementCore and core.PlacementCore.is_valid_raycast_hit then
         if not core.PlacementCore.is_valid_raycast_hit(inst, def) then
@@ -581,16 +662,18 @@ function AutoPlace.ScanMap(cfg)
 
     local list, groundCount, hillCount = {}, 0, 0
     local budgetStart = os.clock()
+    local placeAnywhere = cfg.PlaceAnywhere == true
+    local minOff = placeAnywhere and 0 or (tonumber(cfg.MinRoadOffset) or 3)
 
     for x = gxStart, gxEnd, step do
         for z = gzStart, gzEnd, step do
             local proj = projectPoint(road, x, z)
-            if proj and proj.off <= maxOff and proj.off >= cfg.MinRoadOffset then
-                local hit = raycastPlacement(core, Vector3.new(x, proj.roadY + 60, z), Vector3.new(0, -180, 0))
+            if proj and proj.off <= maxOff and proj.off >= minOff then
+                local hit = raycastPlacement(core, Vector3.new(x, proj.roadY + 60, z), Vector3.new(0, -180, 0), placeAnywhere)
                 if hit and hit.Instance and hit.Instance.Name ~= "_donotplace" then
                     local isHill = hill and hit.Instance:IsDescendantOf(hill) or false
                     local isGround = ground and hit.Instance:IsDescendantOf(ground) or false
-                    if isGround or isHill then
+                    if isGround or isHill or placeAnywhere then
                         local spot = {
                             i = #list + 1,
                             k = proj.lane,
@@ -648,7 +731,8 @@ local function getEquippedSlots(core, cfg)
             local unitId = okRec and type(rec) == "table" and rec.unit_id or nil
             local def = unitId and core.UnitsData[unitId]
             if def then
-                local cap = isUniqueRec(rec) and 1 or (def.spawn_cap or 6)
+                local gameCap = isUniqueRec(rec) and 1 or (def.spawn_cap or 6)
+                local cap = gameCap
                 if cfg.SlotLimit[slotNum] then
                     cap = math.min(cap, cfg.SlotLimit[slotNum])
                 end
@@ -660,6 +744,7 @@ local function getEquippedSlots(core, cfg)
                     def = def,
                     rec = rec,
                     cap = cap,
+                    gameCap = gameCap,
                     isFarm = isFarmDef(def),
                 })
             end
@@ -681,6 +766,7 @@ local function snapshotPlacedUnits(core, cfg)
     local unitsFolder = workspace:FindFirstChild("_UNITS")
     local placed = {}
     local countByUuid = {}
+    local countById = {}
     local countByLane = {}
     local now = os.clock()
 
@@ -689,11 +775,20 @@ local function snapshotPlacedUnits(core, cfg)
             if CollectionService:HasTag(u, "player_units") and not CollectionService:HasTag(u, "minion_units") then
                 local st = u:FindFirstChild("_stats")
                 local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
-                local isMine = plr and (plr.Value == LocalPlayer or tostring(plr.Value) == LocalPlayer.Name)
+                local isMine = plr and (plr.Value == LocalPlayer or tostring(plr.Value) == LocalPlayer.Name) or false
                 local uuidVal = st and st:FindFirstChild("uuid")
                 local uuid = uuidVal and uuidVal.Value or nil
-                if isMine and uuid then
-                    countByUuid[uuid] = (countByUuid[uuid] or 0) + 1
+                local uid = (st and st:FindFirstChild("id") and st.id.Value) or u.Name
+                local udef = uid and core.UnitsData[uid]
+                local farmFlag = (udef and isFarmDef(udef))
+                    or ((tonumber(readStatValue(st, "farm_amount", 0)) or 0) > 0)
+                if isMine then
+                    if uuid then
+                        countByUuid[uuid] = (countByUuid[uuid] or 0) + 1
+                    end
+                    if uid then
+                        countById[uid] = (countById[uid] or 0) + 1
+                    end
                 end
                 local hb = u:FindFirstChild("_hitbox")
                 if hb and hb:IsA("BasePart") then
@@ -702,14 +797,14 @@ local function snapshotPlacedUnits(core, cfg)
                         radius = math.min(cfg.UnitGapMax, math.max(hb.Size.Z * 0.5, cfg.UnitGap * 0.5))
                     end
                     local p = u:GetPivot().Position
-                    local uid = st and st:FindFirstChild("id") and st.id.Value
-                    table.insert(placed, { pos = p, radius = radius, model = u, uuid = uuid, id = uid, isMine = isMine })
-                    local udef = uid and core.UnitsData[uid]
-                    if state.spots and not (udef and isFarmDef(udef)) then
-                        local proj = projectPoint(state.spots.road, p.X, p.Z)
-                        if proj then
-                            countByLane[proj.lane] = (countByLane[proj.lane] or 0) + 1
-                        end
+                    local proj = state.spots and projectPoint(state.spots.road, p.X, p.Z) or nil
+                    local lane = proj and proj.lane or nil
+                    table.insert(placed, {
+                        pos = p, radius = radius, model = u, uuid = uuid, id = uid,
+                        isMine = isMine, isFarm = farmFlag, lane = lane,
+                    })
+                    if isMine and not farmFlag and lane then
+                        countByLane[lane] = (countByLane[lane] or 0) + 1
                     end
                 end
             end
@@ -720,21 +815,28 @@ local function snapshotPlacedUnits(core, cfg)
     for _, pend in ipairs(state.pending) do
         if pend.expires > now then
             table.insert(keptPending, pend)
-            table.insert(placed, { pos = pend.pos, radius = pend.radius })
-            countByUuid[pend.uuid] = (countByUuid[pend.uuid] or 0) + 1
+            table.insert(placed, { pos = pend.pos, radius = pend.radius, isMine = true, isFarm = pend.isFarm })
+            if pend.uuid then
+                countByUuid[pend.uuid] = (countByUuid[pend.uuid] or 0) + 1
+            end
+            if pend.id then
+                countById[pend.id] = (countById[pend.id] or 0) + 1
+            end
         end
     end
     state.pending = keptPending
 
-    return placed, countByUuid, countByLane
+    return placed, countByUuid, countById, countByLane
 end
 
-local function isSpotFree(spot, neededGap, placed)
+local function isSpotFree(spot, neededGap, placed, placeAnywhere)
+    local gapLimit = placeAnywhere and math.min(neededGap, 0.85) or neededGap
     local sx, sy, sz = spot.pos.X, spot.pos.Y, spot.pos.Z
     for _, other in ipairs(placed) do
         if math.abs(sy - other.pos.Y) < 4.5 then
             local distXZ = math.sqrt((sx - other.pos.X) ^ 2 + (sz - other.pos.Z) ^ 2)
-            local gap = math.max(neededGap, other.radius)
+            local otherR = placeAnywhere and math.min(other.radius, 0.85) or other.radius
+            local gap = math.max(gapLimit, otherR)
             if distXZ < gap then
                 return false
             end
@@ -755,43 +857,158 @@ local function chooseTargetLane(spots, countByLane)
     return bestLane
 end
 
-function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane)
+local function analyzeOtherPlayerAnchors(placed)
+    local sumByLane, countByLane = {}, {}
+    local anyOther = false
+    for _, u in ipairs(placed) do
+        if not u.isMine and u.model and not u.isFarm then
+            anyOther = true
+            local lane = u.lane or 1
+            sumByLane[lane] = (sumByLane[lane] or Vector3.zero) + u.pos
+            countByLane[lane] = (countByLane[lane] or 0) + 1
+        end
+    end
+    local centroids = {}
+    for lane, total in pairs(sumByLane) do
+        centroids[lane] = total / countByLane[lane]
+    end
+    return centroids, anyOther
+end
+
+local function resolveAnchorForUnit(unitEntry, cfg, ss, placed, countByLane)
+    local mapKey = AutoPlace.GetMapKey()
+    local slot = unitEntry and unitEntry.slot
+    local rawSlotLane = slot and cfg.SlotLane and (cfg.SlotLane[slot] or cfg.SlotLane[tostring(slot)])
+    local forcedLane = rawSlotLane and tonumber(rawSlotLane) or nil
+    if forcedLane and not ss.road.laneMeta[forcedLane] then
+        forcedLane = nil -- Lane not open yet / not on this map = placed like any unit
+    end
+    local targetLane = forcedLane or chooseTargetLane(ss, countByLane or {})
+
+    -- 1. Unit Spot (skips Map Spot, Advanced Lanes, Stick To Players, and Unit Path)
+    local unitSpot = slot and cfg.UnitSpots and cfg.UnitSpots[mapKey]
+        and (cfg.UnitSpots[mapKey][slot] or cfg.UnitSpots[mapKey][tostring(slot)])
+    if type(unitSpot) == "table" and unitSpot.x and unitSpot.y and unitSpot.z then
+        local pt = Vector3.new(unitSpot.x, unitSpot.y, unitSpot.z)
+        local proj = projectPoint(ss.road, pt.X, pt.Z)
+        return {
+            lane = (proj and proj.lane) or targetLane,
+            t = (proj and proj.t) or cfg.TargetPathPos,
+            anchorPt = pt,
+            pointMode = true,
+            lockLane = false,
+            source = "unit_spot",
+        }
+    end
+
+    -- 2. Map Spot (replaces Auto Place Path, Unit Path, and Advanced Lanes)
+    local mapSpot = cfg.MapSpots and cfg.MapSpots[mapKey]
+    if type(mapSpot) == "table" and mapSpot.x and mapSpot.y and mapSpot.z then
+        local pt = Vector3.new(mapSpot.x, mapSpot.y, mapSpot.z)
+        local proj = projectPoint(ss.road, pt.X, pt.Z)
+        return {
+            lane = forcedLane or (proj and proj.lane) or targetLane,
+            t = (proj and proj.t) or cfg.TargetPathPos,
+            anchorPt = pt,
+            pointMode = true,
+            lockLane = forcedLane ~= nil,
+            source = "map_spot",
+        }
+    end
+
+    -- 3. Stick To Players (before Auto Place Path, Unit Path, and Advanced Lanes)
+    if cfg.StickToPlayers then
+        local centroids, anyOther = analyzeOtherPlayerAnchors(placed or {})
+        local multiPlayer = #Players:GetPlayers() > 1
+        if multiPlayer and not anyOther and (os.clock() - (state.matchStartedAt or 0)) < 20 then
+            return { waitPlayers = true, lane = targetLane }
+        end
+        local peerPt = centroids[targetLane]
+        if peerPt then
+            local proj = projectPoint(ss.road, peerPt.X, peerPt.Z)
+            return {
+                lane = targetLane,
+                t = (proj and proj.t) or cfg.TargetPathPos,
+                anchorPt = peerPt,
+                pointMode = true,
+                lockLane = forcedLane ~= nil,
+                source = "stick_players",
+            }
+        end
+    end
+
+    -- 4. Units On A Lane -> Lane %, or Unit's Custom Path -> Advanced Lanes -> Auto Place Path
+    local lanePct = cfg.LanePaths and (cfg.LanePaths[targetLane] or cfg.LanePaths[tostring(targetLane)])
+    local targetT
+    if forcedLane then
+        targetT = lanePct or cfg.TargetPathPos
+    else
+        targetT = (slot and cfg.SlotTargetPath and cfg.SlotTargetPath[slot]) or lanePct or cfg.TargetPathPos
+    end
+    return {
+        lane = targetLane,
+        t = targetT,
+        anchorPt = roadPointAt(ss.road, targetLane, targetT),
+        pointMode = false,
+        lockLane = forcedLane ~= nil,
+        source = forcedLane and "slot_lane" or "path",
+    }
+end
+
+function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane, overrideAnchor)
     cfg = cfg or state.cfg or DEFAULT_CONFIG
     local core = resolveCore()
     local ss = state.spots or AutoPlace.ScanMap(cfg)
     if not ss or #ss.list == 0 then return nil end
 
     local def = unitEntry.def
-    local targetLane = chooseTargetLane(ss, countByLane or {})
-    local targetT = cfg.SlotTargetPath[unitEntry.slot] or cfg.TargetPathPos
-    local anchorPt = roadPointAt(ss.road, targetLane, targetT)
+    local resolved = overrideAnchor or resolveAnchorForUnit(unitEntry, cfg, ss, placed, countByLane)
+    if resolved.waitPlayers then
+        return nil, "waiting_players"
+    end
+
+    local targetLane = resolved.lane
+    local targetT = resolved.t
+    local anchorPt = resolved.anchorPt
+    local placeAnywhere = cfg.PlaceAnywhere == true
 
     local minGap = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap
     local bestSpot, bestScore = nil, math.huge
 
-    local radiiToTry = unitEntry.isFarm and { cfg.SpotMaxWidth, math.huge } or { cfg.AreaRadius, cfg.AreaRadius * 1.75, math.huge }
+    local radiiToTry = unitEntry.isFarm
+        and { cfg.SpotMaxWidth, math.huge }
+        or { cfg.AreaRadius, cfg.AreaRadius * 1.75, math.huge }
+
     for _, searchR in ipairs(radiiToTry) do
         for _, spot in ipairs(ss.list) do
-            if spot.k == targetLane or searchR == math.huge then
-                local validSurface = isValidHit(core, spot.inst, def)
-                if validSurface and isSpotFree(spot, minGap, placed) then
+            local laneOk = (spot.k == targetLane) or (searchR == math.huge and not resolved.lockLane)
+            if laneOk then
+                local validSurface = isValidHit(core, spot.inst, def, placeAnywhere)
+                if validSurface and isSpotFree(spot, minGap, placed, placeAnywhere) then
                     local inRadius = true
-                    if anchorPt and searchR < math.huge then
-                        local dAnchor = math.sqrt((spot.pos.X - anchorPt.X) ^ 2 + (spot.pos.Z - anchorPt.Z) ^ 2)
-                        inRadius = (dAnchor <= searchR)
+                    local dAnchor = 0
+                    if anchorPt then
+                        dAnchor = math.sqrt((spot.pos.X - anchorPt.X) ^ 2 + (spot.pos.Z - anchorPt.Z) ^ 2)
+                        if searchR < math.huge then
+                            inRadius = (dAnchor <= searchR)
+                        end
                     end
 
                     if inRadius then
                         local score
                         if unitEntry.isFarm then
-                            score = -spot.off + math.abs(spot.t - targetT) * 2
+                            score = (resolved.pointMode and dAnchor * 0.4 or 0) - spot.off + math.abs(spot.t - targetT) * 2
                         else
                             local surfacePenalty = 0
                             if def.hybrid_placement then
                                 if cfg.HybridPreferHill and spot.surface ~= "hill" then surfacePenalty = 4
                                 elseif not cfg.HybridPreferHill and spot.surface ~= "ground" then surfacePenalty = 4 end
                             end
-                            score = math.abs(spot.t - targetT) * 120 + spot.off * 1.5 + surfacePenalty
+                            if resolved.pointMode then
+                                score = dAnchor * 2.0 + spot.off * 0.4 + surfacePenalty
+                            else
+                                score = math.abs(spot.t - targetT) * 120 + spot.off * 1.5 + surfacePenalty
+                            end
                         end
 
                         if score < bestScore then
@@ -866,11 +1083,13 @@ end
 
 local function stepBuffs(core, cfg, placed)
     if not core.AbilityRF then return end
-    if not (cfg.AutoCommander or cfg.AutoWindsong or cfg.AutoElfy) then return end
+    local wantGroups = cfg.AutoCommander or cfg.AutoWindsong or cfg.AutoElfy
+    if not wantGroups and not cfg.AutoUseAbilities then return end
 
     local now = os.clock()
     local minInterval = math.max(0.25, tonumber(cfg.BuffInterval) or 0.8)
     local stagger = math.max(0, tonumber(cfg.BuffStaggerDelay) or 15.0)
+    local handledModels = {}
 
     for _, grp in ipairs(BUFF_GROUPS) do
         if cfg[grp.key] then
@@ -882,6 +1101,7 @@ local function stepBuffs(core, cfg, placed)
                     for _, pat in ipairs(grp.patterns) do
                         if string.find(uid, pat, 1, true) then
                             table.insert(matching, { model = u.model, stats = st })
+                            handledModels[u.model] = true
                             break
                         end
                     end
@@ -909,6 +1129,30 @@ local function stepBuffs(core, cfg, placed)
             end
         end
     end
+
+    if cfg.AutoUseAbilities then
+        for _, u in ipairs(placed) do
+            if u.isMine and u.model and not handledModels[u.model] then
+                local st = u.model:FindFirstChild("_stats")
+                if st then
+                    local activeAtk = tostring(readStatValue(st, "active_attack", ""))
+                    local cd = tonumber(readStatValue(st, "active_attack_cooldown", 0)) or 0
+                    if (activeAtk ~= "" and activeAtk ~= "nil") or cd > 0 then
+                        local lastUnit = state.lastBuffAt[u.model] or -math.huge
+                        if (now - lastUnit) >= math.max(0.5, minInterval) then
+                            local lastCast = tonumber(readStatValue(st, "last_active_cast", -math.huge)) or -math.huge
+                            if cd <= 0 or (tick() - lastCast) >= cd then
+                                state.lastBuffAt[u.model] = now
+                                state.lastAction = "Ability " .. tostring(u.id or u.model.Name)
+                                invokeRemote(core.AbilityRF, u.model)
+                                return
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
 end
 
 local function stepSellAtWave(core, cfg, placed)
@@ -920,6 +1164,8 @@ local function stepSellAtWave(core, cfg, placed)
 
     if cfg.AutoSellFarmsAtWave and not state.soldFarms and wave >= (tonumber(cfg.SellFarmsWave) or 15) then
         state.soldFarms = true
+        state.failStreak = {}
+        state.blockedUntil = {}
         state.lastAction = "Sell Farms @ W" .. tostring(wave)
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
@@ -936,6 +1182,8 @@ local function stepSellAtWave(core, cfg, placed)
 
     if cfg.AutoSellAllAtWave and not state.soldAll and wave >= (tonumber(cfg.SellAllWave) or 25) then
         state.soldAll = true
+        state.failStreak = {}
+        state.blockedUntil = {}
         state.lastAction = "Sell All @ W" .. tostring(wave)
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
@@ -946,58 +1194,583 @@ local function stepSellAtWave(core, cfg, placed)
     end
 end
 
-local function stepUpgrade(core, cfg, placed)
-    if not cfg.AutoUpgrade or not core.UpgradeRF then return end
+local function collectUpgradeCandidates(core, cfg, placed)
     local yenObj = LocalPlayer:FindFirstChild("_stats") and LocalPlayer._stats:FindFirstChild("resource")
     local yen = yenObj and yenObj.Value or 0
+    local allFarms, allOthers = {}, {}
 
-    local candidates = {}
     for _, u in ipairs(placed) do
         if u.isMine and u.model then
             local st = u.model:FindFirstChild("_stats")
             local id = st and st:FindFirstChild("id") and st.id.Value
             local upg = st and st:FindFirstChild("upgrade") and st.upgrade.Value or 0
             local def = id and core.UnitsData[id]
-            if def and not cfg.NoUpgradeIds[id] and type(def.upgrade) == "table" then
+            if def and not (cfg.NoUpgradeIds and cfg.NoUpgradeIds[id]) and type(def.upgrade) == "table" then
                 local slotMax = cfg.SlotMaxUpgrade and cfg.SlotMaxUpgrade[id]
                 if not slotMax or upg < slotMax then
                     local nextLvl = def.upgrade[upg + 1]
-                    if nextLvl and nextLvl.cost and yen >= nextLvl.cost then
-                        table.insert(candidates, {
+                    if nextLvl and nextLvl.cost then
+                        local entry = {
                             model = u.model,
                             id = id,
                             cost = nextLvl.cost,
                             upg = upg,
                             isFarm = isFarmDef(def),
-                        })
+                            farmAmt = tonumber(def.farm_amount) or 0,
+                        }
+                        if entry.isFarm then
+                            table.insert(allFarms, entry)
+                        else
+                            table.insert(allOthers, entry)
+                        end
                     end
                 end
             end
         end
     end
+    return yen, allFarms, allOthers
+end
 
-    if #candidates == 0 then return end
-    table.sort(candidates, function(a, b)
+local function pickBestFarmUpgrade(cfg, yen, allFarms)
+    if #allFarms == 0 then return nil, false end
+    -- Main farm = highest base payout / lowest upgrade stage
+    table.sort(allFarms, function(a, b)
+        if a.upg ~= b.upg then return a.upg < b.upg end
+        if a.farmAmt ~= b.farmAmt then return a.farmAmt > b.farmAmt end
+        return a.cost > b.cost
+    end)
+    local primary = allFarms[1]
+    if yen >= primary.cost then
+        return primary, true
+    end
+    if cfg.SmartFarmUpgrade then
+        local affordable = {}
+        for _, f in ipairs(allFarms) do
+            if yen >= f.cost then table.insert(affordable, f) end
+        end
+        if #affordable > 0 then
+            table.sort(affordable, function(a, b) return a.cost < b.cost end)
+            return affordable[1], true
+        end
+    end
+    return primary, false
+end
+
+local function stepUpgrade(core, cfg, placed, farmsOnly)
+    if not cfg.AutoUpgrade or not core.UpgradeRF then return false end
+    local yen, allFarms, allOthers = collectUpgradeCandidates(core, cfg, placed)
+
+    if cfg.UpgradeFarmsFirst and #allFarms > 0 then
+        local farmPick, canPay = pickBestFarmUpgrade(cfg, yen, allFarms)
+        if farmPick and canPay then
+            state.lastAction = "Upgrade " .. tostring(farmPick.id)
+            invokeRemote(core.UpgradeRF, farmPick.model)
+            return true
+        end
+        if farmsOnly then
+            return false
+        end
+    end
+
+    if farmsOnly then return false end
+
+    local affordable = {}
+    for _, cand in ipairs(allFarms) do
+        if yen >= cand.cost then table.insert(affordable, cand) end
+    end
+    for _, cand in ipairs(allOthers) do
+        if yen >= cand.cost then table.insert(affordable, cand) end
+    end
+    if #affordable == 0 then return false end
+
+    table.sort(affordable, function(a, b)
         if cfg.UpgradeFarmsFirst and a.isFarm ~= b.isFarm then
             return a.isFarm
         end
         return a.cost < b.cost
     end)
 
-    state.lastAction = "Upgrade " .. tostring(candidates[1].id)
-    invokeRemote(core.UpgradeRF, candidates[1].model)
+    state.lastAction = "Upgrade " .. tostring(affordable[1].id)
+    invokeRemote(core.UpgradeRF, affordable[1].model)
+    return true
 end
 
 --[[
     3D In-World DryRun Preview Markers
     Renders neon rings + BillboardGui tags directly at planned placement spots.
 ]]
-function AutoPlace.ClearPreview3D()
-    state.preview3DActive = false
-    local old = workspace:FindFirstChild(PREVIEW_FOLDER_NAME)
+local function destroyWorkspaceFolder(name)
+    local old = workspace:FindFirstChild(name)
     if old then
         pcall(function() old:Destroy() end)
     end
+end
+
+function AutoPlace.ClearPreview3D()
+    state.preview3DActive = false
+    destroyWorkspaceFolder(PREVIEW_FOLDER_NAME)
+end
+
+function AutoPlace.ClearVisuals()
+    state.nextPreviewSig = nil
+    destroyWorkspaceFolder(NEXT_FOLDER_NAME)
+    destroyWorkspaceFolder(AREA_FOLDER_NAME)
+end
+
+local function makeVisualPart(parent, name, color, transparency, size, cframe, shape)
+    local p = Instance.new("Part")
+    p.Name = name
+    if shape then p.Shape = shape end
+    p.Material = Enum.Material.Neon
+    p.Color = color
+    p.Transparency = transparency
+    p.Anchored = true
+    p.CanCollide = false
+    p.CanQuery = false
+    p.CanTouch = false
+    p.CastShadow = false
+    p.Size = size
+    p.CFrame = cframe
+    p.Parent = parent
+    return p
+end
+
+local function addFloatingTag(parent, adornee, text, accentColor, offsetY, width)
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "Tag"
+    bb.Adornee = adornee
+    bb.Size = UDim2.fromOffset(width or 148, 34)
+    bb.StudsOffset = Vector3.new(0, offsetY or 2.4, 0)
+    bb.AlwaysOnTop = true
+    bb.MaxDistance = 180
+    bb.Parent = parent
+
+    local bg = Instance.new("Frame")
+    bg.Size = UDim2.fromScale(1, 1)
+    bg.BackgroundColor3 = Color3.fromRGB(15, 19, 27)
+    bg.BackgroundTransparency = 0.16
+    bg.BorderSizePixel = 0
+    bg.Parent = bb
+
+    local cr = Instance.new("UICorner")
+    cr.CornerRadius = UDim.new(0, 7)
+    cr.Parent = bg
+
+    local st = Instance.new("UIStroke")
+    st.Color = accentColor
+    st.Thickness = 1.2
+    st.Parent = bg
+
+    local lbl = Instance.new("TextLabel")
+    lbl.BackgroundTransparency = 1
+    lbl.Size = UDim2.new(1, -10, 1, 0)
+    lbl.Position = UDim2.fromOffset(5, 0)
+    lbl.Font = Enum.Font.GothamBold
+    lbl.TextSize = 11
+    lbl.TextColor3 = Color3.fromRGB(242, 245, 253)
+    lbl.TextTruncate = Enum.TextTruncate.AtEnd
+    lbl.Text = text
+    lbl.Parent = bg
+end
+
+local function drawRingOutline(parent, center, radius, color)
+    local segs = 20
+    local chord = 2 * radius * math.sin(math.pi / segs) + 0.12
+    for i = 1, segs do
+        local a0 = ((i - 1) / segs) * math.pi * 2
+        local a1 = (i / segs) * math.pi * 2
+        local mid = (a0 + a1) * 0.5
+        local px = center.X + math.cos(mid) * radius
+        local pz = center.Z + math.sin(mid) * radius
+        local cf = CFrame.new(px, center.Y + 0.2, pz) * CFrame.Angles(0, -mid, 0)
+        makeVisualPart(parent, "RingSeg", color, 0.25, Vector3.new(0.24, 0.16, chord), cf)
+    end
+end
+
+local function updateNextPlacementVisual(cfg, nextCandidate, yen)
+    if not cfg.ShowNextPlacement or not nextCandidate or not nextCandidate.spot then
+        if state.nextPreviewSig then
+            state.nextPreviewSig = nil
+            destroyWorkspaceFolder(NEXT_FOLDER_NAME)
+        end
+        return
+    end
+    local entry = nextCandidate.unitEntry
+    local pos = nextCandidate.spot.pos
+    local cost = entry.def.cost or 0
+    local sig = string.format("%s_%.1f_%.1f_%d", tostring(entry.id), pos.X, pos.Z, math.floor(yen))
+    if sig == state.nextPreviewSig and workspace:FindFirstChild(NEXT_FOLDER_NAME) then
+        return
+    end
+    state.nextPreviewSig = sig
+    destroyWorkspaceFolder(NEXT_FOLDER_NAME)
+
+    local folder = Instance.new("Folder")
+    folder.Name = NEXT_FOLDER_NAME
+    folder.Parent = workspace
+
+    local accent = Color3.fromRGB(175, 176, 255)
+    local ring = makeVisualPart(
+        folder, "NextRing", accent, 0.45,
+        Vector3.new(0.18, 2.2, 2.2),
+        CFrame.new(pos + Vector3.new(0, 0.15, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+        Enum.PartType.Cylinder
+    )
+    makeVisualPart(folder, "GhostBody", accent, 0.62, Vector3.new(1.4, 3.0, 1.4), CFrame.new(pos + Vector3.new(0, 1.65, 0)))
+    makeVisualPart(folder, "GhostHead", accent, 0.55, Vector3.new(1.1, 1.1, 1.1), CFrame.new(pos + Vector3.new(0, 3.65, 0)), Enum.PartType.Ball)
+    addFloatingTag(folder, ring, string.format("%s · %d/%d¥", tostring(entry.id or "Unit"), math.floor(yen), math.floor(cost)), accent, 4.7, 152)
+end
+
+local function updatePlaceAreaVisual(core, cfg, placed, equipped)
+    if not cfg.ShowPlaceArea then
+        if workspace:FindFirstChild(AREA_FOLDER_NAME) then
+            destroyWorkspaceFolder(AREA_FOLDER_NAME)
+        end
+        return
+    end
+    local now = os.clock()
+    if (now - (state.lastAreaRenderAt or 0)) < 0.75 and workspace:FindFirstChild(AREA_FOLDER_NAME) then
+        return
+    end
+    local ss = state.spots
+    if not ss or #ss.list == 0 then return end
+    state.lastAreaRenderAt = now
+    destroyWorkspaceFolder(AREA_FOLDER_NAME)
+
+    local folder = Instance.new("Folder")
+    folder.Name = AREA_FOLDER_NAME
+    folder.Parent = workspace
+
+    local radius = tonumber(cfg.AreaRadius) or 18
+    local pink = Color3.fromRGB(244, 114, 182)
+    local blue = Color3.fromRGB(56, 189, 248)
+    local occupied = Color3.fromRGB(148, 163, 184)
+    local gap = tonumber(cfg.UnitGap) or 1.97
+    local mapKey = AutoPlace.GetMapKey()
+
+    local function drawZone(anchorPt, laneIdx, tagPrefix)
+        if not anchorPt then return end
+        drawRingOutline(folder, anchorPt, radius, pink)
+
+        local inRing, freeCount, freeHills = {}, 0, 0
+        for _, spot in ipairs(ss.list) do
+            if not laneIdx or spot.k == laneIdx then
+                local dXZ = math.sqrt((spot.pos.X - anchorPt.X) ^ 2 + (spot.pos.Z - anchorPt.Z) ^ 2)
+                if dXZ <= radius then
+                    local free = isSpotFree(spot, gap, placed, cfg.PlaceAnywhere == true)
+                    if free then
+                        freeCount += 1
+                        if spot.surface == "hill" then freeHills += 1 end
+                    end
+                    table.insert(inRing, { spot = spot, free = free })
+                end
+            end
+        end
+
+        local dotStride = math.max(1, math.ceil(#inRing / 120))
+        for i = 1, #inRing, dotStride do
+            local item = inRing[i]
+            local col = not item.free and occupied or (item.spot.surface == "hill" and blue or pink)
+            local tr = item.free and 0.28 or 0.78
+            makeVisualPart(
+                folder, "Dot", col, tr,
+                Vector3.new(0.12, 0.75, 0.75),
+                CFrame.new(item.spot.pos + Vector3.new(0, 0.14, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+                Enum.PartType.Cylinder
+            )
+        end
+
+        local marker = makeVisualPart(folder, "Anchor", pink, 1, Vector3.new(0.5, 0.5, 0.5), CFrame.new(anchorPt))
+        addFloatingTag(folder, marker, string.format("%s · %d free", tagPrefix, freeCount), pink, 3.2, 146)
+
+        if freeHills == 0 and laneIdx then
+            local nearHill, nearDist = nil, math.huge
+            for _, spot in ipairs(ss.list) do
+                if spot.k == laneIdx and spot.surface == "hill" and isSpotFree(spot, gap, placed, cfg.PlaceAnywhere == true) then
+                    local dXZ = math.sqrt((spot.pos.X - anchorPt.X) ^ 2 + (spot.pos.Z - anchorPt.Z) ^ 2)
+                    if dXZ < nearDist then
+                        nearDist = dXZ
+                        nearHill = spot
+                    end
+                end
+            end
+            if nearHill then
+                local hPart = makeVisualPart(
+                    folder, "NearestHill", blue, 0.2,
+                    Vector3.new(0.22, 1.8, 1.8),
+                    CFrame.new(nearHill.pos + Vector3.new(0, 0.2, 0)) * CFrame.Angles(0, 0, math.rad(90)),
+                    Enum.PartType.Cylinder
+                )
+                addFloatingTag(folder, hPart, string.format("Nearest hill (%d st)", math.round(nearDist)), blue, 2.6, 150)
+            end
+        end
+    end
+
+    local mapSpot = cfg.MapSpots and cfg.MapSpots[mapKey]
+    if type(mapSpot) == "table" and mapSpot.x then
+        drawZone(Vector3.new(mapSpot.x, mapSpot.y, mapSpot.z), nil, "Map Spot")
+    else
+        local centroids = select(1, analyzeOtherPlayerAnchors(placed))
+        for laneIdx, _ in pairs(ss.road.laneMeta) do
+            local pt = (cfg.StickToPlayers and centroids[laneIdx])
+                or roadPointAt(ss.road, laneIdx, (cfg.LanePaths and cfg.LanePaths[laneIdx]) or cfg.TargetPathPos)
+            drawZone(pt, laneIdx, "Lane " .. tostring(laneIdx))
+        end
+    end
+
+    for _, unitEntry in ipairs(equipped or {}) do
+        local slot = unitEntry.slot
+        local uSpot = cfg.UnitSpots and cfg.UnitSpots[mapKey] and (cfg.UnitSpots[mapKey][slot] or cfg.UnitSpots[mapKey][tostring(slot)])
+        local cPath = cfg.SlotTargetPath and cfg.SlotTargetPath[slot]
+        if type(uSpot) == "table" and uSpot.x then
+            drawZone(Vector3.new(uSpot.x, uSpot.y, uSpot.z), nil, "Slot " .. tostring(slot))
+        elseif cPath ~= nil then
+            local laneIdx = (cfg.SlotLane and cfg.SlotLane[slot]) or 1
+            if not ss.road.laneMeta[laneIdx] then laneIdx = 1 end
+            local pt = roadPointAt(ss.road, laneIdx, cPath)
+            drawZone(pt, laneIdx, "Slot " .. tostring(slot))
+        end
+    end
+end
+
+local function stepAntiPunishments(cfg)
+    if not cfg.AntiPunishments then return end
+    local now = os.clock()
+    if (now - (state.lastWalkAt or 0)) < (state.nextWalkGap or 6) then return end
+    local char = LocalPlayer and LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    local rootPart = char and char:FindFirstChild("HumanoidRootPart")
+    if hum and rootPart and hum.Health > 0 then
+        state.lastWalkAt = now
+        state.nextWalkGap = 4.5 + math.random() * 4.0
+        local angle = math.random() * math.pi * 2
+        local dist = 4 + math.random() * 4
+        local dest = rootPart.Position + Vector3.new(math.cos(angle) * dist, 0, math.sin(angle) * dist)
+        pcall(function() hum:MoveTo(dest) end)
+    end
+end
+
+local function stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, yen)
+    if not cfg.AttackLeakedEnemies or not state.spots then return nil end
+    local uf = workspace:FindFirstChild("_UNITS")
+    if not uf or not core.SpawnRF then return nil end
+    local ss = state.spots
+    local now = os.clock()
+
+    -- Bind recently spawned leak defenders to actual workspace models
+    if #state.pendingLeakSpawns > 0 then
+        local remain = {}
+        for _, ps in ipairs(state.pendingLeakSpawns) do
+            local matched = false
+            for _, u in ipairs(placed) do
+                if u.isMine and u.model and not state.leakDeployed[u.model] then
+                    if (u.pos - ps.pos).Magnitude <= 3.5 then
+                        state.leakDeployed[u.model] = { lane = ps.lane, clearSince = nil }
+                        matched = true
+                        break
+                    end
+                end
+            end
+            if not matched and ps.expires > now then
+                table.insert(remain, ps)
+            end
+        end
+        state.pendingLeakSpawns = remain
+    end
+
+    -- Collect live enemies
+    local enemies = {}
+    for _, mob in ipairs(uf:GetChildren()) do
+        if not CollectionService:HasTag(mob, "player_units") and not CollectionService:HasTag(mob, "minion_units") then
+            local part = mob.PrimaryPart or mob:FindFirstChild("HumanoidRootPart") or mob:FindFirstChildWhichIsA("BasePart")
+            if part then
+                local proj = projectPoint(ss.road, part.Position.X, part.Position.Z)
+                if proj and proj.off <= 14 then
+                    table.insert(enemies, { pos = part.Position, lane = proj.lane, t = proj.t })
+                end
+            end
+        end
+    end
+
+    -- Recall/sell leak defenders if their lane area has been clear for >= 2s
+    for model, info in pairs(state.leakDeployed) do
+        if not model or not model.Parent then
+            state.leakDeployed[model] = nil
+        else
+            local st = model:FindFirstChild("_stats")
+            local range = tonumber(readStatValue(st, "range", 18)) or 18
+            local mPos = model:GetPivot().Position
+            local hasThreat = false
+            for _, en in ipairs(enemies) do
+                if en.lane == info.lane and (en.pos - mPos).Magnitude <= (range + 6) then
+                    hasThreat = true
+                    break
+                end
+            end
+            if hasThreat then
+                info.clearSince = nil
+            else
+                info.clearSince = info.clearSince or now
+                if (now - info.clearSince) >= 2.0 and core.SellRF then
+                    state.leakDeployed[model] = nil
+                    state.lastAction = "Recall Leak Unit"
+                    invokeRemote(core.SellRF, model)
+                    return { action = "leak_recall" }
+                end
+            end
+        end
+    end
+
+    if #enemies == 0 then return nil end
+
+    -- Collect my non-farm attackers and their coverage radius
+    local attackers = {}
+    for _, u in ipairs(placed) do
+        if u.isMine and u.model and not u.isFarm then
+            local st = u.model:FindFirstChild("_stats")
+            local range = tonumber(readStatValue(st, "range", 16)) or 16
+            local spent = tonumber(readStatValue(st, "total_spent", 0)) or 0
+            table.insert(attackers, { model = u.model, id = u.id, pos = u.pos, range = range, spent = spent })
+        end
+    end
+
+    -- Find furthest leaked enemy past our main anchor and uncovered by any attacker
+    local leakedEnemy = nil
+    for _, en in ipairs(enemies) do
+        local laneAnchorT = (cfg.LanePaths and cfg.LanePaths[en.lane]) or cfg.TargetPathPos
+        if en.t > (laneAnchorT + 0.04) then
+            local covered = false
+            for _, att in ipairs(attackers) do
+                if (en.pos - att.pos).Magnitude <= att.range then
+                    covered = true
+                    break
+                end
+            end
+            if not covered and (not leakedEnemy or en.t > leakedEnemy.t) then
+                leakedEnemy = en
+            end
+        end
+    end
+    if not leakedEnemy then return nil end
+
+    local allowList = type(cfg.LeakAttackers) == "table" and next(cfg.LeakAttackers) ~= nil and cfg.LeakAttackers or nil
+    local pickSlot, needSell = nil, nil
+    for _, unitEntry in ipairs(equipped) do
+        if not unitEntry.isFarm and (not allowList or allowList[unitEntry.id]) then
+            local cUuid = countByUuid[unitEntry.uuid] or 0
+            local cId = countById[unitEntry.id] or 0
+            if cUuid < unitEntry.cap and cId < (unitEntry.gameCap or unitEntry.cap) and yen >= (unitEntry.def.cost or 0) then
+                pickSlot = unitEntry
+                break
+            end
+        end
+    end
+
+    if not pickSlot then
+        -- All eligible capped/full -> sell cheapest non-leak attacker so it can move to leak spot next
+        local cheapest = nil
+        for _, att in ipairs(attackers) do
+            if not state.leakDeployed[att.model] and (not allowList or allowList[att.id]) then
+                if not cheapest or att.spent < cheapest.spent then
+                    cheapest = att
+                end
+            end
+        end
+        if cheapest and core.SellRF then
+            state.lastAction = "Move Unit vs Leak"
+            invokeRemote(core.SellRF, cheapest.model)
+            return { action = "leak_sell" }
+        end
+        return nil
+    end
+
+    local leakT = math.clamp(leakedEnemy.t + (tonumber(cfg.LeakAheadPct) or 0.08), 0, 0.98)
+    local overrideAnchor = {
+        lane = leakedEnemy.lane,
+        t = leakT,
+        anchorPt = roadPointAt(ss.road, leakedEnemy.lane, leakT),
+        pointMode = true,
+        lockLane = true,
+        source = "leak",
+    }
+    local spot = AutoPlace.PickBestSpot(pickSlot, cfg, placed, {}, overrideAnchor)
+    if not spot then return nil end
+
+    local lookVec = Vector3.new(0, 0, -1)
+    if spot.roadPos then
+        local dir = Vector3.new(spot.roadPos.X - spot.pos.X, 0, spot.roadPos.Z - spot.pos.Z)
+        if dir.Magnitude > 0.05 then lookVec = dir.Unit end
+    end
+    local spawnCF = CFrame.lookAt(spot.pos, spot.pos + lookVec, Vector3.new(0, 1, 0))
+    local ok, res = invokeRemote(core.SpawnRF, pickSlot.uuid, spawnCF)
+    if ok and res ~= false and type(res) ~= "string" then
+        state.lastAction = "Intercept " .. tostring(pickSlot.id)
+        table.insert(state.pendingLeakSpawns, { pos = spot.pos, lane = leakedEnemy.lane, expires = now + 2.5 })
+        table.insert(state.pending, {
+            uuid = pickSlot.uuid, id = pickSlot.id, pos = spot.pos,
+            radius = cfg.UnitGap, expires = now + 1.5, isFarm = false,
+        })
+        return { action = "leak_spawn", unit = pickSlot.id }
+    end
+    return nil
+end
+
+function AutoPlace.PickSpotFromClick(callback)
+    if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
+    if state.pickKeyConn then pcall(function() state.pickKeyConn:Disconnect() end); state.pickKeyConn = nil end
+
+    local function cancelPick()
+        if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
+        if state.pickKeyConn then pcall(function() state.pickKeyConn:Disconnect() end); state.pickKeyConn = nil end
+    end
+
+    state.pickKeyConn = UserInputService.InputBegan:Connect(function(input)
+        if input.KeyCode == Enum.KeyCode.Escape or input.UserInputType == Enum.UserInputType.MouseButton2 then
+            cancelPick()
+            if callback then callback(nil) end
+        end
+    end)
+
+    -- Delay connecting click by one frame so clicking UI "Pick" button doesn't self-trigger
+    task.defer(function()
+        if not state.pickKeyConn then return end
+        state.pickConn = UserInputService.InputBegan:Connect(function(input, processed)
+            if processed then return end
+            if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then
+                return
+            end
+            local cam = workspace.CurrentCamera
+            if not cam then return end
+            local ray = cam:ViewportPointToRay(input.Position.X, input.Position.Y)
+            local exclude = {}
+            local uf = workspace:FindFirstChild("_UNITS")
+            if uf then table.insert(exclude, uf) end
+            for _, fName in ipairs({ PREVIEW_FOLDER_NAME, AREA_FOLDER_NAME, NEXT_FOLDER_NAME }) do
+                local f = workspace:FindFirstChild(fName)
+                if f then table.insert(exclude, f) end
+            end
+            for _, plr in ipairs(Players:GetPlayers()) do
+                if plr.Character then table.insert(exclude, plr.Character) end
+            end
+            local params = RaycastParams.new()
+            params.FilterType = Enum.RaycastFilterType.Exclude
+            params.FilterDescendantsInstances = exclude
+            local hit = workspace:Raycast(ray.Origin, ray.Direction * 1200, params)
+            if hit then
+                cancelPick()
+                local pos = hit.Position
+                if callback then
+                    callback({
+                        x = math.round(pos.X * 100) / 100,
+                        y = math.round(pos.Y * 100) / 100,
+                        z = math.round(pos.Z * 100) / 100,
+                        mapKey = AutoPlace.GetMapKey(),
+                    })
+                end
+            end
+        end)
+    end)
+    return cancelPick
 end
 
 function AutoPlace.ShowPreview3D(userCfg, existingResult)
@@ -1110,9 +1883,14 @@ function AutoPlace.Step(cfg)
         core = resolveCore()
         state.spots = nil
         if isNewMap then
+            state.matchStartedAt = os.clock()
             state.soldFarms = false
             state.soldAll = false
             state.lastGroupBuffAt = {}
+            state.leakDeployed = {}
+            state.pendingLeakSpawns = {}
+            state.lastFarmAction = "place"
+            state.lastAreaRenderAt = 0
         end
         local ss = AutoPlace.ScanMap(cfg)
         if ss then
@@ -1125,59 +1903,127 @@ function AutoPlace.Step(cfg)
     local dataFolder = workspace:FindFirstChild("_DATA")
     local gameFinished = dataFolder and dataFolder:FindFirstChild("GameFinished")
     if gameFinished and gameFinished.Value then
+        AutoPlace.ClearVisuals()
         state.lastAction = "Game Finished"
         return nil
     end
+
+    stepAntiPunishments(cfg)
 
     local yenObj = LocalPlayer:FindFirstChild("_stats") and LocalPlayer._stats:FindFirstChild("resource")
     local yen = yenObj and yenObj.Value or 0
     local now = os.clock()
 
     local equipped = getEquippedSlots(core, cfg)
-    local placed, countByUuid, countByLane = snapshotPlacedUnits(core, cfg)
+    local placed, countByUuid, countById, countByLane = snapshotPlacedUnits(core, cfg)
 
     stepSellAtWave(core, cfg, placed)
     if state.soldAll then
+        AutoPlace.ClearVisuals()
         return nil
     end
 
     stepBuffs(core, cfg, placed)
     stepTargetPriority(core, cfg, equipped, placed)
 
+    local leakAct = stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, yen)
+    if leakAct then
+        updateNextPlacementVisual(cfg, nil, yen)
+        updatePlaceAreaVisual(core, cfg, placed, equipped)
+        return leakAct
+    end
+
+    local myAttackers = 0
+    for _, u in ipairs(placed) do
+        if u.isMine and u.model and not u.isFarm then
+            myAttackers += 1
+        end
+    end
+    local _, allFarms = collectUpgradeCandidates(core, cfg, placed)
+    local skipNewFarms = false
+    if cfg.AutoUpgrade and cfg.UpgradeFarmsFirst and myAttackers >= 1 and #allFarms > 0 then
+        skipNewFarms = true
+        if state.lastFarmAction ~= "upgrade" then
+            if stepUpgrade(core, cfg, placed, true) then
+                state.lastFarmAction = "upgrade"
+                updatePlaceAreaVisual(core, cfg, placed, equipped)
+                return { action = "upgrade_farm" }
+            end
+        end
+    end
+
+    local nextCandidate = nil
     if cfg.AutoPlace ~= false and core.SpawnRF then
         for _, unitEntry in ipairs(equipped) do
-            if unitEntry.isFarm and not cfg.PlaceFarms then
+            if unitEntry.isFarm and (not cfg.PlaceFarms or skipNewFarms) then
                 continue
             end
-            local currentCount = countByUuid[unitEntry.uuid] or 0
+            local currentByUuid = countByUuid[unitEntry.uuid] or 0
+            local currentById = countById[unitEntry.id] or 0
             local lastT = state.lastPlaceAt[unitEntry.uuid] or 0
-            if currentCount < unitEntry.cap and (now - lastT) >= cfg.PlaceDelay and yen >= (unitEntry.def.cost or 0) then
-                local spot = AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane)
-                if spot then
-                    local lookVec = Vector3.new(0, 0, -1)
-                    if cfg.FaceRoad and spot.roadPos then
-                        local dir = Vector3.new(spot.roadPos.X - spot.pos.X, 0, spot.roadPos.Z - spot.pos.Z)
-                        if dir.Magnitude > 0.05 then lookVec = dir.Unit end
+            local blocked = (state.blockedUntil[unitEntry.uuid] or 0) > now
+                or (unitEntry.id and (state.blockedUntil[unitEntry.id] or 0) > now)
+            if not blocked
+                and currentByUuid < unitEntry.cap
+                and currentById < (unitEntry.gameCap or unitEntry.cap) then
+                local spot, reason = AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane)
+                if reason == "waiting_players" then
+                    state.lastAction = "Waiting for teammates"
+                elseif spot then
+                    local cost = unitEntry.def.cost or 0
+                    if yen < cost then
+                        if not nextCandidate and cfg.ShowNextPlacement then
+                            nextCandidate = { unitEntry = unitEntry, spot = spot }
+                        end
+                    elseif (now - lastT) >= cfg.PlaceDelay then
+                        local lookVec = Vector3.new(0, 0, -1)
+                        if cfg.FaceRoad and spot.roadPos then
+                            local dir = Vector3.new(spot.roadPos.X - spot.pos.X, 0, spot.roadPos.Z - spot.pos.Z)
+                            if dir.Magnitude > 0.05 then lookVec = dir.Unit end
+                        end
+                        local spawnCF = CFrame.lookAt(spot.pos, spot.pos + lookVec, Vector3.new(0, 1, 0))
+                        state.lastPlaceAt[unitEntry.uuid] = now
+                        local ok, res = invokeRemote(core.SpawnRF, unitEntry.uuid, spawnCF)
+                        if ok and res ~= false and type(res) ~= "string" then
+                            state.failStreak[unitEntry.uuid] = nil
+                            state.blockedUntil[unitEntry.uuid] = nil
+                            state.lastFarmAction = "place"
+                            state.lastAction = "Placed " .. tostring(unitEntry.id)
+                            table.insert(state.pending, {
+                                uuid = unitEntry.uuid,
+                                id = unitEntry.id,
+                                pos = spot.pos,
+                                radius = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap,
+                                isFarm = unitEntry.isFarm,
+                                expires = now + 1.5,
+                            })
+                            updateNextPlacementVisual(cfg, nil, yen)
+                            updatePlaceAreaVisual(core, cfg, placed, equipped)
+                            return { action = "spawn", unit = unitEntry.id, pos = spot.pos, off = spot.off, t = spot.t, surface = spot.surface }
+                        else
+                            local streak = (state.failStreak[unitEntry.uuid] or 0) + 1
+                            state.failStreak[unitEntry.uuid] = streak
+                            local errLower = tostring(res or ""):lower()
+                            local isLimitErr = errLower:find("more than", 1, true)
+                                or errLower:find("limit", 1, true)
+                                or errLower:find("max", 1, true)
+                                or errLower:find("cap", 1, true)
+                            local backoff = isLimitErr and 15 or math.min(20, 1.5 * (2 ^ (streak - 1)))
+                            state.blockedUntil[unitEntry.uuid] = now + backoff
+                            if isLimitErr and unitEntry.id then
+                                state.blockedUntil[unitEntry.id] = now + backoff
+                            end
+                            state.lastAction = "Place blocked: " .. tostring(unitEntry.id)
+                        end
                     end
-                    local spawnCF = CFrame.lookAt(spot.pos, spot.pos + lookVec, Vector3.new(0, 1, 0))
-                    state.lastPlaceAt[unitEntry.uuid] = now
-                    local ok, res = invokeRemote(core.SpawnRF, unitEntry.uuid, spawnCF)
-                    if ok and res ~= false then
-                        state.lastAction = "Placed " .. tostring(unitEntry.id)
-                        table.insert(state.pending, {
-                            uuid = unitEntry.uuid,
-                            pos = spot.pos,
-                            radius = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap,
-                            expires = now + 1.5,
-                        })
-                    end
-                    return { action = "spawn", unit = unitEntry.id, pos = spot.pos, off = spot.off, t = spot.t, surface = spot.surface }
                 end
             end
         end
     end
 
-    stepUpgrade(core, cfg, placed)
+    updateNextPlacementVisual(cfg, nextCandidate, yen)
+    updatePlaceAreaVisual(core, cfg, placed, equipped)
+    stepUpgrade(core, cfg, placed, false)
     return nil
 end
 
@@ -1191,15 +2037,22 @@ function AutoPlace.DryRun(userCfg)
     if not ss then return { error = "no_map_spots" } end
 
     local equipped = getEquippedSlots(core, cfg)
-    local simPlaced, simLaneCount, plan = {}, {}, {}
+    local simPlaced, simLaneCount, simCountById, plan = {}, {}, {}, {}
 
     for _, unitEntry in ipairs(equipped) do
         if not (unitEntry.isFarm and not cfg.PlaceFarms) then
+            local maxById = unitEntry.gameCap or unitEntry.cap
             for n = 1, unitEntry.cap do
+                if unitEntry.id and (simCountById[unitEntry.id] or 0) >= maxById then
+                    break
+                end
                 local spot = AutoPlace.PickBestSpot(unitEntry, cfg, simPlaced, simLaneCount)
                 if not spot then break end
                 local r = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap
                 table.insert(simPlaced, { pos = spot.pos, radius = r })
+                if unitEntry.id then
+                    simCountById[unitEntry.id] = (simCountById[unitEntry.id] or 0) + 1
+                end
                 if not unitEntry.isFarm then
                     simLaneCount[spot.k] = (simLaneCount[spot.k] or 0) + 1
                 end
@@ -1237,8 +2090,18 @@ function AutoPlace.SetConfig(userCfg)
         or prev.SpotMaxWidth ~= nextCfg.SpotMaxWidth
         or prev.MinRoadOffset ~= nextCfg.MinRoadOffset
         or prev.CellSize ~= nextCfg.CellSize
+        or prev.PlaceAnywhere ~= nextCfg.PlaceAnywhere
     )
     state.cfg = nextCfg
+    state.lastAreaRenderAt = 0
+    if not nextCfg.ShowNextPlacement and not nextCfg.ShowPlaceArea then
+        AutoPlace.ClearVisuals()
+    elseif not nextCfg.ShowNextPlacement then
+        state.nextPreviewSig = nil
+        destroyWorkspaceFolder(NEXT_FOLDER_NAME)
+    elseif not nextCfg.ShowPlaceArea then
+        destroyWorkspaceFolder(AREA_FOLDER_NAME)
+    end
     if needRescan then
         state.spots = nil
     end
@@ -1266,6 +2129,8 @@ function AutoPlace.Start(userCfg)
     state.spots = nil
     state.mapBases = nil
     state.pending = {}
+    state.failStreak = {}
+    state.blockedUntil = {}
     state.soldFarms = false
     state.soldAll = false
     state.lastGroupBuffAt = {}
@@ -1305,7 +2170,15 @@ end
 
 function AutoPlace.Stop()
     state.running = false
+    state.failStreak = {}
+    state.blockedUntil = {}
+    state.leakDeployed = {}
+    state.pendingLeakSpawns = {}
+    state.lastFarmAction = "place"
     state.lastAction = "Stopped"
+    AutoPlace.ClearVisuals()
+    if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
+    if state.pickKeyConn then pcall(function() state.pickKeyConn:Disconnect() end); state.pickKeyConn = nil end
     if state.thread then
         pcall(task.cancel, state.thread)
         state.thread = nil
@@ -2394,6 +3267,16 @@ local function makeDefaultPlaceCfg()
         SlotTargetPath = {},
         SlotTarget = {},
         NoUpgradeIds = { erwin = true, wendy = true },
+        PlaceAnywhere = false,
+        StickToPlayers = false,
+        AttackLeakedEnemies = false,
+        LeakAheadPct = 0.08,
+        LeakAttackers = {},
+        SmartFarmUpgrade = false,
+        AutoUseAbilities = false,
+        AntiPunishments = false,
+        ShowNextPlacement = false,
+        ShowPlaceArea = false,
         AutoCommander = false,
         AutoWindsong = false,
         AutoElfy = false,
@@ -2403,6 +3286,10 @@ local function makeDefaultPlaceCfg()
         SellFarmsWave = 15,
         AutoSellAllAtWave = false,
         SellAllWave = 25,
+        LanePaths = {},
+        SlotLane = {},
+        MapSpots = {},
+        UnitSpots = {},
     }
 end
 
@@ -2507,12 +3394,16 @@ local S = {
     catalog = nil,
     refreshingSlots = false,
     activeGesture = nil,
+    activeDropdown = nil,
     bgThread = nil,
     slotThread = nil,
 }
 
 local connections = {}
 local chipConnections = {}
+local spotRowConnections = {}
+local dropdownRowConnections = {}
+local dropdownSessionConnections = {}
 local tweens = setmetatable({}, { __mode = "k" })
 local repainters = {}
 local slotViews = {}
@@ -2737,14 +3628,46 @@ local function applyLoadedPayload(decoded)
             if v ~= nil then
                 if k == "SlotEnabled" or k == "SlotLimit" or k == "SlotOrder" then
                     placeCfg[k] = decodeSlotMap(v, defVal, false)
-                elseif k == "SlotTargetPath" or k == "SlotTarget" then
+                elseif k == "SlotTargetPath" or k == "SlotTarget" or k == "SlotLane" then
                     placeCfg[k] = decodeSlotMap(v, nil, true)
-                elseif k == "NoUpgradeIds" and type(v) == "table" then
+                elseif k == "LanePaths" and type(v) == "table" then
+                    local map = {}
+                    for lk, lv in pairs(v) do
+                        local n = tonumber(lk)
+                        if n and n >= 1 and n <= 5 and type(lv) == "number" then
+                            map[n] = lv
+                        end
+                    end
+                    placeCfg.LanePaths = map
+                elseif (k == "NoUpgradeIds" or k == "LeakAttackers") and type(v) == "table" then
                     local map = {}
                     for nk, nv in pairs(v) do
                         if nv == true then map[tostring(nk)] = true end
                     end
-                    placeCfg.NoUpgradeIds = map
+                    placeCfg[k] = map
+                elseif k == "MapSpots" and type(v) == "table" then
+                    local map = {}
+                    for mk, mv in pairs(v) do
+                        if type(mv) == "table" and tonumber(mv.x) and tonumber(mv.y) and tonumber(mv.z) then
+                            map[tostring(mk)] = { x = tonumber(mv.x), y = tonumber(mv.y), z = tonumber(mv.z) }
+                        end
+                    end
+                    placeCfg.MapSpots = map
+                elseif k == "UnitSpots" and type(v) == "table" then
+                    local map = {}
+                    for mk, slotsTbl in pairs(v) do
+                        if type(slotsTbl) == "table" then
+                            local smap = {}
+                            for sk, sv in pairs(slotsTbl) do
+                                local n = tonumber(sk)
+                                if n and n >= 1 and n <= 6 and type(sv) == "table" and tonumber(sv.x) and tonumber(sv.y) and tonumber(sv.z) then
+                                    smap[n] = { x = tonumber(sv.x), y = tonumber(sv.y), z = tonumber(sv.z) }
+                                end
+                            end
+                            if next(smap) ~= nil then map[tostring(mk)] = smap end
+                        end
+                    end
+                    placeCfg.UnitSpots = map
                 elseif type(v) == type(defVal) then
                     placeCfg[k] = v
                 end
@@ -2791,6 +3714,13 @@ local function saveConfigToDisk(profileOverride)
     placeOut.SlotOrder = encodeSlotMap(placeCfg.SlotOrder)
     placeOut.SlotTargetPath = encodeSlotMap(placeCfg.SlotTargetPath)
     placeOut.SlotTarget = encodeSlotMap(placeCfg.SlotTarget)
+    placeOut.SlotLane = encodeSlotMap(placeCfg.SlotLane)
+    placeOut.LanePaths = encodeSlotMap(placeCfg.LanePaths)
+    local unitSpotsOut = {}
+    for mk, slotsTbl in pairs(placeCfg.UnitSpots or {}) do
+        unitSpotsOut[tostring(mk)] = encodeSlotMap(slotsTbl)
+    end
+    placeOut.UnitSpots = unitSpotsOut
 
     local payload = {
         version = 3,
@@ -2939,11 +3869,308 @@ UI.footerHint = label(footer, "Ready", { 11, 0, 1, -22, 1, 0 }, 12, C.muted)
 UI.footerHint.Name = "Feedback"
 UI.footerHint.TextWrapped = true
 
-UI.pill = button(root, "Open BBP Center", UDim2.new(1, -145, 0.55, 0), UDim2.fromOffset(133, 40), C.purple, C.onAccent, 12)
+UI.pill = button(root, "Open BBP Center", UDim2.new(0.5, -68, 0, 12), UDim2.fromOffset(136, 40), C.purple, C.onAccent, 12)
 UI.pill.Name = "OpenHub"
 UI.pill.Visible = false
 stroke(UI.pill, C.focus)
 local pillScale = new("UIScale", { Name = "LauncherScale" }, UI.pill)
+
+-- Floating Searchable Dropdown Overlay (rendered on ScreenGui root to avoid clipping)
+local dropdownBackdrop = new("TextButton", {
+    Name = "DropdownBackdrop",
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Size = UDim2.fromScale(1, 1),
+    Text = "",
+    AutoButtonColor = false,
+    ZIndex = 90,
+    Visible = false,
+}, root)
+
+local dropdownMenu = new("Frame", {
+    Name = "DropdownOverlay",
+    BackgroundColor3 = C.card,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+    Active = true,
+    ZIndex = 100,
+    Visible = false,
+}, root)
+corner(dropdownMenu, 12)
+stroke(dropdownMenu, C.purple, 1, 0.45)
+local dropdownScale = new("UIScale", { Name = "DropdownScale", Scale = 1 }, dropdownMenu)
+
+local dropdownSearchWrap = new("Frame", {
+    Name = "SearchWrap",
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(8, 8),
+    Size = UDim2.new(1, -16, 0, 34),
+    ZIndex = 101,
+    Visible = false,
+}, dropdownMenu)
+local dropdownSearch = new("TextBox", {
+    Name = "SearchInput",
+    BackgroundColor3 = C.header,
+    BorderSizePixel = 0,
+    Size = UDim2.fromScale(1, 1),
+    PlaceholderText = "Search…",
+    PlaceholderColor3 = C.dim,
+    Text = "",
+    ClearTextOnFocus = false,
+    TextColor3 = C.text,
+    TextSize = 12,
+    Font = FONT,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    ZIndex = 102,
+}, dropdownSearchWrap)
+corner(dropdownSearch, 8)
+local dropdownSearchStroke = stroke(dropdownSearch, C.border)
+new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, dropdownSearch)
+
+local dropdownList = new("ScrollingFrame", {
+    Name = "OptionsList",
+    BackgroundTransparency = 1,
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(0, 6),
+    Size = UDim2.new(1, 0, 1, -12),
+    ScrollBarThickness = 3,
+    ScrollBarImageColor3 = C.border,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+    VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+    CanvasSize = UDim2.fromOffset(0, 0),
+    AutomaticCanvasSize = Enum.AutomaticSize.Y,
+    ZIndex = 101,
+}, dropdownMenu)
+new("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingRight = UDim.new(0, 6) }, dropdownList)
+new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, dropdownList)
+
+local function clearDropdownRows()
+    for _, conn in ipairs(dropdownRowConnections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(dropdownRowConnections)
+    for _, child in ipairs(dropdownList:GetChildren()) do
+        if not child:IsA("UIListLayout") and not child:IsA("UIPadding") then
+            child:Destroy()
+        end
+    end
+end
+
+local function clearDropdownSession()
+    clearDropdownRows()
+    for _, conn in ipairs(dropdownSessionConnections) do
+        pcall(function() conn:Disconnect() end)
+    end
+    table.clear(dropdownSessionConnections)
+end
+
+local function closeDropdown(immediate)
+    local active = S.activeDropdown
+    S.activeDropdown = nil
+    clearDropdownSession()
+    if dropdownSearch:IsFocused() then
+        pcall(function() dropdownSearch:ReleaseFocus() end)
+    end
+    if active then
+        if active.chevron and active.chevron.Parent then
+            animate(active.chevron, { Rotation = 0 }, immediate and 0 or 0.16)
+        end
+        if active.outline and active.outline.Parent then
+            animate(active.outline, { Color = C.border }, immediate and 0 or 0.16)
+        end
+    end
+    dropdownBackdrop.Visible = false
+    if immediate or not dropdownMenu.Visible then
+        cancelAnimation(dropdownScale)
+        dropdownMenu.Visible = false
+        dropdownScale.Scale = 1
+        return
+    end
+    animate(dropdownScale, { Scale = 0.96 }, 0.12, function()
+        if not S.activeDropdown then
+            dropdownMenu.Visible = false
+            dropdownScale.Scale = 1
+        end
+    end, Enum.EasingDirection.In)
+end
+
+addConnection(dropdownBackdrop.Activated, function()
+    closeDropdown()
+end)
+addConnection(dropdownSearch.Focused, function()
+    animate(dropdownSearchStroke, { Color = C.focus }, 0.16)
+end)
+addConnection(dropdownSearch.FocusLost, function()
+    animate(dropdownSearchStroke, { Color = C.border }, 0.16)
+end)
+
+local function openDropdown(config)
+    if S.disposed or not config or not config.anchor then return end
+    if S.activeDropdown and S.activeDropdown.anchor == config.anchor then
+        closeDropdown()
+        return
+    end
+    closeDropdown(true)
+
+    local items = config.items or {}
+    local showSearch = config.searchable == true or (config.searchable ~= false and #items >= 7)
+    local maxRows = config.maxVisibleRows or 7
+
+    S.activeDropdown = {
+        anchor = config.anchor,
+        chevron = config.chevron,
+        outline = config.outline,
+    }
+    if config.chevron and config.chevron.Parent then
+        animate(config.chevron, { Rotation = 180 }, 0.18)
+    end
+    if config.outline and config.outline.Parent then
+        animate(config.outline, { Color = C.purple }, 0.18)
+    end
+
+    dropdownSearch.PlaceholderText = config.searchPlaceholder or "Search…"
+    dropdownSearch.Text = ""
+    dropdownSearchWrap.Visible = showSearch
+    local searchOffset = showSearch and 46 or 6
+    dropdownList.Position = UDim2.fromOffset(0, searchOffset)
+    dropdownList.Size = UDim2.new(1, 0, 1, -(searchOffset + 6))
+
+    local anchorPos = config.anchor.AbsolutePosition - root.AbsolutePosition
+    local anchorSize = config.anchor.AbsoluteSize
+    local cam = workspace.CurrentCamera
+    local vp = root.AbsoluteSize
+    if vp.X <= 0 or vp.Y <= 0 then
+        vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+    end
+
+    local menuW = math.clamp(math.max(anchorSize.X, config.minWidth or 210), 180, math.max(180, vp.X - 16))
+    local visibleRows = math.max(1, math.min(#items, maxRows))
+    local searchH = showSearch and 44 or 0
+    local maxMenuH = math.min(searchH + visibleRows * 36 + 12, 300)
+
+    local spaceBelow = vp.Y - (anchorPos.Y + anchorSize.Y + 6)
+    local spaceAbove = anchorPos.Y - 6
+    local openUpward = spaceBelow < maxMenuH and spaceAbove > spaceBelow
+    local posX = math.clamp(anchorPos.X + anchorSize.X - menuW, 8, math.max(8, vp.X - menuW - 8))
+
+    local function applyMenuBounds(rowCount)
+        local usedRows = math.max(1, math.min(rowCount, maxRows))
+        local menuH = math.min(searchH + usedRows * 36 + 12, 300)
+        local posY = openUpward
+            and math.max(8, anchorPos.Y - 6 - menuH)
+            or math.min(vp.Y - menuH - 8, anchorPos.Y + anchorSize.Y + 6)
+        dropdownMenu.Position = UDim2.fromOffset(posX, posY)
+        dropdownMenu.Size = UDim2.fromOffset(menuW, menuH)
+    end
+    applyMenuBounds(visibleRows)
+
+    local function renderRows(queryText)
+        clearDropdownRows()
+        local query = tostring(queryText or ""):lower():match("^%s*(.-)%s*$") or ""
+        local filtered = {}
+        for _, item in ipairs(items) do
+            local labelText = tostring(item.label or item.value or "")
+            local metaText = tostring(item.meta or "")
+            if query == ""
+                or labelText:lower():find(query, 1, true)
+                or tostring(item.value or ""):lower():find(query, 1, true)
+                or metaText:lower():find(query, 1, true) then
+                table.insert(filtered, item)
+            end
+        end
+
+        applyMenuBounds(#filtered)
+
+        if #filtered == 0 then
+            local emptyLbl = label(dropdownList, "No matches", { 0, 0, 1, 0, 0, 34 }, 12, C.muted, FONT, Enum.TextXAlignment.Center)
+            emptyLbl.ZIndex = 102
+            dropdownList.CanvasPosition = Vector2.zero
+            return
+        end
+
+        local selectedIndex = nil
+        for idx, item in ipairs(filtered) do
+            local isSelected = item.value == config.selectedValue
+            if isSelected and not selectedIndex then selectedIndex = idx end
+
+            local row = new("TextButton", {
+                Name = "Option" .. idx,
+                BackgroundColor3 = isSelected and C.accentSurface or C.card,
+                BackgroundTransparency = isSelected and 0 or 1,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 34),
+                Text = "",
+                AutoButtonColor = false,
+                LayoutOrder = idx,
+                ZIndex = 102,
+            }, dropdownList)
+            corner(row, 8)
+
+            if isSelected then
+                local bar = new("Frame", {
+                    BackgroundColor3 = C.purple,
+                    BorderSizePixel = 0,
+                    Position = UDim2.fromOffset(4, 8),
+                    Size = UDim2.fromOffset(3, 18),
+                    ZIndex = 103,
+                }, row)
+                corner(bar, 2)
+            end
+
+            local hasMeta = item.meta and tostring(item.meta) ~= ""
+            local rightReserve = (isSelected and 24 or 10) + (hasMeta and 58 or 0)
+            local optLbl = label(row, tostring(item.label or item.value), { isSelected and 14 or 10, 0, 1, -(rightReserve + (isSelected and 14 or 10)), 1, 0 }, 12,
+                isSelected and C.focus or C.text, isSelected and BOLD or FONT)
+            optLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            optLbl.ZIndex = 103
+
+            if hasMeta then
+                local metaLbl = label(row, tostring(item.meta), { 0, 0, 0, 56, 1, 0 }, 11, C.muted, FONT, Enum.TextXAlignment.Right)
+                metaLbl.Position = UDim2.new(1, -(isSelected and 78 or 64), 0, 0)
+                metaLbl.ZIndex = 103
+            end
+
+            if isSelected then
+                local checkLbl = label(row, "✓", { 0, 0, 0, 20, 1, 0 }, 12, C.purple, BOLD, Enum.TextXAlignment.Center)
+                checkLbl.Position = UDim2.new(1, -24, 0, 0)
+                checkLbl.ZIndex = 103
+            end
+
+            if not isSelected then
+                table.insert(dropdownRowConnections, row.MouseEnter:Connect(function()
+                    row.BackgroundColor3 = C.raised
+                    row.BackgroundTransparency = 0
+                end))
+                table.insert(dropdownRowConnections, row.MouseLeave:Connect(function()
+                    row.BackgroundTransparency = 1
+                end))
+            end
+
+            table.insert(dropdownRowConnections, row.Activated:Connect(function()
+                closeDropdown(true)
+                if config.onSelect then config.onSelect(item) end
+            end))
+        end
+
+        dropdownList.CanvasPosition = selectedIndex and selectedIndex > maxRows
+            and Vector2.new(0, math.max(0, (selectedIndex - 2) * 36))
+            or Vector2.zero
+    end
+
+    renderRows("")
+    if showSearch then
+        table.insert(dropdownSessionConnections, dropdownSearch:GetPropertyChangedSignal("Text"):Connect(function()
+            if S.activeDropdown and S.activeDropdown.anchor == config.anchor then
+                renderRows(dropdownSearch.Text)
+            end
+        end))
+    end
+
+    dropdownBackdrop.Visible = true
+    dropdownScale.Scale = 0.96
+    dropdownMenu.Visible = true
+    animate(dropdownScale, { Scale = 1 }, 0.14)
+end
 
 local tabTitles = { "Lobby & Join", "Placement", "Match & Buffs", "Unit Slots", "Settings" }
 local compactTitles = { "Lobby", "Place", "Match", "Units", "Settings" }
@@ -3099,11 +4326,15 @@ local function shouldPlaceEngineRun()
         or placeCfg.AutoUpgrade == true
         or placeCfg.AutoStart == true
         or placeCfg.AutoSkip == true
+        or placeCfg.AutoUseAbilities == true
         or placeCfg.AutoCommander == true
         or placeCfg.AutoWindsong == true
         or placeCfg.AutoElfy == true
         or placeCfg.AutoSellFarmsAtWave == true
         or placeCfg.AutoSellAllAtWave == true
+        or placeCfg.AntiPunishments == true
+        or placeCfg.ShowNextPlacement == true
+        or placeCfg.ShowPlaceArea == true
 end
 
 local function shouldMainEngineRun()
@@ -3262,6 +4493,7 @@ end
 
 addConnection(header.InputBegan, function(input)
     if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    closeDropdown(true)
     local originPos = input.Position
     local start
     capture(input, function(pos)
@@ -3596,7 +4828,29 @@ local function makeStepper(parent, caption, lo, hi, read, write)
     return holder, paint
 end
 
-local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
+local function createChevron(parent, color)
+    local chevron = new("Frame", {
+        Name = "Chevron",
+        BackgroundTransparency = 1,
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new(1, -16, 0.5, 0),
+        Size = UDim2.fromOffset(18, 18),
+    }, parent)
+    for _, arm in ipairs({ { -2.2, 42 }, { 2.2, -42 } }) do
+        local bar = new("Frame", {
+            BackgroundColor3 = color or C.muted,
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.new(0.5, arm[1], 0.5, 0.5),
+            Size = UDim2.fromOffset(7, 2),
+            Rotation = arm[2],
+        }, chevron)
+        corner(bar, 1)
+    end
+    return chevron
+end
+
+local function makeDropdownCard(parent, title, subtitle, getOptions, getSelected, onSelect, opts)
     opts = opts or {}
     local compact = opts.compact == true
     local card = controlCard(parent, compact and 44 or 91, compact)
@@ -3625,45 +4879,169 @@ local function makeSelectorCard(parent, title, subtitle, getLabel, onStep, opts)
         subLbl = label(card, subtitle or "", { 14, 28, 1, -28, 0, 16 }, 11, C.muted)
     end
 
-    local railHeight = compact and 36 or 34
-    local buttonWidth = compact and 32 or 42
-    local valueInset = compact and 35 or 50
-    local rail = new("Frame", {
-        BackgroundColor3 = compact and C.header or C.card, BorderSizePixel = 0,
-        Position = compact and UDim2.new(0.43, 0, 0.5, -railHeight / 2) or UDim2.fromOffset(14, 47),
-        Size = compact and UDim2.new(0.57, -6, 0, railHeight) or UDim2.new(1, -28, 0, railHeight),
+    local triggerHeight = compact and 36 or 34
+    local trigger = new("TextButton", {
+        Name = compact and "Choices" or "Trigger",
+        BackgroundColor3 = compact and C.header or C.card,
+        BorderSizePixel = 0,
+        Position = compact and UDim2.new(0.43, 0, 0.5, -triggerHeight / 2) or UDim2.fromOffset(14, 47),
+        Size = compact and UDim2.new(0.57, -6, 0, triggerHeight) or UDim2.new(1, -28, 0, triggerHeight),
+        Text = "",
+        AutoButtonColor = false,
     }, card)
-    corner(rail, 8)
-    stroke(rail)
-    local buttonSize = UDim2.fromOffset(buttonWidth, railHeight)
-    local prevBtn = controlButton(rail, "‹", UDim2.fromOffset(0, 0), buttonSize, 20)
-    local valLbl = label(rail, tostring(getLabel()), { valueInset, 0, 1, -2 * valueInset, 0, railHeight }, 12, opts.color or C.focus, BOLD, Enum.TextXAlignment.Center)
-    valLbl.TextWrapped = true
-    local nextBtn = controlButton(rail, "›", UDim2.new(1, -buttonWidth, 0, 0), buttonSize, 20)
-    if compact then
-        rail.Name = "Choices"
-        prevBtn.Name = "Previous"
-        nextBtn.Name = "Next"
+    corner(trigger, 8)
+    local outline = stroke(trigger)
+    bindControlFeedback(trigger, outline, compact and C.header or C.card)
+
+    local valLbl = label(trigger, "", { 12, 0, 1, -34, 1, 0 }, 12, opts.color or C.focus, BOLD)
+    valLbl.TextTruncate = Enum.TextTruncate.AtEnd
+    local chevron = createChevron(trigger, C.muted)
+
+    local function resolveLabel(options, selected)
+        for _, item in ipairs(options or {}) do
+            if item.value == selected then
+                return tostring(item.label or item.value)
+            end
+        end
+        if opts.formatSelected then
+            return tostring(opts.formatSelected(selected))
+        end
+        if selected ~= nil and tostring(selected) ~= "" then
+            return tostring(selected)
+        end
+        return opts.placeholder or "Select…"
     end
 
     local function paint()
-        valLbl.Text = tostring(getLabel())
+        valLbl.Text = resolveLabel(getOptions(), getSelected())
     end
+    paint()
     table.insert(repainters, paint)
-    local function stepValue(delta)
-        local previous = valLbl.Text
-        onStep(delta)
-        paint()
-        if valLbl.Text ~= previous then
-            cancelAnimation(valLbl)
-            valLbl.Position = UDim2.fromOffset(valueInset + delta * (compact and 3 or 6), 0)
-            valLbl.TextTransparency = 0.34
-            animate(valLbl, { Position = UDim2.fromOffset(valueInset, 0), TextTransparency = 0 }, 0.24)
-        end
-        if opts.commit ~= false then onConfigCommit() end
+
+    addConnection(trigger.Activated, function()
+        local options = getOptions() or {}
+        openDropdown({
+            anchor = trigger,
+            chevron = chevron,
+            outline = outline,
+            items = options,
+            selectedValue = getSelected(),
+            searchable = opts.searchable,
+            searchPlaceholder = opts.searchPlaceholder or ("Search " .. title:lower() .. "…"),
+            minWidth = opts.minWidth or math.max(trigger.AbsoluteSize.X, 210),
+            maxVisibleRows = opts.maxVisibleRows or 7,
+            onSelect = function(item)
+                if onSelect then onSelect(item) end
+                paint()
+                revealValue(valLbl)
+                if opts.commit ~= false then onConfigCommit() end
+            end,
+        })
+    end)
+
+    return card, paint, subLbl
+end
+
+local function makeSegmentedCard(parent, title, subtitle, options, getSelected, onSelect, opts)
+    opts = opts or {}
+    local card = controlCard(parent, 44, true)
+    card.Name = title
+    card.AutomaticSize = Enum.AutomaticSize.Y
+    local copy = new("Frame", {
+        AutomaticSize = Enum.AutomaticSize.Y, BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(6, subtitle and subtitle ~= "" and 5 or 12),
+        Size = UDim2.new(0.36, -10, 0, 0),
+    }, card)
+    new("UIPadding", { PaddingBottom = UDim.new(0, 5) }, copy)
+    new("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }, copy)
+    local heading = label(copy, title, { 0, 0, 1, 0, 0, 18 }, 13, C.text, BOLD)
+    local subLbl = label(copy, subtitle or "", { 0, 0, 1, 0, 0, 14 }, 11, C.muted)
+    subLbl.LayoutOrder = 1
+    subLbl.Visible = subLbl.Text ~= ""
+    for _, copyLabel in ipairs({ heading, subLbl }) do
+        copyLabel.AutomaticSize = Enum.AutomaticSize.Y
+        copyLabel.TextWrapped = true
+        copyLabel.TextTruncate = Enum.TextTruncate.None
     end
-    addConnection(prevBtn.Activated, function() stepValue(-1) end)
-    addConnection(nextBtn.Activated, function() stepValue(1) end)
+
+    local rail = new("Frame", {
+        Name = "Choices",
+        BackgroundColor3 = C.header,
+        BorderSizePixel = 0,
+        Position = UDim2.new(0.36, 0, 0.5, -18),
+        Size = UDim2.new(0.64, -6, 0, 36),
+    }, card)
+    corner(rail, 8)
+    stroke(rail)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 3), PaddingRight = UDim.new(0, 3), PaddingTop = UDim.new(0, 3), PaddingBottom = UDim.new(0, 3) }, rail)
+
+    local count = math.max(1, #options)
+    local segmentButtons = {}
+    for idx, opt in ipairs(options) do
+        local optValue = type(opt) == "table" and opt.value or opt
+        local optLabel = type(opt) == "table" and (opt.label or tostring(opt.value)) or tostring(opt)
+        local segBtn = new("TextButton", {
+            Name = tostring(optValue),
+            BackgroundColor3 = C.accentSurface,
+            BackgroundTransparency = 1,
+            BorderSizePixel = 0,
+            Position = UDim2.new((idx - 1) / count, 1, 0, 0),
+            Size = UDim2.new(1 / count, -2, 1, 0),
+            Text = optLabel,
+            TextColor3 = C.muted,
+            TextSize = 10,
+            Font = FONT,
+            AutoButtonColor = false,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, rail)
+        corner(segBtn, 6)
+        local segStroke = stroke(segBtn, C.purple, 1, 1)
+        segmentButtons[idx] = { value = optValue, button = segBtn, outline = segStroke, hovered = false }
+
+        addConnection(segBtn.MouseEnter, function()
+            segmentButtons[idx].hovered = true
+            if getSelected() ~= optValue then
+                animate(segBtn, { BackgroundColor3 = C.raised, BackgroundTransparency = 0 }, 0.14)
+            end
+        end)
+        addConnection(segBtn.MouseLeave, function()
+            segmentButtons[idx].hovered = false
+            if getSelected() ~= optValue then
+                animate(segBtn, { BackgroundTransparency = 1 }, 0.14)
+            end
+        end)
+        addConnection(segBtn.Activated, function()
+            closeDropdown(true)
+            if getSelected() ~= optValue then
+                if onSelect then onSelect(optValue) end
+                if opts.commit ~= false then onConfigCommit() end
+            end
+            for _, entry in ipairs(segmentButtons) do
+                local active = entry.value == getSelected()
+                entry.button.Font = active and BOLD or FONT
+                animate(entry.button, {
+                    BackgroundColor3 = active and C.accentSurface or C.raised,
+                    BackgroundTransparency = active and 0 or (entry.hovered and 0 or 1),
+                    TextColor3 = active and C.focus or C.muted,
+                }, 0.16)
+                animate(entry.outline, { Transparency = active and 0.45 or 1 }, 0.16)
+            end
+        end)
+    end
+
+    local function paint()
+        local current = getSelected()
+        for _, entry in ipairs(segmentButtons) do
+            local active = entry.value == current
+            entry.button.Font = active and BOLD or FONT
+            entry.button.BackgroundColor3 = active and C.accentSurface or C.raised
+            entry.button.BackgroundTransparency = active and 0 or (entry.hovered and 0 or 1)
+            entry.button.TextColor3 = active and C.focus or C.muted
+            entry.outline.Transparency = active and 0.45 or 1
+        end
+    end
+    paint()
+    table.insert(repainters, paint)
     return card, paint, subLbl
 end
 
@@ -3979,8 +5357,16 @@ local function buildMainTab()
         mainStateLbl.Text = where and (where .. "  ·  " .. tostring(status)) or tostring(status)
         local portalsN = (S.catalog and S.catalog.OwnedPortals and #S.catalog.OwnedPortals) or 0
         local mode = mainCfg.ModeKind
+        local overrideId = tostring(mainCfg.LevelId or ""):match("^%s*(.-)%s*$") or ""
         local targetId = (type(check) == "table" and check.levelId) or mainCfg.WorldId or "—"
-        if mode == "Mansion" then
+        if overrideId ~= "" then
+            if mode == "Artifact" then
+                local item = currentWorldEntry()
+                targetId = (item and item.name) or overrideId
+            else
+                targetId = overrideId .. " (override)"
+            end
+        elseif mode == "Mansion" then
             targetId = "Room " .. tostring((mainCfg.JoinLastRoom and type(check) == "table" and check.furthestRoom) or mainCfg.MansionRoom)
         elseif mode == "Portal" then
             targetId = (type(check) == "table" and check.portal and (check.portal.name .. " T" .. tostring(check.portal.tier))) or "Auto-select portal"
@@ -3996,13 +5382,16 @@ local function buildMainTab()
     local join = makeGroup(stageRight, "LobbyBehavior", "Joining")
     local actions = makeGroup(stageRight, "LobbyActions", "Lobby actions")
 
-    makeSelectorCard(target, "Join Mode", nil, function()
-        return modeName(mainCfg.ModeKind)
-    end, function(delta)
-        local idx = 1
-        for i, m in ipairs(MODES) do if m == mainCfg.ModeKind then idx = i break end end
-        idx = ((idx - 1 + delta) % #MODES) + 1
-        mainCfg.ModeKind = MODES[idx]
+    makeDropdownCard(target, "Join Mode", nil, function()
+        local out = {}
+        for _, m in ipairs(MODES) do
+            table.insert(out, { value = m, label = modeName(m) })
+        end
+        return out
+    end, function()
+        return mainCfg.ModeKind
+    end, function(opt)
+        mainCfg.ModeKind = opt.value
         local list = getWorldListForMode()
         if list[1] then
             if mainCfg.ModeKind == "Artifact" then
@@ -4014,57 +5403,83 @@ local function buildMainTab()
         end
         repaintAll()
         UI.refreshMainBanner()
-    end, compact)
+    end, { compact = true, searchable = false, maxVisibleRows = 8 })
     configToggle(target, "Auto Join", "Join the selected activity", "AutoJoin")
 
-    local world = makeSelectorCard(target, "World / Stage", nil, function()
+    local world = makeDropdownCard(target, "World / Stage", nil, function()
+        local out = {}
+        for _, item in ipairs(getWorldListForMode()) do
+            table.insert(out, {
+                value = item.id,
+                label = item.name or tostring(item.id),
+                meta = item.acts and (tostring(item.acts) .. (item.acts == 1 and " act" or " acts")) or nil,
+            })
+        end
+        return out
+    end, function()
         local item = currentWorldEntry()
-        return item and item.name or tostring(mainCfg.WorldId)
-    end, function(delta)
-        local _, idx, list = currentWorldEntry()
-        if #list == 0 then return end
-        idx = ((idx - 1 + delta) % #list) + 1
+        return item and item.id or (mainCfg.ModeKind == "Artifact" and mainCfg.LevelId or mainCfg.WorldId)
+    end, function(opt)
         if mainCfg.ModeKind == "Artifact" then
-            mainCfg.LevelId = list[idx].id
+            mainCfg.LevelId = opt.value
         else
-            mainCfg.WorldId = list[idx].id
+            mainCfg.WorldId = opt.value
             mainCfg.LevelId = ""
         end
+        repaintAll()
         UI.refreshMainBanner()
-    end, compact)
-    local act = makeSelectorCard(target, "Act", nil, function()
-        return "Act " .. tostring(mainCfg.Act)
-    end, function(delta)
+    end, { compact = true, searchable = true, searchPlaceholder = "Search world or stage…" })
+
+    local act = makeDropdownCard(target, "Act", nil, function()
         local item = currentWorldEntry()
         local maxAct = (item and item.acts) or 6
-        mainCfg.Act = math.clamp((tonumber(mainCfg.Act) or 1) + delta, 1, maxAct)
-        UI.refreshMainBanner()
-    end, compact)
-    local room = makeSelectorCard(target, "Room", nil, function()
-        return tostring(mainCfg.MansionRoom)
-    end, function(delta)
-        mainCfg.MansionRoom = math.clamp((tonumber(mainCfg.MansionRoom) or 1) + delta, 1, 200)
-        UI.refreshMainBanner()
-    end, compact)
-    local difficulty = makeSelectorCard(target, "Difficulty", nil, function()
-        return mainCfg.ModeKind == "Mansion" and mainCfg.MansionDifficulty or mainCfg.Difficulty
-    end, function(delta)
-        local cur = mainCfg.ModeKind == "Mansion" and mainCfg.MansionDifficulty or mainCfg.Difficulty
-        local idx = 1
-        for i, d in ipairs(DIFFS) do if d == cur then idx = i break end end
-        idx = ((idx - 1 + delta) % #DIFFS) + 1
-        if mainCfg.ModeKind == "Mansion" then
-            mainCfg.MansionDifficulty = DIFFS[idx]
-        else
-            mainCfg.Difficulty = DIFFS[idx]
+        local out = {}
+        for a = 1, maxAct do
+            table.insert(out, { value = a, label = "Act " .. tostring(a) })
         end
-    end, compact)
+        return out
+    end, function()
+        return tonumber(mainCfg.Act) or 1
+    end, function(opt)
+        mainCfg.Act = opt.value
+        UI.refreshMainBanner()
+    end, { compact = true, searchable = false, minWidth = 170 })
 
-    local latestAct = configToggle(target, "Latest Story Act", nil, "JoinLastAct")
-    local latestRoom = configToggle(target, "Latest Mansion Room", nil, "JoinLastRoom")
+    local room = makeDropdownCard(target, "Room", nil, function()
+        local out = {}
+        for r = 1, 200 do
+            table.insert(out, { value = r, label = "Room " .. tostring(r) })
+        end
+        return out
+    end, function()
+        return tonumber(mainCfg.MansionRoom) or 1
+    end, function(opt)
+        mainCfg.MansionRoom = opt.value
+        UI.refreshMainBanner()
+    end, { compact = true, searchable = true, searchPlaceholder = "Type room # (1-200)…" })
+
+    local difficulty = makeSegmentedCard(target, "Difficulty", nil, DIFFS, function()
+        return mainCfg.ModeKind == "Mansion" and mainCfg.MansionDifficulty or mainCfg.Difficulty
+    end, function(value)
+        if mainCfg.ModeKind == "Mansion" then
+            mainCfg.MansionDifficulty = value
+        else
+            mainCfg.Difficulty = value
+        end
+        UI.refreshMainBanner()
+    end)
+
+    local latestAct = makeToggle(target, "Latest Story Act", nil,
+        function() return mainCfg.JoinLastAct end,
+        function(v) mainCfg.JoinLastAct = v; UI.refreshMainBanner() end,
+        compact)
+    local latestRoom = makeToggle(target, "Latest Mansion Room", nil,
+        function() return mainCfg.JoinLastRoom end,
+        function(v) mainCfg.JoinLastRoom = v; UI.refreshMainBanner() end,
+        compact)
     makeTextInputCard(target, "Level ID Override", "Blank uses the stage selection",
         function() return mainCfg.LevelId end,
-        function(v) mainCfg.LevelId = v end,
+        function(v) mainCfg.LevelId = v; UI.refreshMainBanner() end,
         compact)
 
     configToggle(join, "Auto Start Lobby", nil, "AutoStartLobby")
@@ -4115,11 +5530,19 @@ local function buildMainTab()
     end)
 
     local function tierSelector(parent, title, description, key)
-        makeSelectorCard(parent, title, description, function()
-            return "T" .. tostring(mainCfg[key])
-        end, function(delta)
-            mainCfg[key] = math.clamp((tonumber(mainCfg[key]) or 0) + delta, 0, 25)
-        end, compact)
+        makeDropdownCard(parent, title, description, function()
+            local out = {
+                { value = 0, label = "Any (T0)", meta = description },
+            }
+            for t = 1, 25 do
+                table.insert(out, { value = t, label = "T" .. tostring(t) })
+            end
+            return out
+        end, function()
+            return tonumber(mainCfg[key]) or 0
+        end, function(opt)
+            mainCfg[key] = opt.value
+        end, { compact = true, searchable = true, searchPlaceholder = "Search tier (0-25)…", minWidth = 190 })
     end
 
     local portalsLeft, portalsRight = makeColumns(portals)
@@ -4155,14 +5578,18 @@ end
 -- TAB 2: PLACEMENT
 -- ============================================================================
 local function buildPlacementTab()
-    local layout, rules = makeSectionPages(tabPages[2], { "Layout", "Rules" })
+    local layout, rules, spotsPage = makeSectionPages(tabPages[2], { "Layout", "Rules", "Lanes & Spots" })
     local layoutLeft, layoutRight = makeColumns(layout)
     local area = makeGroup(layoutLeft, "PlacementArea", "Placement area")
+    local visuals = makeGroup(layoutLeft, "PlacementVisuals", "Visuals")
     local spacing = makeGroup(layoutRight, "Spacing", "Spacing")
+    local movement = makeGroup(layoutRight, "MovementSafety", "Safety & Bypass")
+
     local rulesLeft, rulesRight = makeColumns(rules)
     local farms = makeGroup(rulesLeft, "FarmUnits", "Farm units")
-    local positioning = makeGroup(rulesRight, "Positioning", "Positioning")
-    local timing = makeGroup(rulesRight, "PlacementTiming", "Timing")
+    local preview = makeGroup(rulesLeft, "PreviewTools", "Preview")
+    local positioning = makeGroup(rulesLeft, "Positioning", "Positioning")
+    local leaks = makeGroup(rulesRight, "LeaksTeammates", "Leaks & Teammates")
 
     local function slider(parent, title, key, minValue, maxValue, step, formatValue)
         makeSlider(parent, title, minValue, maxValue, step,
@@ -4173,11 +5600,11 @@ local function buildPlacementTab()
             end,
             formatValue, { flat = true, height = 54 })
     end
-    local function rule(parent, title, key, description)
+    local function rule(parent, title, key, description, accent)
         makeToggle(parent, title, description,
             function() return placeCfg[key] end,
             function(value) placeCfg[key] = value end,
-            { compact = true })
+            { compact = true, accent = accent })
     end
 
     makeToggle(area, "Auto Place Units", "Place units automatically",
@@ -4185,21 +5612,278 @@ local function buildPlacementTab()
         function(v) placeCfg.AutoPlace = v end,
         { compact = true })
     slider(area, "Path Position", "TargetPathPos", 0, 1, 0.01, percent)
-    slider(area, "Search Radius", "AreaRadius", 6, 40, 1, function(value)
+    slider(area, "Place Area Size", "AreaRadius", 10, 30, 1, function(value)
         return tostring(math.floor(value)) .. " st"
     end)
     slider(area, "Min. Road Offset", "MinRoadOffset", 1, 8, 0.25, studs)
+
+    rule(visuals, "Show Next Placement", "ShowNextPlacement", "Ghost copy + Yen progress", C.cyan)
+    rule(visuals, "Show Place Area", "ShowPlaceArea", "Rings & spot availability", C.cyan)
+
     slider(spacing, "Spot Step", "SpotStep", 1, 4, 0.5, studs)
     slider(spacing, "Unit Gap", "UnitGap", 1.5, 3.0, 0.01, num2)
     slider(spacing, "Farm Gap", "FarmGap", 2.0, 4.0, 0.05, num2)
+    rule(movement, "Place Anywhere", "PlaceAnywhere", "Allow enemy road & tight spots")
+    rule(movement, "Anti Punishments", "AntiPunishments", "Walk around automatically")
 
     rule(farms, "Place Farms", "PlaceFarms", "Include economy units")
     rule(farms, "Farms Before Attackers", "FarmsBeforeAttackers")
+    local previewRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 38) }, preview)
+    local dryRunBtn = button(previewRow, "Preview spots", UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.text, 12)
+    dryRunBtn.Name = "DryRun"
+    stroke(dryRunBtn)
+    addButtonFeedback(dryRunBtn)
+    local preview3dBtn = button(previewRow, "3D markers", UDim2.new(0.5, 4, 0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.cyan, 12)
+    preview3dBtn.Name = "Preview3D"
+    stroke(preview3dBtn)
+    addButtonFeedback(preview3dBtn)
+    addConnection(dryRunBtn.Activated, function()
+        if AutoPlace and type(AutoPlace.DryRun) == "function" then
+            local ok, res = pcall(AutoPlace.DryRun, placeCfg)
+            if not ok then
+                showMessage("DryRun err: " .. tostring(res))
+            elseif type(res) == "table" and res.error then
+                showMessage("DryRun: " .. tostring(res.error))
+            elseif type(res) == "table" and type(res.plan) == "table" then
+                showMessage(string.format("DryRun: %d planned spot%s", #res.plan, #res.plan == 1 and "" or "s"))
+            else
+                showMessage("DryRun completed")
+            end
+        else
+            showMessage("AutoPlacement unavailable")
+        end
+    end)
+    addConnection(preview3dBtn.Activated, function()
+        if AutoPlace and type(AutoPlace.ShowPreview3D) == "function" then
+            local ok, res = pcall(AutoPlace.ShowPreview3D, placeCfg)
+            if not ok then
+                showMessage("Preview3D err: " .. tostring(res))
+            elseif type(res) == "table" and res.error then
+                showMessage("Preview3D: " .. tostring(res.error))
+            elseif type(res) == "table" and type(res.plan) == "table" then
+                showMessage(string.format("Showing %d 3D marker%s", #res.plan, #res.plan == 1 and "" or "s"))
+            else
+                showMessage("3D markers updated")
+            end
+        else
+            showMessage("AutoPlacement unavailable")
+        end
+    end)
     rule(positioning, "Prefer Hill for Hybrids", "HybridPreferHill")
     rule(positioning, "Face Road", "FaceRoad", "Orient attackers toward the path")
-    slider(timing, "Place Delay", "PlaceDelay", 0.1, 1.5, 0.05, function(value)
+    slider(positioning, "Place Delay", "PlaceDelay", 0.1, 1.5, 0.05, function(value)
         return num2(value) .. "s"
     end)
+
+    rule(leaks, "Stick To Players", "StickToPlayers", "Cluster near teammates per lane")
+    rule(leaks, "Attack Leaked Enemies", "AttackLeakedEnemies", "Intercept enemies past area")
+    slider(leaks, "Leak Ahead %", "LeakAheadPct", 0, 0.30, 0.02, percent)
+    makeTextInputCard(leaks, "Leak Attackers Filter", "Blank uses any attacker (e.g. goku naruto)",
+        function()
+            local keys = {}
+            for k, v in pairs(placeCfg.LeakAttackers or {}) do
+                if v then table.insert(keys, k) end
+            end
+            table.sort(keys)
+            return table.concat(keys, " ")
+        end,
+        function(v)
+            local map = {}
+            for tok in tostring(v or ""):lower():gmatch("[%w_%-]+") do
+                map[tok] = true
+            end
+            placeCfg.LeakAttackers = map
+        end,
+        { compact = true })
+
+    -- Lanes & Spots Page
+    local spotsLeft, spotsRight = makeColumns(spotsPage)
+    local spotPickGroup = makeGroup(spotsLeft, "SpotTargets", "Map Spot & Unit Spots")
+    local savedSpotsGroup = makeGroup(spotsLeft, "SavedSpots", "Saved map & unit spots")
+    local lanesGroup = makeGroup(spotsRight, "AdvancedLanes", "Advanced Lanes (Lane 1–5)")
+
+    local function currentMapKey()
+        if AutoPlace and type(AutoPlace.GetMapKey) == "function" then
+            local ok, mk = pcall(AutoPlace.GetMapKey)
+            if ok and type(mk) == "string" and mk ~= "" then return mk end
+        end
+        return "place_" .. tostring(game.PlaceId)
+    end
+
+    local spotStatusLbl = label(spotPickGroup, "Map: —", { 6, 0, 1, -12, 0, 20 }, 11, C.muted)
+    local laneStatusLbl = label(lanesGroup, "Default uses Auto Place Path %", { 6, 0, 1, -12, 0, 20 }, 11, C.muted)
+
+    local selectedPickSlot = 1
+    local pickMapBtn = button(spotPickGroup, "Pick Map Spot (click ground)", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 36), C.accentSurface, C.purple, 12)
+    pickMapBtn.Name = "PickMapSpot"
+    stroke(pickMapBtn, C.purple, 1, 0.5)
+    addButtonFeedback(pickMapBtn)
+
+    makeDropdownCard(spotPickGroup, "Unit Spot Slot", nil, function()
+        local out = {}
+        for s = 1, 6 do
+            table.insert(out, { value = s, label = "Slot " .. tostring(s) })
+        end
+        return out
+    end, function()
+        return selectedPickSlot
+    end, function(opt)
+        selectedPickSlot = opt.value
+    end, { compact = true, searchable = false, commit = false })
+
+    local pickUnitBtn = button(spotPickGroup, "Pick Unit Spot for Selected Slot", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 36), C.raised, C.cyan, 12)
+    pickUnitBtn.Name = "PickUnitSpot"
+    stroke(pickUnitBtn, C.cyan, 1, 0.6)
+    addButtonFeedback(pickUnitBtn)
+
+    local savedEmptyLbl = label(savedSpotsGroup, "No saved Map Spots or Unit Spots yet", { 6, 0, 1, -12, 0, 24 }, 11, C.muted)
+    local spotRowsHolder = new("Frame", {
+        Name = "SpotRows", BackgroundTransparency = 1, AutomaticSize = Enum.AutomaticSize.Y,
+        Size = UDim2.new(1, -2, 0, 0),
+    }, savedSpotsGroup)
+    new("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, spotRowsHolder)
+
+    local function repaintSpotControls()
+        local mk = currentMapKey()
+        local hasMapSpot = placeCfg.MapSpots and placeCfg.MapSpots[mk] ~= nil
+        spotStatusLbl.Text = hasMapSpot
+            and ("Map: " .. mk .. "  ·  Map Spot active")
+            or ("Map: " .. mk .. "  ·  No Map Spot")
+        spotStatusLbl.TextColor3 = hasMapSpot and C.purple or C.muted
+        laneStatusLbl.Text = hasMapSpot
+            and "Locked on this map (Map Spot overrides lanes)"
+            or "Set % per lane (Default uses Path Position)"
+        laneStatusLbl.TextColor3 = hasMapSpot and C.gold or C.muted
+
+        for _, conn in ipairs(spotRowConnections) do pcall(function() conn:Disconnect() end) end
+        table.clear(spotRowConnections)
+        for _, child in ipairs(spotRowsHolder:GetChildren()) do
+            if not child:IsA("UIListLayout") then child:Destroy() end
+        end
+
+        local entries = {}
+        for mapId, pt in pairs(placeCfg.MapSpots or {}) do
+            if type(pt) == "table" and pt.x then
+                table.insert(entries, {
+                    kind = "map", mapKey = mapId, pt = pt,
+                    title = "Map · " .. tostring(mapId),
+                    detail = string.format("(%.0f, %.0f, %.0f)", pt.x, pt.y, pt.z),
+                })
+            end
+        end
+        for mapId, slotsMap in pairs(placeCfg.UnitSpots or {}) do
+            for s, pt in pairs(slotsMap or {}) do
+                if type(pt) == "table" and pt.x then
+                    table.insert(entries, {
+                        kind = "unit", mapKey = mapId, slot = s, pt = pt,
+                        title = string.format("Slot %s · %s", tostring(s), tostring(mapId)),
+                        detail = string.format("(%.0f, %.0f, %.0f)", pt.x, pt.y, pt.z),
+                    })
+                end
+            end
+        end
+        table.sort(entries, function(a, b) return a.title < b.title end)
+        savedEmptyLbl.Visible = #entries == 0
+
+        for idx, item in ipairs(entries) do
+            local row = controlCard(spotRowsHolder, 38, false)
+            row.LayoutOrder = idx
+            local tLbl = label(row, item.title, { 10, 2, 1, -86, 0, 18 }, 11, item.kind == "map" and C.purple or C.cyan, BOLD)
+            tLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            local dLbl = label(row, item.detail, { 10, 19, 1, -86, 0, 15 }, 10, C.muted)
+            dLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            local delBtn = button(row, "×", UDim2.new(1, -70, 0.5, -13), UDim2.fromOffset(62, 26), C.card, C.muted, 11)
+            stroke(delBtn)
+            local armed = false
+            table.insert(spotRowConnections, delBtn.Activated:Connect(function()
+                if not armed then
+                    armed = true
+                    delBtn.Text = "Confirm ×"
+                    delBtn.TextColor3 = C.red
+                    task.delay(3, function()
+                        if armed and delBtn.Parent then
+                            armed = false
+                            delBtn.Text = "×"
+                            delBtn.TextColor3 = C.muted
+                        end
+                    end)
+                else
+                    if item.kind == "map" then
+                        placeCfg.MapSpots[item.mapKey] = nil
+                    elseif placeCfg.UnitSpots[item.mapKey] then
+                        placeCfg.UnitSpots[item.mapKey][item.slot] = nil
+                        if next(placeCfg.UnitSpots[item.mapKey]) == nil then
+                            placeCfg.UnitSpots[item.mapKey] = nil
+                        end
+                    end
+                    repaintAll()
+                    onConfigCommit()
+                    showMessage("Spot removed")
+                end
+            end))
+        end
+    end
+    repaintSpotControls()
+    table.insert(repainters, repaintSpotControls)
+
+    local function beginSpotPick(kind)
+        if not matchAvailable() then
+            showMessage("Enter a match first to pick ground spots")
+            return
+        end
+        if not AutoPlace or type(AutoPlace.PickSpotFromClick) ~= "function" then
+            showMessage("AutoPlacement picker unavailable")
+            return
+        end
+        UI.pickingSpot = true
+        UI.pill.Size = UDim2.fromOffset(252, 40)
+        UI.pill.Text = kind == "map"
+            and "Click ground: Map Spot (Esc=cancel)"
+            or ("Click ground: Slot " .. tostring(selectedPickSlot) .. " (Esc=cancel)")
+        UI.setVisible(false)
+        AutoPlace.PickSpotFromClick(function(picked)
+            enqueueUiTask(function()
+                UI.pickingSpot = false
+                UI.pill.Size = UDim2.fromOffset(136, 40)
+                UI.pill.Text = "Open BBP Center"
+                UI.setVisible(true)
+                if picked then
+                    local mk = picked.mapKey or currentMapKey()
+                    if kind == "map" then
+                        placeCfg.MapSpots[mk] = { x = picked.x, y = picked.y, z = picked.z }
+                        showMessage("Saved Map Spot for " .. mk)
+                    else
+                        placeCfg.UnitSpots[mk] = placeCfg.UnitSpots[mk] or {}
+                        placeCfg.UnitSpots[mk][selectedPickSlot] = { x = picked.x, y = picked.y, z = picked.z }
+                        showMessage("Saved Slot " .. selectedPickSlot .. " Spot for " .. mk)
+                    end
+                    repaintAll()
+                    onConfigCommit()
+                else
+                    showMessage("Spot pick cancelled")
+                end
+            end)
+        end)
+    end
+    addConnection(pickMapBtn.Activated, function() beginSpotPick("map") end)
+    addConnection(pickUnitBtn.Activated, function() beginSpotPick("unit") end)
+
+    local function laneOptions()
+        local out = { { value = -1, label = "Default", meta = "Global" } }
+        for pct = 0, 100, 5 do
+            table.insert(out, { value = pct / 100, label = tostring(pct) .. "%" })
+        end
+        return out
+    end
+    for laneIdx = 1, 5 do
+        makeDropdownCard(lanesGroup, "Lane " .. tostring(laneIdx), nil, laneOptions, function()
+            local v = placeCfg.LanePaths and placeCfg.LanePaths[laneIdx]
+            return v ~= nil and (math.round(v * 20) / 20) or -1
+        end, function(opt)
+            placeCfg.LanePaths = placeCfg.LanePaths or {}
+            placeCfg.LanePaths[laneIdx] = (opt.value and opt.value >= 0) and opt.value or nil
+        end, { compact = true, searchable = false, minWidth = 170 })
+    end
 end
 
 -- ============================================================================
@@ -4249,7 +5933,8 @@ local function buildMatchTab()
     local checkTiming = makeGroup(upgradesLeft, "AutomationTiming", "Automation timing")
     local exclusions = makeGroup(upgradesRight, "ExcludedUpgrades", "Upgrade exclusions")
     placeToggle(upgradeRules, "Auto Upgrade", "Spend Yen on placed units", "AutoUpgrade")
-    placeToggle(upgradeRules, "Upgrade Farms First", nil, "UpgradeFarmsFirst")
+    placeToggle(upgradeRules, "Upgrade Farms First", "Alternate farm upgrades & attackers", "UpgradeFarmsFirst")
+    placeToggle(upgradeRules, "Smart Farm Upgrade", "Upgrade affordable farms while saving", "SmartFarmUpgrade")
     makeSlider(checkTiming, "Tick Interval", 0.1, 1.0, 0.05,
         function() return placeCfg.TickInterval end,
         function(v) placeCfg.TickInterval = v end,
@@ -4331,6 +6016,7 @@ local function buildMatchTab()
     local buffsLeft, buffsRight = makeColumns(buffs)
     local support = makeGroup(buffsLeft, "SupportUnits", "Auto-cast support buffs")
     local buffTiming = makeGroup(buffsRight, "BuffTiming", "Buff timing")
+    placeToggle(support, "Auto Use Abilities", "Cast active skills on all units", "AutoUseAbilities", C.cyan)
     placeToggle(support, "Commander", "Erwin", "AutoCommander", C.cyan)
     placeToggle(support, "Windsong", "Wendy / Wenda", "AutoWindsong", C.cyan)
     placeToggle(support, "Elfy", "Sylph / evolved Leafa", "AutoElfy", C.cyan)
@@ -4408,7 +6094,7 @@ local function buildSlotsTab()
         summary.Name = "Summary"
         local card = new("Frame", {
             Name = "UnitSlot" .. slot, BackgroundColor3 = C.card, BorderSizePixel = 0,
-            Size = UDim2.new(1, -2, 0, 270),
+            Size = UDim2.new(1, -2, 0, 326),
         }, page)
         corner(card, 11)
         stroke(card)
@@ -4459,36 +6145,119 @@ local function buildSlotsTab()
             function() return placeCfg.SlotLimit[slot] or 6 end,
             function(v) placeCfg.SlotLimit[slot] = v end)
 
-        -- Target Priority Cycle
+        -- Target Priority Dropdown
         local targetLabel = label(card, "Target priority", { 0, 52, 0.5, -18, 0, 17 }, 12, C.muted, BOLD)
         targetLabel.Position = UDim2.new(0.5, 6, 0, 52)
-        local targetBtn = button(card, "Default", UDim2.new(0.5, 6, 0, 73), UDim2.new(0.5, -18, 0, 34), C.raised, C.purple, 12)
-        stroke(targetBtn)
+        local targetBtn = new("TextButton", {
+            Name = "TargetPriority",
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Position = UDim2.new(0.5, 6, 0, 73),
+            Size = UDim2.new(0.5, -18, 0, 34),
+            Text = "",
+            AutoButtonColor = false,
+        }, card)
+        corner(targetBtn, 8)
+        local targetOutline = stroke(targetBtn)
+        bindControlFeedback(targetBtn, targetOutline, C.raised)
+        local targetValLbl = label(targetBtn, "Default", { 12, 0, 1, -34, 1, 0 }, 12, C.text, BOLD)
+        targetValLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        local targetChevron = createChevron(targetBtn, C.muted)
         local function paintTarget()
             local cur = placeCfg.SlotTarget[slot] or "Default"
-            targetBtn.Text = cur .. "  ›"
-            targetBtn.TextColor3 = cur == "Default" and C.text or C.purple
+            targetValLbl.Text = cur
+            targetValLbl.TextColor3 = cur == "Default" and C.text or C.purple
         end
         paintTarget()
         table.insert(repainters, paintTarget)
         addConnection(targetBtn.Activated, function()
-            local cur = placeCfg.SlotTarget[slot] or "Default"
-            local idx = 1
-            for i, t in ipairs(TARGETS) do if t == cur then idx = i break end end
-            idx = (idx % #TARGETS) + 1
-            placeCfg.SlotTarget[slot] = TARGETS[idx] == "Default" and nil or TARGETS[idx]
-            paintTarget()
-            onConfigCommit()
+            local options = {}
+            for _, t in ipairs(TARGETS) do
+                table.insert(options, { value = t, label = t })
+            end
+            openDropdown({
+                anchor = targetBtn,
+                chevron = targetChevron,
+                outline = targetOutline,
+                items = options,
+                selectedValue = placeCfg.SlotTarget[slot] or "Default",
+                searchable = false,
+                minWidth = math.max(targetBtn.AbsoluteSize.X, 180),
+                onSelect = function(opt)
+                    placeCfg.SlotTarget[slot] = opt.value == "Default" and nil or opt.value
+                    paintTarget()
+                    revealValue(targetValLbl)
+                    onConfigCommit()
+                end,
+            })
+        end)
+
+        -- Assigned Lane Dropdown
+        label(card, "Assigned lane", { 12, 186, 0.42, -16, 0, 32 }, 12, C.text, BOLD)
+        local laneBtn = new("TextButton", {
+            Name = "AssignedLane",
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Position = UDim2.new(0.42, 4, 0, 185),
+            Size = UDim2.new(0.58, -16, 0, 34),
+            Text = "",
+            AutoButtonColor = false,
+        }, card)
+        corner(laneBtn, 8)
+        local laneOutline = stroke(laneBtn)
+        bindControlFeedback(laneBtn, laneOutline, C.raised)
+        local laneValLbl = label(laneBtn, "Any", { 12, 0, 1, -34, 1, 0 }, 12, C.text, BOLD)
+        laneValLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        local laneChevron = createChevron(laneBtn, C.muted)
+        local function paintLane()
+            local mk = AutoPlace and type(AutoPlace.GetMapKey) == "function" and select(2, pcall(AutoPlace.GetMapKey)) or nil
+            local hasUnitSpot = mk and placeCfg.UnitSpots and placeCfg.UnitSpots[mk]
+                and (placeCfg.UnitSpots[mk][slot] or placeCfg.UnitSpots[mk][tostring(slot)]) ~= nil
+            local assigned = placeCfg.SlotLane and placeCfg.SlotLane[slot]
+            if hasUnitSpot then
+                laneValLbl.Text = "Locked (Unit Spot)"
+                laneValLbl.TextColor3 = C.gold
+            elseif assigned then
+                laneValLbl.Text = "Lane " .. tostring(assigned)
+                laneValLbl.TextColor3 = C.cyan
+            else
+                laneValLbl.Text = "Any (spread)"
+                laneValLbl.TextColor3 = C.text
+            end
+        end
+        paintLane()
+        table.insert(repainters, paintLane)
+        addConnection(laneBtn.Activated, function()
+            local opts = { { value = 0, label = "Any (spread)" } }
+            for l = 1, 5 do
+                table.insert(opts, { value = l, label = "Lane " .. tostring(l) })
+            end
+            openDropdown({
+                anchor = laneBtn,
+                chevron = laneChevron,
+                outline = laneOutline,
+                items = opts,
+                selectedValue = (placeCfg.SlotLane and placeCfg.SlotLane[slot]) or 0,
+                searchable = false,
+                minWidth = math.max(laneBtn.AbsoluteSize.X, 180),
+                onSelect = function(opt)
+                    placeCfg.SlotLane = placeCfg.SlotLane or {}
+                    placeCfg.SlotLane[slot] = (opt.value and opt.value > 0) and opt.value or nil
+                    repaintAll()
+                    revealValue(laneValLbl)
+                    onConfigCommit()
+                end,
+            })
         end)
 
         -- Custom Path Override
         new("Frame", {
             BackgroundColor3 = C.border, BorderSizePixel = 0,
-            Position = UDim2.fromOffset(12, 183), Size = UDim2.new(1, -24, 0, 1),
+            Position = UDim2.fromOffset(12, 231), Size = UDim2.new(1, -24, 0, 1),
         }, card)
-        local customToggle = button(card, "Custom path off", UDim2.new(1, -127, 0, 193), UDim2.fromOffset(115, 32), C.raised, C.muted, 11)
+        local customToggle = button(card, "Custom path off", UDim2.new(1, -127, 0, 241), UDim2.fromOffset(115, 32), C.raised, C.muted, 11)
         stroke(customToggle)
-        label(card, "Path position", { 12, 193, 1, -145, 0, 32 }, 12, C.text, BOLD)
+        label(card, "Path position", { 12, 241, 1, -145, 0, 32 }, 12, C.text, BOLD)
         local sliderCard, repaintPath = makeSlider(card, "Path position", 0, 1, 0.01,
             function() return placeCfg.SlotTargetPath[slot] end,
             function(v) placeCfg.SlotTargetPath[slot] = v end,
@@ -4501,12 +6270,26 @@ local function buildSlotsTab()
                 fallbackValue = function() return placeCfg.TargetPathPos end,
                 disabledText = function() return "Global " .. percent(placeCfg.TargetPathPos) end,
             })
-        sliderCard.Position = UDim2.fromOffset(0, 220)
+        sliderCard.Position = UDim2.fromOffset(0, 268)
         local function repaintCustom()
+            local mk = AutoPlace and type(AutoPlace.GetMapKey) == "function" and select(2, pcall(AutoPlace.GetMapKey)) or nil
+            local hasUnitSpot = mk and placeCfg.UnitSpots and placeCfg.UnitSpots[mk]
+                and (placeCfg.UnitSpots[mk][slot] or placeCfg.UnitSpots[mk][tostring(slot)]) ~= nil
+            local hasLane = placeCfg.SlotLane and placeCfg.SlotLane[slot] ~= nil
             local enabled = placeCfg.SlotTargetPath[slot] ~= nil
-            customToggle.Text = enabled and "Custom path on" or "Custom path off"
-            customToggle.TextColor3 = enabled and C.purple or C.muted
-            customToggle.BackgroundColor3 = enabled and C.accentSurface or C.raised
+            if hasUnitSpot then
+                customToggle.Text = "Locked (Unit Spot)"
+                customToggle.TextColor3 = C.gold
+                customToggle.BackgroundColor3 = C.raised
+            elseif hasLane then
+                customToggle.Text = "Locked (Lane " .. tostring(placeCfg.SlotLane[slot]) .. ")"
+                customToggle.TextColor3 = C.cyan
+                customToggle.BackgroundColor3 = C.raised
+            else
+                customToggle.Text = enabled and "Custom path on" or "Custom path off"
+                customToggle.TextColor3 = enabled and C.purple or C.muted
+                customToggle.BackgroundColor3 = enabled and C.accentSurface or C.raised
+            end
             repaintPath()
         end
         repaintCustom()
@@ -4576,18 +6359,27 @@ local function buildConfigTab()
     local profiles, startup = makeSectionPages(tabPages[5], { "Profiles", "Startup" })
     local profileSettings = makeGroup(profiles, "ProfileSettings", "Profile settings")
 
-    makeSelectorCard(profileSettings, "Active profile", nil, function()
+    makeDropdownCard(profileSettings, "Active profile", nil, function()
+        local out = {}
+        local canCheck = type(isfile) == "function"
+        for _, p in ipairs(PROFILES) do
+            local saved = canCheck and isfile(configFilePath(p))
+            table.insert(out, {
+                value = p,
+                label = p,
+                meta = saved and "Saved" or nil,
+            })
+        end
+        return out
+    end, function()
         return metaCfg.Profile
-    end, function(delta)
-        local idx = 1
-        for i, p in ipairs(PROFILES) do if p == metaCfg.Profile then idx = i break end end
-        idx = ((idx - 1 + delta) % #PROFILES) + 1
-        metaCfg.Profile = PROFILES[idx]
+    end, function(opt)
+        metaCfg.Profile = opt.value
         local ok = loadConfigFromDisk(metaCfg.Profile)
         repaintAll()
         syncEnginesLive()
         showMessage(ok and ("Loaded " .. metaCfg.Profile) or ("New profile: " .. metaCfg.Profile))
-    end, { compact = true, commit = false })
+    end, { compact = true, searchable = false, commit = false })
 
     local btnRow = new("Frame", { Name = "ProfileActions", BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 44) }, profileSettings)
     local saveBtn = button(btnRow, "Save profile", UDim2.fromOffset(0, 0), UDim2.new(1 / 3, -5, 1, 0), C.purple, C.onAccent, 12)
@@ -4675,6 +6467,7 @@ buildSlotsTab()
 buildConfigTab()
 
 local function selectTab(which)
+    closeDropdown(true)
     local previous = S.currentTab
     S.currentTab = which
     if previous ~= which then
@@ -4713,6 +6506,7 @@ end
 
 local function setVisible(show)
     if S.visible == show then return end
+    if not show then closeDropdown(true) end
     S.visible = show
     main.Interactable = show
     if show then
@@ -4731,15 +6525,50 @@ local function setVisible(show)
         end, Enum.EasingDirection.In)
     end
 end
-addConnection(UI.pill.Activated, function() setVisible(true) end)
+UI.setVisible = setVisible
+local pillDragged = false
+addConnection(UI.pill.InputBegan, function(input)
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1 and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    local originPos = input.Position
+    local startPos
+    pillDragged = false
+    capture(input, function(pos)
+        if S.disposed or S.visible then return end
+        local delta = pos - originPos
+        if not startPos then
+            if delta.Magnitude < 6 then return end
+            pillDragged = true
+            startPos = UI.pill.AbsolutePosition - root.AbsolutePosition
+        end
+        local vp = root.AbsoluteSize
+        if vp.X <= 0 or vp.Y <= 0 then
+            local cam = workspace.CurrentCamera
+            vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+        end
+        local x = math.clamp(startPos.X + delta.X, 8, math.max(8, vp.X - UI.pill.AbsoluteSize.X - 8))
+        local y = math.clamp(startPos.Y + delta.Y, 8, math.max(8, vp.Y - UI.pill.AbsoluteSize.Y - 8))
+        UI.pill.Position = UDim2.fromOffset(x, y)
+    end)
+end)
+addConnection(UI.pill.Activated, function()
+    if UI.pickingSpot then return end
+    if pillDragged then
+        pillDragged = false
+        return
+    end
+    setVisible(true)
+end)
 addConnection(UI.hideButton.Activated, function() setVisible(false) end)
 addConnection(UI.minimizeButton.Activated, function()
+    closeDropdown(true)
     S.minimized = not S.minimized
     UI.minimizeButton.Text = S.minimized and "+" or "−"
     layoutWindow(true)
 end)
 addConnection(UserInputService.InputBegan, function(input)
-    if input.KeyCode == Enum.KeyCode.RightControl and not UserInputService:GetFocusedTextBox() then
+    if input.KeyCode == Enum.KeyCode.Escape and S.activeDropdown then
+        closeDropdown()
+    elseif input.KeyCode == Enum.KeyCode.RightControl and not UserInputService:GetFocusedTextBox() then
         setVisible(not S.visible)
     end
 end)
@@ -4843,6 +6672,10 @@ local function cleanup()
     table.clear(connections)
     for _, conn in ipairs(chipConnections) do pcall(function() conn:Disconnect() end) end
     table.clear(chipConnections)
+    for _, conn in ipairs(spotRowConnections) do pcall(function() conn:Disconnect() end) end
+    table.clear(spotRowConnections)
+    clearDropdownSession()
+    S.activeDropdown = nil
     for _, tween in pairs(tweens) do pcall(function() tween:Cancel() end) end
     table.clear(tweens)
     if root then pcall(function() root:Destroy() end) end

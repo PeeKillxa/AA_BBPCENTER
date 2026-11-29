@@ -914,6 +914,144 @@ addConnection(dropdownSearch.FocusLost, function()
     animate(dropdownSearchStroke, { Color = C.border }, 0.16)
 end)
 
+local function makeVectorIcon(parent, kind, color, zIndex)
+    local z = zIndex or 1
+    local box = new("Frame", {
+        Name = "Icon",
+        BackgroundColor3 = color,
+        BackgroundTransparency = 0.86,
+        BorderSizePixel = 0,
+        Size = UDim2.fromOffset(20, 20),
+        ZIndex = z,
+    }, parent)
+    corner(box, 6)
+    if kind == "grid" then
+        for r = 0, 1 do
+            for c = 0, 1 do
+                local sq = new("Frame", {
+                    BackgroundColor3 = color, BorderSizePixel = 0,
+                    Position = UDim2.fromOffset(5 + c * 6, 5 + r * 6), Size = UDim2.fromOffset(4, 4),
+                    ZIndex = z,
+                }, box)
+                corner(sq, 1)
+            end
+        end
+    elseif kind == "sliders" then
+        for idx, yPos in ipairs({ 6, 12 }) do
+            local line = new("Frame", {
+                BackgroundColor3 = color, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(4, yPos), Size = UDim2.fromOffset(12, 2),
+                ZIndex = z,
+            }, box)
+            corner(line, 1)
+            local knob = new("Frame", {
+                BackgroundColor3 = color, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(idx == 1 and 11 or 6, yPos - 1), Size = UDim2.fromOffset(4, 4),
+                ZIndex = z,
+            }, box)
+            corner(knob, 2)
+        end
+    elseif kind == "layers" then
+        for idx, yPos in ipairs({ 5, 9, 13 }) do
+            local bar = new("Frame", {
+                BackgroundColor3 = color, BorderSizePixel = 0,
+                Position = UDim2.fromOffset(4 + (idx - 1), yPos), Size = UDim2.fromOffset(12 - (idx - 1) * 2, 2),
+                ZIndex = z,
+            }, box)
+            corner(bar, 1)
+        end
+    elseif kind == "bolt" then
+        local d = new("Frame", {
+            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(8, 8), Rotation = 45,
+            ZIndex = z,
+        }, box)
+        corner(d, 2)
+    elseif kind == "sun" then
+        local sunCore = new("Frame", {
+            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(7, 7),
+            ZIndex = z,
+        }, box)
+        corner(sunCore, 4)
+        for _, rot in ipairs({ 0, 45, 90, 135 }) do
+            local ray = new("Frame", {
+                BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+                Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(13, 2), Rotation = rot,
+                ZIndex = z,
+            }, box)
+            corner(ray, 1)
+        end
+    else -- compass / target / lobby
+        local ring = new("Frame", {
+            BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(11, 11),
+            ZIndex = z,
+        }, box)
+        corner(ring, 6)
+        stroke(ring, color, 1.5, 0.1)
+        local dot = new("Frame", {
+            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
+            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(4, 4),
+            ZIndex = z,
+        }, box)
+        corner(dot, 2)
+    end
+    return box
+end
+
+local function makeItemModelThumb(parent, modelName, pos, sizePx, zIndex)
+    local pkgs = ReplicatedStorage:FindFirstChild("packages")
+    local assets = pkgs and pkgs:FindFirstChild("assets")
+    local itemModels = assets and assets:FindFirstChild("ItemModels")
+    local srcModel = itemModels and itemModels:FindFirstChild(tostring(modelName or ""))
+    if not srcModel then return nil end
+
+    local vp = new("ViewportFrame", {
+        BackgroundColor3 = C.header,
+        BorderSizePixel = 0,
+        Position = pos,
+        Size = UDim2.fromOffset(sizePx, sizePx),
+        Ambient = Color3.fromRGB(220, 220, 220),
+        LightColor = Color3.fromRGB(255, 255, 255),
+        LightDirection = Vector3.new(-1, -1, -1),
+        ZIndex = zIndex or 103,
+    }, parent)
+    corner(vp, 6)
+
+    local ok = pcall(function()
+        local wm = Instance.new("WorldModel")
+        wm.Parent = vp
+        local clone = srcModel:Clone()
+        for _, d in ipairs(clone:GetDescendants()) do
+            if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") or d:IsA("Sound") then
+                d:Destroy()
+            end
+        end
+        clone.Parent = wm
+
+        local cf, sz
+        if clone:IsA("Model") then
+            cf, sz = clone:GetBoundingBox()
+        elseif clone:IsA("BasePart") then
+            cf, sz = clone.CFrame, clone.Size
+        end
+        if cf and sz then
+            local cam = Instance.new("Camera")
+            cam.FieldOfView = 38
+            local dist = math.max(sz.X, sz.Y, sz.Z, 0.8) * 1.45
+            cam.CFrame = CFrame.lookAt(cf.Position + Vector3.new(dist * 0.45, dist * 0.35, dist), cf.Position)
+            cam.Parent = vp
+            vp.CurrentCamera = cam
+        end
+    end)
+    if not ok then
+        vp:Destroy()
+        return nil
+    end
+    return vp
+end
+
 local function openDropdown(config)
     if S.disposed or not config or not config.anchor then return end
     if S.activeDropdown and S.activeDropdown.anchor == config.anchor then
@@ -956,7 +1094,9 @@ local function openDropdown(config)
     local menuW = math.clamp(math.max(anchorSize.X, config.minWidth or 210), 180, math.max(180, vp.X - 16))
     local hasAnyIcon = false
     for _, item in ipairs(items) do
-        if type(item.icon) == "string" and item.icon ~= "" then
+        if (type(item.icon) == "string" and item.icon ~= "")
+            or (type(item.itemModel) == "string" and item.itemModel ~= "")
+            or typeof(item.iconColor) == "Color3" then
             hasAnyIcon = true
             break
         end
@@ -1037,20 +1177,33 @@ local function openDropdown(config)
                 corner(bar, 2)
             end
 
-            local hasRowIcon = type(item.icon) == "string" and item.icon ~= ""
+            local iconX = isSelected and 12 or 8
+            local hasImg = type(item.icon) == "string" and item.icon ~= ""
+            local hasModel = type(item.itemModel) == "string" and item.itemModel ~= ""
+            local hasVec = typeof(item.iconColor) == "Color3"
             local textLeft = isSelected and 14 or 10
-            if hasRowIcon then
+            if hasImg then
                 local thumb = new("ImageLabel", {
                     BackgroundColor3 = C.header,
                     BorderSizePixel = 0,
-                    Position = UDim2.fromOffset(isSelected and 12 or 8, math.floor((rowH - 24) / 2)),
+                    Position = UDim2.fromOffset(iconX, math.floor((rowH - 24) / 2)),
                     Size = UDim2.fromOffset(24, 24),
                     Image = item.icon,
                     ScaleType = Enum.ScaleType.Crop,
                     ZIndex = 103,
                 }, row)
                 corner(thumb, 6)
-                textLeft = (isSelected and 12 or 8) + 32
+                textLeft = iconX + 32
+            elseif hasModel then
+                local thumb = makeItemModelThumb(row, item.itemModel, UDim2.fromOffset(iconX, math.floor((rowH - 24) / 2)), 24, 103)
+                if thumb then
+                    textLeft = iconX + 32
+                end
+            elseif hasVec then
+                local vec = makeVectorIcon(row, item.iconKind or "sun", item.iconColor, 103)
+                vec.Size = UDim2.fromOffset(22, 22)
+                vec.Position = UDim2.fromOffset(iconX, math.floor((rowH - 22) / 2))
+                textLeft = iconX + 30
             end
 
             local hasMeta = item.meta and tostring(item.meta) ~= ""
@@ -1148,81 +1301,6 @@ local function newTabScroll(parent, name, position, size, visible)
         Padding = UDim.new(0, 8), SortOrder = Enum.SortOrder.LayoutOrder,
     }, scroll)
     return scroll
-end
-
-local function makeVectorIcon(parent, kind, color)
-    local box = new("Frame", {
-        Name = "Icon",
-        BackgroundColor3 = color,
-        BackgroundTransparency = 0.86,
-        BorderSizePixel = 0,
-        Size = UDim2.fromOffset(20, 20),
-    }, parent)
-    corner(box, 6)
-    if kind == "grid" then
-        for r = 0, 1 do
-            for c = 0, 1 do
-                local sq = new("Frame", {
-                    BackgroundColor3 = color, BorderSizePixel = 0,
-                    Position = UDim2.fromOffset(5 + c * 6, 5 + r * 6), Size = UDim2.fromOffset(4, 4),
-                }, box)
-                corner(sq, 1)
-            end
-        end
-    elseif kind == "sliders" then
-        for idx, yPos in ipairs({ 6, 12 }) do
-            local line = new("Frame", {
-                BackgroundColor3 = color, BorderSizePixel = 0,
-                Position = UDim2.fromOffset(4, yPos), Size = UDim2.fromOffset(12, 2),
-            }, box)
-            corner(line, 1)
-            local knob = new("Frame", {
-                BackgroundColor3 = color, BorderSizePixel = 0,
-                Position = UDim2.fromOffset(idx == 1 and 11 or 6, yPos - 1), Size = UDim2.fromOffset(4, 4),
-            }, box)
-            corner(knob, 2)
-        end
-    elseif kind == "layers" then
-        for idx, yPos in ipairs({ 5, 9, 13 }) do
-            local bar = new("Frame", {
-                BackgroundColor3 = color, BorderSizePixel = 0,
-                Position = UDim2.fromOffset(4 + (idx - 1), yPos), Size = UDim2.fromOffset(12 - (idx - 1) * 2, 2),
-            }, box)
-            corner(bar, 1)
-        end
-    elseif kind == "bolt" then
-        local d = new("Frame", {
-            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(8, 8), Rotation = 45,
-        }, box)
-        corner(d, 2)
-    elseif kind == "sun" then
-        local sunCore = new("Frame", {
-            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(7, 7),
-        }, box)
-        corner(sunCore, 4)
-        for _, rot in ipairs({ 0, 45, 90, 135 }) do
-            local ray = new("Frame", {
-                BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-                Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(13, 2), Rotation = rot,
-            }, box)
-            corner(ray, 1)
-        end
-    else -- compass / target / lobby
-        local ring = new("Frame", {
-            BackgroundTransparency = 1, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(11, 11),
-        }, box)
-        corner(ring, 6)
-        stroke(ring, color, 1.5, 0.1)
-        local dot = new("Frame", {
-            BackgroundColor3 = color, BorderSizePixel = 0, AnchorPoint = Vector2.new(0.5, 0.5),
-            Position = UDim2.fromScale(0.5, 0.5), Size = UDim2.fromOffset(4, 4),
-        }, box)
-        corner(dot, 2)
-    end
-    return box
 end
 
 local tabIcons = { "lobby", "grid", "bolt", "layers", "sliders", "sun" }
@@ -3957,11 +4035,17 @@ local function buildSummerTab()
         local sc = S.summerCatalog
         local out = {}
         for _, w in ipairs((sc and sc.Weathers) or {}) do
-            table.insert(out, { value = w.name, label = w.name })
+            local kind = (w.id == "downpour" or w.id == "fire") and "bolt" or "sun"
+            table.insert(out, {
+                value = w.name,
+                label = w.name,
+                iconColor = w.color or C.purple,
+                iconKind = kind,
+            })
         end
         if #out == 0 then
             for _, name in ipairs({ "Blizzard", "Clear", "Flooded", "Inferno", "Magical", "Rainy", "Sandstorm", "Starfall", "Stormy", "Windy" }) do
-                table.insert(out, { value = name, label = name })
+                table.insert(out, { value = name, label = name, iconColor = C.cyan, iconKind = "sun" })
             end
         end
         return out
@@ -3971,7 +4055,13 @@ local function buildSummerTab()
         local sc = S.summerCatalog
         local out = {}
         for _, it in ipairs((sc and sc.MerchantItems) or {}) do
-            table.insert(out, { value = it.id, label = it.name, meta = it.id })
+            table.insert(out, {
+                value = it.id,
+                label = it.name,
+                meta = it.rarity,
+                icon = it.icon,
+                itemModel = it.itemModel,
+            })
         end
         return out
     end
@@ -3980,14 +4070,20 @@ local function buildSummerTab()
         local sc = S.summerCatalog
         local out = {}
         for _, ch in ipairs((sc and sc.Charms) or {}) do
-            table.insert(out, { value = ch.id, label = ch.name })
+            table.insert(out, {
+                value = ch.id,
+                label = ch.name,
+                meta = ch.rarity,
+                icon = ch.icon or "rbxassetid://103213240231071",
+                itemModel = ch.itemModel,
+            })
         end
         if #out == 0 then
             out = {
-                { value = "summer_charm_1", label = "Summer Charm T1 (Legendary)" },
-                { value = "summer_charm_2", label = "Summer Charm T2 (Legendary)" },
-                { value = "summer_charm_3", label = "Summer Charm T3 (Mythic)" },
-                { value = "summer_charm_4", label = "Summer Charm T4 (Secret)" },
+                { value = "summer_charm_1", label = "Summer Charm T1 (Legendary)", icon = "rbxassetid://103213240231071" },
+                { value = "summer_charm_2", label = "Summer Charm T2 (Legendary)", icon = "rbxassetid://103213240231071" },
+                { value = "summer_charm_3", label = "Summer Charm T3 (Mythic)", icon = "rbxassetid://103213240231071" },
+                { value = "summer_charm_4", label = "Summer Charm T4 (Secret)", icon = "rbxassetid://103213240231071" },
             }
         end
         return out

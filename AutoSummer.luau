@@ -450,6 +450,28 @@ local function resolveMapIcon(mapId)
     return nil
 end
 
+local function resolveItemVisual(id, def)
+    local ov = type(def) == "table" and def.override_item_model or nil
+    if type(ov) == "string" and ov:sub(1, 13) == "rbxassetid://" then
+        return ov, nil
+    end
+    local packages = ReplicatedStorage:FindFirstChild("packages")
+    local assets = packages and packages:FindFirstChild("assets")
+    local itemModels = assets and assets:FindFirstChild("ItemModels")
+    if itemModels then
+        local candidates = {}
+        if type(ov) == "string" and ov ~= "" then table.insert(candidates, ov) end
+        if id then table.insert(candidates, tostring(id)) end
+        for _, key in ipairs(candidates) do
+            local hit = itemModels:FindFirstChild(key)
+            if hit then
+                return nil, hit.Name
+            end
+        end
+    end
+    return nil, nil
+end
+
 local function writeWeatherCache(cache)
     ENV._AS_WEATHER_CACHE = cache
     if type(writefile) == "function" then
@@ -585,7 +607,8 @@ function AutoSummer.GetCatalog()
     local weathers = {}
     for wid, wv in pairs(data.Weather or {}) do
         local name = type(wv) == "table" and (wv.name or wv.display_name) or tostring(wv)
-        table.insert(weathers, { id = wid, name = name or tostring(wid) })
+        local col = (type(wv) == "table" and typeof(wv.color) == "Color3") and wv.color or Color3.fromRGB(175, 176, 255)
+        table.insert(weathers, { id = wid, name = name or tostring(wid), color = col })
     end
     table.sort(weathers, function(a, b) return a.name < b.name end)
 
@@ -596,7 +619,14 @@ function AutoSummer.GetCatalog()
         merchantSeen[id] = true
         local def = data.Items[id]
         local name = (type(def) == "table" and def.name) or (type(itemData) == "table" and itemData.name) or tostring(id)
-        table.insert(merchantItems, { id = id, name = name })
+        local icon, itemModel = resolveItemVisual(id, def)
+        table.insert(merchantItems, {
+            id = id,
+            name = name,
+            icon = icon,
+            itemModel = itemModel,
+            rarity = type(def) == "table" and def.rarity or nil,
+        })
     end
     for k, v in pairs(data.ItemsForSale or {}) do
         addMerch(type(v) == "table" and v.id or k, v)
@@ -611,11 +641,24 @@ function AutoSummer.GetCatalog()
     end
     table.sort(merchantItems, function(a, b) return a.name < b.name end)
 
+    local charms = {}
+    for _, ch in ipairs(CHARM_TIERS) do
+        local def = data.Items[ch.id]
+        local icon, itemModel = resolveItemVisual(ch.id, def)
+        table.insert(charms, {
+            id = ch.id,
+            name = ch.name,
+            icon = icon or "rbxassetid://103213240231071",
+            itemModel = itemModel,
+            rarity = type(def) == "table" and def.rarity or nil,
+        })
+    end
+
     return {
         Maps = maps,
         Weathers = weathers,
         MerchantItems = merchantItems,
-        Charms = deepCopy(CHARM_TIERS),
+        Charms = charms,
         TakeEffects = deepCopy(ALL_TAKE_EFFECTS),
         AvoidEffects = deepCopy(ALL_AVOID_EFFECTS),
         AvoidLimitKind = deepCopy(AVOID_LIMIT_KIND),

@@ -3954,6 +3954,9 @@ local function applyLoadedPayload(decoded)
         placeCfg.AutoStart = false
         placeCfg.AutoSkip = false
     end
+    if mainCfg.ModeKind ~= "Artifact" then
+        mainCfg.LevelId = ""
+    end
     ENV._AP_AUTOLOAD_TELEPORT = metaCfg.AutoLoadTeleport
     return true
 end
@@ -5868,10 +5871,6 @@ local function buildMainTab()
     local latestRoom = makeToggle(target, "Latest Mansion Room", nil,
         function() return mainCfg.JoinLastRoom end,
         function(v) mainCfg.JoinLastRoom = v; UI.refreshMainBanner() end,
-        compact)
-    makeTextInputCard(target, "Level ID Override", "Blank uses the stage selection",
-        function() return mainCfg.LevelId end,
-        function(v) mainCfg.LevelId = v; UI.refreshMainBanner() end,
         compact)
 
     configToggle(join, "Auto Start Lobby", nil, "AutoStartLobby")

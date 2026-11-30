@@ -8191,11 +8191,7 @@ local function applyLoadedPayload(decoded)
     return true
 end
 
-local function saveConfigToDisk(profileOverride)
-    if type(writefile) ~= "function" then
-        return false, "writefile unavailable"
-    end
-    local path = configFilePath(profileOverride or metaCfg.Profile)
+local function buildConfigPayload()
     local placeOut = copyShallowDeep(placeCfg)
     placeOut.SlotEnabled = encodeSlotMap(placeCfg.SlotEnabled)
     placeOut.SlotLimit = encodeSlotMap(placeCfg.SlotLimit)
@@ -8210,7 +8206,7 @@ local function saveConfigToDisk(profileOverride)
     end
     placeOut.UnitSpots = unitSpotsOut
 
-    local payload = {
+    return {
         version = 3,
         place = placeOut,
         main = copyShallowDeep(mainCfg),
@@ -8221,6 +8217,14 @@ local function saveConfigToDisk(profileOverride)
         events = copyShallowDeep(eventsCfg),
         extras = copyShallowDeep(extrasCfg),
     }
+end
+
+local function saveConfigToDisk(profileOverride)
+    if type(writefile) ~= "function" then
+        return false, "writefile unavailable"
+    end
+    local path = configFilePath(profileOverride or metaCfg.Profile)
+    local payload = buildConfigPayload()
     local ok, err = pcall(function()
         writefile(path, HttpService:JSONEncode(payload))
     end)
@@ -13135,6 +13139,236 @@ S.bgThread = task.spawn(function()
     end
 end)
 
+-- ============================================================================
+-- WEB REMOTE CONTROL BRIDGE (Per-Account Polling + Targeted Commands)
+-- ============================================================================
+local WEB_CONTROL_URL = tostring(
+    ENV._AP_WEB_CONTROL_URL
+        or "https://exclude-seeing-terminology-canal.trycloudflare.com/api/remote"
+)
+local WEB_POLL_INTERVAL = 4
+
+local function getWebHttpFn()
+    if type(request) == "function" then return request end
+    if type(http_request) == "function" then return http_request end
+    if type(syn) == "table" and type(syn.request) == "function" then return syn.request end
+    if type(fluxus) == "table" and type(fluxus.request) == "function" then return fluxus.request end
+    if type(http) == "table" and type(http.request) == "function" then return http.request end
+    return nil
+end
+
+local cachedWebPlaceName = ""
+pcall(function()
+    local info = game:GetService("MarketplaceService"):GetProductInfo(game.PlaceId)
+    if info and info.Name then
+        cachedWebPlaceName = tostring(info.Name)
+    end
+end)
+
+local function applyWebPatch(payload)
+    if type(payload) ~= "table" then return end
+    local sectionMap = {
+        place = placeCfg,
+        main = mainCfg,
+        meta = metaCfg,
+        summer = summerCfg,
+        webhook = webhookCfg,
+        misc = miscCfg,
+        events = eventsCfg,
+        extras = extrasCfg,
+    }
+    local defPlace = makeDefaultPlaceCfg()
+    for secName, targetTbl in pairs(sectionMap) do
+        local secPatch = payload[secName]
+        if type(secPatch) == "table" then
+            for k, v in pairs(secPatch) do
+                if secName == "place" and (k == "SlotEnabled" or k == "SlotLimit" or k == "SlotOrder") and type(v) == "table" then
+                    targetTbl[k] = decodeSlotMap(v, defPlace[k], false)
+                else
+                    targetTbl[k] = v
+                end
+            end
+        end
+    end
+    ENV._AP_AUTOLOAD_TELEPORT = metaCfg.AutoLoadTeleport
+    onConfigCommit()
+    repaintAll()
+    showMessage("Web: updated")
+end
+
+local function runWebQuickAction(actionName)
+    if actionName == "stop_all" then
+        placeCfg.AutoPlace = false
+        placeCfg.AutoUpgrade = false
+        placeCfg.AutoStart = false
+        placeCfg.AutoSkip = false
+        mainCfg.AutoJoin = false
+        mainCfg.AutoReplay = false
+        mainCfg.AutoNextStory = false
+        mainCfg.AutoNextRoom = false
+        mainCfg.AutoNextPortal = false
+        mainCfg.AutoLeave = false
+        summerCfg.AutoJoinSummerHunt = false
+        summerCfg.AutoPickCards = false
+        eventsCfg.AutoJoinMistyVillage = false
+        eventsCfg.AutoJoinEventTower = false
+        eventsCfg.AutoDungeon = false
+        extrasCfg.AutoRelics = false
+        extrasCfg.AutoEvolve = false
+        miscCfg.AutoSummon = false
+        miscCfg.AutoSellUnits = false
+        onConfigCommit()
+        repaintAll()
+        showMessage("Web: stopped all")
+    elseif actionName == "start_summer_farm" then
+        summerCfg.AutoJoinSummerHunt = true
+        summerCfg.AutoPickCards = true
+        placeCfg.AutoPlace = true
+        placeCfg.AutoUpgrade = true
+        placeCfg.AutoStart = true
+        placeCfg.AutoSkip = true
+        mainCfg.AutoReplay = true
+        onConfigCommit()
+        repaintAll()
+        showMessage("Web: Summer Farm ON")
+    elseif actionName == "start_story_farm" then
+        mainCfg.ModeKind = "Story"
+        mainCfg.AutoJoin = true
+        mainCfg.AutoNextStory = true
+        placeCfg.AutoPlace = true
+        placeCfg.AutoUpgrade = true
+        placeCfg.AutoStart = true
+        placeCfg.AutoSkip = true
+        onConfigCommit()
+        repaintAll()
+        showMessage("Web: Story Farm ON")
+    elseif actionName == "rejoin_lobby" then
+        showMessage("Web: teleporting to Lobby")
+        pcall(function()
+            game:GetService("TeleportService"):Teleport(8304191830, LocalPlayer)
+        end)
+    elseif actionName == "save_config" then
+        saveConfigToDisk()
+        showMessage("Web: saved config")
+    elseif actionName == "toggle_ui" then
+        setVisible(not S.visible)
+    elseif actionName == "reload_hub" then
+        showMessage("Web: reloading hub")
+        task.spawn(function()
+            local okGet, body = pcall(function()
+                return game:HttpGet("https://raw.githubusercontent.com/PeeKillxa/AA_BBPCENTER/main/AutoHub_AllInOne.luau")
+            end)
+            if okGet and type(body) == "string" and #body > 100 then
+                local fn = loadstring(body)
+                if fn then fn() end
+            end
+        end)
+    end
+end
+
+local executedWebCmdIds = {}
+local pendingWebAckIds = {}
+
+local function sendWebHeartbeat()
+    local httpFn = getWebHttpFn()
+    if not httpFn or S.disposed then return false end
+
+    local inLobby = AutoMain and type(AutoMain.IsLobby) == "function" and AutoMain.IsLobby() or (game.PlaceId == 8304191830)
+    local payload = {
+        action = "heartbeat",
+        user_id = LocalPlayer.UserId,
+        username = LocalPlayer.Name,
+        display_name = LocalPlayer.DisplayName,
+        avatar_url = string.format(
+            "https://www.roblox.com/headshot-thumbnail/image?userId=%d&width=150&height=150&format=png",
+            LocalPlayer.UserId
+        ),
+        place_id = game.PlaceId,
+        job_id = tostring(game.JobId or ""),
+        in_lobby = inLobby,
+        map_name = cachedWebPlaceName ~= "" and cachedWebPlaceName or tostring(game.PlaceId),
+        hub_version = "BBP-WebRemote-1.0",
+        running = {
+            main = S.mainRunning == true,
+            place = S.placeRunning == true,
+            summer = S.summerRunning == true,
+            webhook = S.webhookRunning == true,
+            misc = S.miscRunning == true,
+            events = S.eventsRunning == true,
+            extras = S.extrasRunning == true,
+        },
+        config = buildConfigPayload(),
+        ack_ids = pendingWebAckIds,
+    }
+
+    local okReq, res = pcall(function()
+        return httpFn({
+            Url = WEB_CONTROL_URL,
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = HttpService:JSONEncode(payload),
+        })
+    end)
+    if not okReq or type(res) ~= "table" then
+        return false
+    end
+
+    pendingWebAckIds = {}
+    local rawBody = res.Body or res.body
+    if type(rawBody) ~= "string" or #rawBody == 0 then
+        return false
+    end
+
+    local okDec, decoded = pcall(function()
+        return HttpService:JSONDecode(rawBody)
+    end)
+    if not okDec or type(decoded) ~= "table" or type(decoded.commands) ~= "table" then
+        return false
+    end
+
+    local executedAny = false
+    for _, cmd in ipairs(decoded.commands) do
+        if type(cmd) == "table" and type(cmd.id) == "string" then
+            if not executedWebCmdIds[cmd.id] then
+                executedWebCmdIds[cmd.id] = true
+                local cmdType = tostring(cmd.type or "")
+                local cmdPayload = type(cmd.payload) == "table" and cmd.payload or {}
+                if cmdType == "patch_config" then
+                    pcall(applyWebPatch, cmdPayload)
+                elseif cmdType == "import_config" then
+                    local cfgObj = type(cmdPayload.config) == "table" and cmdPayload.config or cmdPayload
+                    if applyLoadedPayload(cfgObj) then
+                        onConfigCommit()
+                        repaintAll()
+                        showMessage("Web: config imported")
+                    end
+                elseif cmdType == "quick_action" then
+                    pcall(runWebQuickAction, tostring(cmdPayload.name or ""))
+                end
+                executedAny = true
+            end
+            table.insert(pendingWebAckIds, cmd.id)
+        end
+    end
+
+    return executedAny
+end
+
+S.webThread = task.spawn(function()
+    task.wait(1.0)
+    while not S.disposed do
+        local ranCmd = false
+        pcall(function()
+            ranCmd = sendWebHeartbeat()
+        end)
+        if ranCmd and not S.disposed then
+            task.wait(0.25)
+            pcall(sendWebHeartbeat)
+        end
+        task.wait(WEB_POLL_INTERVAL)
+    end
+end)
+
 local function cleanup()
     if S.disposed then return end
     S.disposed = true
@@ -13150,6 +13384,7 @@ local function cleanup()
     if AutoExtras then pcall(AutoExtras.Stop) end
     if S.bgThread then pcall(task.cancel, S.bgThread) end
     if S.slotThread then pcall(task.cancel, S.slotThread) end
+    if S.webThread then pcall(task.cancel, S.webThread) end
     for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end
     table.clear(connections)
     for _, conn in ipairs(chipConnections) do pcall(function() conn:Disconnect() end) end

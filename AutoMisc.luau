@@ -274,7 +274,12 @@ function AutoMisc.GetCatalog()
     local wantedUnits = {}
     for uid, u in pairs(data.Units or {}) do
         if type(u) == "table" and (u.rarity == "Mythic" or u.rarity == "Secret") and u.name then
-            table.insert(wantedUnits, { id = tostring(uid), name = tostring(u.name), rarity = u.rarity })
+            table.insert(wantedUnits, {
+                id = tostring(uid),
+                name = tostring(u.name),
+                rarity = u.rarity,
+                model = u.model,
+            })
         end
     end
     table.sort(wantedUnits, function(a, b) return a.name < b.name end)

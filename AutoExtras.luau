@@ -212,7 +212,12 @@ function AutoExtras.GetCatalog()
 
     for id, u in pairs(data.Units or {}) do
         if type(u) == "table" and type(u.evolve) == "table" and u.name then
-            table.insert(evolvable, { id = tostring(id), name = tostring(u.name) })
+            table.insert(evolvable, {
+                id = tostring(id),
+                name = tostring(u.name),
+                rarity = u.rarity,
+                model = u.model,
+            })
         end
     end
     table.sort(evolvable, function(a, b) return a.name < b.name end)

@@ -6016,7 +6016,12 @@ function AutoMisc.GetCatalog()
     local wantedUnits = {}
     for uid, u in pairs(data.Units or {}) do
         if type(u) == "table" and (u.rarity == "Mythic" or u.rarity == "Secret") and u.name then
-            table.insert(wantedUnits, { id = tostring(uid), name = tostring(u.name), rarity = u.rarity })
+            table.insert(wantedUnits, {
+                id = tostring(uid),
+                name = tostring(u.name),
+                rarity = u.rarity,
+                model = u.model,
+            })
         end
     end
     table.sort(wantedUnits, function(a, b) return a.name < b.name end)
@@ -7120,7 +7125,12 @@ function AutoExtras.GetCatalog()
 
     for id, u in pairs(data.Units or {}) do
         if type(u) == "table" and type(u.evolve) == "table" and u.name then
-            table.insert(evolvable, { id = tostring(id), name = tostring(u.name) })
+            table.insert(evolvable, {
+                id = tostring(id),
+                name = tostring(u.name),
+                rarity = u.rarity,
+                model = u.model,
+            })
         end
     end
     table.sort(evolvable, function(a, b) return a.name < b.name end)
@@ -8648,6 +8658,156 @@ local function makeItemModelThumb(parent, modelName, pos, sizePx, zIndex)
     return vp
 end
 
+local makeUnitPortraitThumb
+do
+    local cachedUnitsData, cachedUnitModelIndex
+
+    local function getUnitsDataTable()
+        if cachedUnitsData ~= nil then
+            return cachedUnitsData or nil
+        end
+        cachedUnitsData = false
+        local src = ReplicatedStorage:FindFirstChild("src")
+        local loaderMod = src and src:FindFirstChild("Loader")
+        if loaderMod then
+            local okL, Loader = pcall(require, loaderMod)
+            if okL and type(Loader) == "table" and type(Loader.load_data) == "function" then
+                local okU, ud = pcall(Loader.load_data, nil, "Units")
+                if okU and type(ud) == "table" then
+                    cachedUnitsData = ud
+                    return ud
+                end
+            end
+        end
+        local dataFolder = src and src:FindFirstChild("Data")
+        local unitsMod = dataFolder and dataFolder:FindFirstChild("Units")
+        if unitsMod then
+            local okU, ud = pcall(require, unitsMod)
+            if okU and type(ud) == "table" then
+                cachedUnitsData = ud
+                return ud
+            end
+        end
+        return nil
+    end
+
+    local function getUnitModelIndex()
+        if cachedUnitModelIndex then return cachedUnitModelIndex end
+        local idx = {}
+        local function scanFolder(folder)
+            if not folder then return end
+            for _, ch in ipairs(folder:GetChildren()) do
+                if ch:IsA("Model") or ch:IsA("BasePart") then
+                    if not idx[ch.Name] then idx[ch.Name] = ch end
+                    local low = ch.Name:lower()
+                    if not idx[low] then idx[low] = ch end
+                end
+            end
+        end
+        local pkgs = ReplicatedStorage:FindFirstChild("packages")
+        local assets = pkgs and pkgs:FindFirstChild("assets")
+        if assets then
+            for _, folderName in ipairs({ "UnitModels", "Units", "Models", "Characters", "unit_models" }) do
+                scanFolder(assets:FindFirstChild(folderName))
+            end
+        end
+        for _, rootName in ipairs({ "_UNITS", "_MODELS", "Units" }) do
+            scanFolder(ReplicatedStorage:FindFirstChild(rootName))
+        end
+        cachedUnitModelIndex = idx
+        return idx
+    end
+
+    local function resolveUnitModel(unitId, modelRef)
+        if typeof(modelRef) == "Instance" then
+            return modelRef
+        end
+        local ud = getUnitsDataTable()
+        local def = ud and unitId and ud[unitId]
+        if type(def) == "table" then
+            if typeof(def.model) == "Instance" then
+                return def.model
+            end
+            if not modelRef and type(def.model) == "string" then
+                modelRef = def.model
+            end
+        end
+        local idx = getUnitModelIndex()
+        for _, key in ipairs({ modelRef, unitId }) do
+            if type(key) == "string" and key ~= "" then
+                local hit = idx[key] or idx[key:lower()]
+                if hit then return hit end
+            end
+        end
+        return nil
+    end
+
+    makeUnitPortraitThumb = function(parent, unitId, modelRef, pos, sizePx, zIndex)
+        local srcModel = resolveUnitModel(unitId, modelRef)
+        if not srcModel then return nil end
+
+        local vp = new("ViewportFrame", {
+            BackgroundColor3 = C.header,
+            BorderSizePixel = 0,
+            Position = pos,
+            Size = UDim2.fromOffset(sizePx, sizePx),
+            Ambient = Color3.fromRGB(235, 235, 235),
+            LightColor = Color3.fromRGB(255, 255, 255),
+            LightDirection = Vector3.new(-0.4, -0.5, -1),
+            ZIndex = zIndex or 104,
+        }, parent)
+        corner(vp, 6)
+
+        local ok = pcall(function()
+            local wm = Instance.new("WorldModel")
+            wm.Parent = vp
+            local clone = srcModel:Clone()
+            for _, d in ipairs(clone:GetDescendants()) do
+                if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") or d:IsA("Sound")
+                    or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light")
+                    or d:IsA("Highlight") or d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
+                    d:Destroy()
+                elseif d:IsA("Humanoid") then
+                    d.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+                    d.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+                end
+            end
+            clone.Parent = wm
+
+            local cam = Instance.new("Camera")
+            local head = clone:FindFirstChild("Head", true)
+            if head and head:IsA("BasePart") then
+                cam.FieldOfView = 32
+                local dist = math.max(head.Size.X, head.Size.Y, head.Size.Z, 1.0) * 1.95
+                cam.CFrame = CFrame.lookAt(
+                    head.Position + head.CFrame.LookVector * dist + Vector3.new(0, head.Size.Y * 0.08, 0),
+                    head.Position
+                )
+            else
+                local cf, sz
+                if clone:IsA("Model") then
+                    cf, sz = clone:GetBoundingBox()
+                elseif clone:IsA("BasePart") then
+                    cf, sz = clone.CFrame, clone.Size
+                end
+                if cf and sz then
+                    cam.FieldOfView = 34
+                    local focus = cf.Position + Vector3.new(0, sz.Y * 0.24, 0)
+                    local dist = math.max(sz.X, sz.Y, sz.Z, 1.0) * 0.95
+                    cam.CFrame = CFrame.lookAt(focus + cf.LookVector * dist, focus)
+                end
+            end
+            cam.Parent = vp
+            vp.CurrentCamera = cam
+        end)
+        if not ok then
+            vp:Destroy()
+            return nil
+        end
+        return vp
+    end
+end
+
 local function openDropdown(config)
     if S.disposed or not config or not config.anchor then return end
     if S.activeDropdown and S.activeDropdown.anchor == config.anchor then
@@ -8692,6 +8852,8 @@ local function openDropdown(config)
     for _, item in ipairs(items) do
         if (type(item.icon) == "string" and item.icon ~= "")
             or (type(item.itemModel) == "string" and item.itemModel ~= "")
+            or (type(item.unitId) == "string" and item.unitId ~= "")
+            or item.unitModel ~= nil
             or typeof(item.iconColor) == "Color3" then
             hasAnyIcon = true
             break
@@ -8745,6 +8907,7 @@ local function openDropdown(config)
 
         local selectedIndex = nil
         local selectedMap = config.multi and (config.getSelectedMap and config.getSelectedMap() or config.selectedSet or {}) or nil
+        local lazyThumbs = {}
         for idx, item in ipairs(filtered) do
             local isSelected = config.multi and (selectedMap[item.value] == true) or (item.value == config.selectedValue)
             if isSelected and not selectedIndex then selectedIndex = idx end
@@ -8776,6 +8939,7 @@ local function openDropdown(config)
             local iconX = isSelected and 12 or 8
             local hasImg = type(item.icon) == "string" and item.icon ~= ""
             local hasModel = type(item.itemModel) == "string" and item.itemModel ~= ""
+            local hasUnit = (type(item.unitId) == "string" and item.unitId ~= "") or item.unitModel ~= nil
             local hasVec = typeof(item.iconColor) == "Color3"
             local textLeft = isSelected and 14 or 10
             if hasImg then
@@ -8795,6 +8959,24 @@ local function openDropdown(config)
                 if thumb then
                     textLeft = iconX + 32
                 end
+            elseif hasUnit then
+                local slot = new("Frame", {
+                    BackgroundColor3 = C.header,
+                    BorderSizePixel = 0,
+                    Position = UDim2.fromOffset(iconX, math.floor((rowH - 26) / 2)),
+                    Size = UDim2.fromOffset(26, 26),
+                    ZIndex = 103,
+                }, row)
+                corner(slot, 6)
+                textLeft = iconX + 34
+                table.insert(lazyThumbs, {
+                    slot = slot,
+                    unitId = item.unitId,
+                    unitModel = item.unitModel,
+                    top = (idx - 1) * rowStep,
+                    bottom = idx * rowStep,
+                    vp = nil,
+                })
             elseif hasVec then
                 local vec = makeVectorIcon(row, item.iconKind or "sun", item.iconColor, 103)
                 vec.Size = UDim2.fromOffset(22, 22)
@@ -8848,6 +9030,25 @@ local function openDropdown(config)
         dropdownList.CanvasPosition = selectedIndex and selectedIndex > maxRows
             and Vector2.new(0, math.max(0, (selectedIndex - 2) * rowStep))
             or Vector2.zero
+
+        if #lazyThumbs > 0 then
+            local function syncLazyThumbs()
+                local viewTop = dropdownList.CanvasPosition.Y - rowStep * 2
+                local viewH = dropdownList.AbsoluteSize.Y > 0 and dropdownList.AbsoluteSize.Y or maxMenuH
+                local viewBottom = dropdownList.CanvasPosition.Y + viewH + rowStep * 2
+                for _, entry in ipairs(lazyThumbs) do
+                    local inView = entry.bottom >= viewTop and entry.top <= viewBottom
+                    if inView and not entry.vp and entry.slot.Parent then
+                        entry.vp = makeUnitPortraitThumb(entry.slot, entry.unitId, entry.unitModel, UDim2.fromOffset(0, 0), 26, 104)
+                    elseif not inView and entry.vp then
+                        entry.vp:Destroy()
+                        entry.vp = nil
+                    end
+                end
+            end
+            table.insert(dropdownRowConnections, dropdownList:GetPropertyChangedSignal("CanvasPosition"):Connect(syncLazyThumbs))
+            syncLazyThumbs()
+        end
     end
 
     renderRows("")
@@ -12420,7 +12621,7 @@ local function buildProgressionTab()
     makeMultiDropdownCard(eGrp, "Units To Evolve", nil, function()
         local out = {}
         for _, u in ipairs((S.extrasCatalog and S.extrasCatalog.EvolvableUnits) or {}) do
-            table.insert(out, { value = u.id, label = u.name })
+            table.insert(out, { value = u.id, label = u.name, meta = u.rarity, unitId = u.id, unitModel = u.model })
         end
         return out
     end, function() return extrasCfg.UnitsToEvolve end, function(set) extrasCfg.UnitsToEvolve = set end,
@@ -12440,7 +12641,7 @@ local function buildProgressionTab()
             for _, u in ipairs(src or {}) do
                 if u.id and not seen[u.id] then
                     seen[u.id] = true
-                    table.insert(out, { value = u.id, label = u.name, meta = u.rarity })
+                    table.insert(out, { value = u.id, label = u.name, meta = u.rarity, unitId = u.id, unitModel = u.model })
                 end
             end
         end
@@ -12884,7 +13085,7 @@ local function buildMiscTab()
     makeMultiDropdownCard(sumGrp, "Units Wanted", nil, function()
         local out = {}
         for _, u in ipairs((S.miscCatalog and S.miscCatalog.WantedUnits) or {}) do
-            table.insert(out, { value = u.id, label = u.name, meta = u.rarity })
+            table.insert(out, { value = u.id, label = u.name, meta = u.rarity, unitId = u.id, unitModel = u.model })
         end
         return out
     end, function() return miscCfg.UnitsWanted end, function(set) miscCfg.UnitsWanted = set end,

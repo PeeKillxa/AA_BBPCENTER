@@ -1,0 +1,515 @@
+--[[
+    AutoEvents.luau — Anime Adventures Misty Village, Event Tower, Dungeon & Cursed Womb Engine
+    Handles:
+      1. Misty Village & Event Tower & Blacksmith Forge:
+         - AutoJoinMistyVillage (Own Room | Find Match, Stages filter), NightComes / BloodMoonComes handling
+         - AutoJoinEventTower & AutoNextEventFloor
+         - AutoBuyDefenses, AutoPlaceDefenses, AutoRepairDefenses
+         - Blacksmith: AutoPutScarletOre, AutoCollectSwords, AutoUpgradeForge, AutoUpgradeSwordsmith
+      2. Auto Dungeon:
+         - AutoDungeon (dungeon_start, smart room scoring via RoomScores, AvoidCurseRooms, AvoidMapRooms, dungeon_enter_room)
+         - AutoOpenChests, OpenChestsAt, AutoBuyDungeonItems, AcceptShrineOffers, StopAfterLosses, AutoLeaveDungeon
+      3. Cursed Womb:
+         - AutoFarmKeys, AutoCursedWomb, KeysBeforeCursedWomb
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local LOBBY_PLACE_ID = 8304191830
+
+local ENV = _G
+do
+    if type(getgenv) == "function" then
+        local ok, g = pcall(getgenv)
+        if ok and type(g) == "table" then ENV = g end
+    end
+end
+
+local AutoEvents = {}
+
+local DEFAULT_CONFIG = {
+    TickRate = 0.8,
+    DryRun = false,
+
+    -- Misty Village & Event Tower
+    MistyJoinWith = "Own Room", -- Own Room | Find Match
+    MistyStages = {}, -- set of "swordsmith_day" / "swordsmith_night" / "swordsmith_blood_moon" -> true
+    AutoJoinMistyVillage = false,
+    AutoMistyQuests = false,
+    AutoJoinEventTower = false,
+    AutoNextEventFloor = false,
+    NightComes = "Stay", -- Stay | Leave | Switch
+    BloodMoonComes = "Stay", -- Stay | Leave | Switch
+
+    -- Defenses & Blacksmith
+    AutoBuyDefenses = false,
+    AutoPlaceDefenses = false,
+    AutoRepairDefenses = false,
+    AutoPutScarletOre = false,
+    AutoCollectSwords = false,
+    AutoUpgradeForge = false,
+    AutoUpgradeSwordsmith = false,
+
+    -- Dungeon
+    AutoDungeon = false,
+    RoomScoreGold = 64,
+    RoomScoreWood = 4,
+    RoomScoreMoney = 2,
+    RoomScoreShop = 1,
+    AvoidCurseRooms = true,
+    CursesToAvoid = {}, -- set of curse display names/ids -> true
+    AvoidMapRooms = false,
+    MapsToAvoid = {}, -- set of map display names -> true
+    StopAfterLosses = 0,
+    AutoLeaveDungeon = false,
+    AutoOpenChests = true,
+    OpenChestsAt = {}, -- set of "Room 20" etc.
+    AutoBuyDungeonItems = false,
+    DungeonItemsToBuy = {}, -- set of item names/ids -> true
+    AcceptShrineOffers = false,
+
+    -- Cursed Womb
+    AutoFarmKeys = false,
+    AutoCursedWomb = false,
+    KeysBeforeCursedWomb = 1,
+}
+
+local state = {
+    running = false,
+    thread = nil,
+    cfg = nil,
+    status = "Idle",
+    lastError = nil,
+    cachedData = nil,
+    cachedSession = nil,
+    nextActionAt = 0,
+    nextVillageAt = 0,
+    nextDungeonAt = 0,
+    lossesCount = 0,
+}
+
+local function deepCopy(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, sv in pairs(v) do out[k] = deepCopy(sv) end
+    return out
+end
+
+local function mergeConfig(userCfg)
+    local cfg = deepCopy(DEFAULT_CONFIG)
+    if type(userCfg) == "table" then
+        for k, v in pairs(userCfg) do
+            if type(v) == "table" then cfg[k] = deepCopy(v) else cfg[k] = v end
+        end
+    end
+    return cfg
+end
+
+local function readValue(parent, name, fallback)
+    local obj = parent and parent:FindFirstChild(name)
+    if obj and obj:IsA("ValueBase") then
+        local ok, val = pcall(function() return obj.Value end)
+        if ok then return val end
+    end
+    return fallback
+end
+
+local function invokeRemote(remote, ...)
+    if not remote then return false, "remote_missing" end
+    local args = table.pack(...)
+    return pcall(function()
+        if remote:IsA("RemoteFunction") then
+            return remote:InvokeServer(table.unpack(args, 1, args.n))
+        elseif remote:IsA("RemoteEvent") then
+            remote:FireServer(table.unpack(args, 1, args.n))
+            return true
+        end
+        return false, "unsupported_remote"
+    end)
+end
+
+local function getRemotes()
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local function r(name) return ep and ep:FindFirstChild(name) or nil end
+    return {
+        JoinLobby = r("request_join_lobby"),
+        StartGame = r("request_start_game") or r("start_lobby"),
+        LockLevel = r("request_lock_level"),
+        Matchmaking = r("request_matchmaking"),
+        BackToLobby = r("teleport_back_to_lobby"),
+        AcceptNpcQuest = r("accept_npc_quest"),
+        RedeemQuest = r("redeem_quest"),
+        VillageShop = r("request_buy_village_shop"),
+        EquipDefense = r("request_equip_defense"),
+        RepairDefenses = r("request_repair_defenses"),
+        AddOre = r("request_village_add_ore"),
+        VillageCollect = r("request_village_collect"),
+        VillageUpgrade = r("request_village_upgrade"),
+        EventTowerNext = r("request_start_infinite_tower_from_game"),
+        EventTowerOpen = r("open_infinite_tower_portal"),
+        DungeonStart = r("dungeon_start"),
+        DungeonEnter = r("dungeon_enter_room"),
+        DungeonOpenChest = r("dungeon_open_chest"),
+        DungeonBuy = r("dungeon_buy_shop"),
+        DungeonContinueShop = r("dungeon_continue_shop"),
+        DungeonShrine = r("dungeon_shrine_accept"),
+        DungeonQuit = r("dungeon_quit"),
+    }
+end
+
+local function loadGameData()
+    if state.cachedData and state.cachedData.Loader then return state.cachedData end
+    local out = {
+        Loader = nil,
+        Maps = {},
+        Levels = {},
+        Defenses = {},
+        SwordsmithServiceClient = nil,
+        DungeonServiceClient = nil,
+        DungeonServiceCore = nil,
+        TravellingMerchantServiceClient = nil,
+        GUIService = nil,
+    }
+    local src = ReplicatedStorage:FindFirstChild("src")
+    local dataFolder = src and src:FindFirstChild("Data")
+    local loaderMod = src and src:FindFirstChild("Loader")
+    if loaderMod then
+        local okL, L = pcall(require, loaderMod)
+        if okL and type(L) == "table" then out.Loader = L end
+    end
+    local function fetchData(name)
+        if dataFolder then
+            local m = dataFolder:FindFirstChild(name)
+            if m and m:IsA("ModuleScript") then
+                local ok, res = pcall(require, m)
+                if ok and type(res) == "table" then return res end
+            end
+        end
+        if out.Loader and type(out.Loader.load_data) == "function" then
+            local ok, res = pcall(out.Loader.load_data, nil, name)
+            if ok and type(res) == "table" then return res end
+        end
+        return nil
+    end
+    out.Maps = fetchData("Maps") or {}
+    out.Levels = fetchData("Levels") or {}
+    out.Defenses = fetchData("Defenses") or {}
+
+    if out.Loader then
+        if type(out.Loader.load_core_service) == "function" then
+            local okD, dsc = pcall(out.Loader.load_core_service, nil, "DungeonServiceCore")
+            if okD and type(dsc) == "table" then out.DungeonServiceCore = dsc end
+        end
+        if type(out.Loader.load_client_service) == "function" then
+            local okSw, sw = pcall(out.Loader.load_client_service, nil, "SwordsmithServiceClient")
+            if okSw and type(sw) == "table" then out.SwordsmithServiceClient = sw end
+            local okDs, ds = pcall(out.Loader.load_client_service, nil, "DungeonServiceClient")
+            if okDs and type(ds) == "table" then out.DungeonServiceClient = ds end
+            local okT, tm = pcall(out.Loader.load_client_service, nil, "TravellingMerchantServiceClient")
+            if okT and type(tm) == "table" then out.TravellingMerchantServiceClient = tm end
+            local okG, gs = pcall(out.Loader.load_client_service, nil, "GUIService")
+            if okG and type(gs) == "table" then out.GUIService = gs end
+        end
+    end
+    if out.Loader then state.cachedData = out end
+    return out
+end
+
+local function getSession()
+    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data then
+        return state.cachedSession
+    end
+    local data = loadGameData()
+    for _, svc in ipairs({ data.SwordsmithServiceClient, data.DungeonServiceClient, data.TravellingMerchantServiceClient, data.GUIService }) do
+        if type(svc) == "table" and type(svc.session) == "table" and svc.session.profile_data then
+            state.cachedSession = svc.session
+            return state.cachedSession
+        end
+    end
+    return state.cachedSession
+end
+
+function AutoEvents.IsLobby()
+    return game.PlaceId == LOBBY_PLACE_ID or workspace:FindFirstChild("_LOBBIES") ~= nil
+end
+
+function AutoEvents.GetCatalog()
+    local data = loadGameData()
+    local curses, shopItems, maps = {}, {}, {}
+    local dsc = data.DungeonServiceCore
+    if dsc and type(dsc.ITEMS) == "table" then
+        for id, it in pairs(dsc.ITEMS) do
+            if type(it) == "table" and it.name then
+                if tostring(id):find("_curse", 1, true) then
+                    table.insert(curses, { id = tostring(id), name = tostring(it.name) })
+                elseif id ~= "chest_mock_item" then
+                    table.insert(shopItems, { id = tostring(id), name = tostring(it.name) })
+                end
+            end
+        end
+    end
+    table.sort(curses, function(a, b) return a.name < b.name end)
+    table.sort(shopItems, function(a, b) return a.name < b.name end)
+
+    for id, m in pairs(data.Maps or {}) do
+        if type(m) == "table" and m.name and not m.hidden then
+            table.insert(maps, { id = tostring(id), name = tostring(m.name) })
+        end
+    end
+    table.sort(maps, function(a, b) return a.name < b.name end)
+
+    return {
+        MistyStages = {
+            { id = "swordsmith_day", name = "Day Stage" },
+            { id = "swordsmith_night", name = "Night Stage" },
+            { id = "swordsmith_blood_moon", name = "Blood Moon Stage" },
+        },
+        Curses = curses,
+        DungeonItems = shopItems,
+        DungeonMaps = maps,
+    }
+end
+
+function AutoEvents.GetLiveState()
+    local data = loadGameData()
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local sw = data.SwordsmithServiceClient
+    local timeStr = "Unknown"
+    if sw and type(sw.get_timer) == "function" then
+        local okT, tm = pcall(sw.get_timer)
+        if okT and type(tm) == "table" then
+            local phase = tm.key and "Night" or "Day"
+            timeStr = string.format("%s (%s %s)", phase, tostring(tm.title or "next in:"), tostring(tm.text or "?"))
+        end
+    end
+    local dData = sess and sess.profile_data and sess.profile_data.dungeon_data or {}
+    local dRun = "Not started"
+    if type(dData) == "table" and dData.active then
+        dRun = "Room " .. tostring(dData.room or dData.depth or 1)
+    end
+    return {
+        status = state.status,
+        mistyTime = timeStr,
+        scarletOre = tonumber(norm.swordsmith_scarlet_ore) or 0,
+        dungeonKeys = tonumber(norm.dungeon_key) or 0,
+        cursedWombKeys = tonumber(norm.key_jjk_map) or 0,
+        dungeonRun = dRun,
+    }
+end
+
+local function stepMistyLobby(cfg, remotes)
+    if not (cfg.AutoJoinMistyVillage or cfg.AutoJoinEventTower or cfg.AutoPutScarletOre or cfg.AutoCollectSwords or cfg.AutoUpgradeForge or cfg.AutoUpgradeSwordsmith) then
+        return
+    end
+    if os.clock() < state.nextVillageAt then return end
+    state.nextVillageAt = os.clock() + 4.0
+
+    local data = loadGameData()
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+
+    if cfg.AutoPutScarletOre and (tonumber(norm.swordsmith_scarlet_ore) or 0) > 0 and not cfg.DryRun then
+        invokeRemote(remotes.AddOre)
+        task.wait(0.2)
+    end
+    if cfg.AutoCollectSwords and not cfg.DryRun then
+        invokeRemote(remotes.VillageCollect)
+        task.wait(0.2)
+    end
+    if cfg.AutoUpgradeForge and not cfg.DryRun then
+        invokeRemote(remotes.VillageUpgrade, "forge")
+        task.wait(0.2)
+    end
+    if cfg.AutoUpgradeSwordsmith and not cfg.DryRun then
+        invokeRemote(remotes.VillageUpgrade, "swordsmith")
+        task.wait(0.2)
+    end
+
+    if cfg.AutoJoinEventTower and not cfg.DryRun then
+        state.status = "Join Event Tower"
+        invokeRemote(remotes.Matchmaking, "__EVENT_TOWER")
+        return
+    end
+
+    if cfg.AutoJoinMistyVillage then
+        local sw = data.SwordsmithServiceClient
+        local tm = sw and sw.get_timer and sw.get_timer() or nil
+        local desired = tm and tm.key and "swordsmith_night" or "swordsmith_day"
+        if type(cfg.MistyStages) == "table" and next(cfg.MistyStages) ~= nil then
+            if cfg.MistyStages[desired] ~= true then
+                for k, en in pairs(cfg.MistyStages) do
+                    if en == true then desired = k break end
+                end
+            end
+        end
+        state.status = "Misty: " .. desired
+        if not cfg.DryRun then
+            if cfg.MistyJoinWith == "Find Match" then
+                invokeRemote(remotes.Matchmaking, desired)
+            else
+                local podFolder = workspace:FindFirstChild("_swordsmith_lobby_ini")
+                local lobbyPod = podFolder and podFolder:FindFirstChildWhichIsA("Model") or nil
+                if lobbyPod then
+                    invokeRemote(remotes.JoinLobby, lobbyPod.Name)
+                    task.wait(0.4)
+                    invokeRemote(remotes.LockLevel, lobbyPod.Name, desired, false, "Normal")
+                    task.wait(0.4)
+                    invokeRemote(remotes.StartGame, lobbyPod.Name)
+                else
+                    invokeRemote(remotes.Matchmaking, desired)
+                end
+            end
+        end
+    end
+end
+
+local function stepDungeon(cfg, remotes)
+    if not cfg.AutoDungeon or os.clock() < state.nextDungeonAt then return end
+    state.nextDungeonAt = os.clock() + 3.0
+
+    local data = loadGameData()
+    local sess = getSession()
+    local dData = sess and sess.profile_data and sess.profile_data.dungeon_data
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local keys = tonumber(norm.dungeon_key) or 0
+    local types = data.DungeonServiceCore and data.DungeonServiceCore.TYPES or {}
+
+    -- Start dungeon in Lobby if we have keys and no active run
+    if AutoEvents.IsLobby() and keys > 0 and (type(dData) ~= "table" or not dData.active) then
+        state.status = "Dungeon Start"
+        if not cfg.DryRun then
+            invokeRemote(remotes.DungeonStart)
+        end
+        return
+    end
+
+    if type(dData) ~= "table" or not dData.active then return end
+    local room = tonumber(dData.room or dData.depth or 1) or 1
+
+    if cfg.AutoOpenChests then
+        local openHere = (type(cfg.OpenChestsAt) ~= "table" or next(cfg.OpenChestsAt) == nil)
+            or cfg.OpenChestsAt["Room " .. tostring(room)] == true
+            or room == 20
+        if openHere and not cfg.DryRun then
+            invokeRemote(remotes.DungeonOpenChest)
+        end
+    end
+
+    if cfg.AutoBuyDungeonItems and dData.shop and not cfg.DryRun then
+        invokeRemote(remotes.DungeonContinueShop)
+    end
+
+    -- Evaluate available next rooms on DungeonUI if visible
+    local choices = type(dData.choices) == "table" and dData.choices or nil
+    if choices and next(choices) ~= nil then
+        local bestKey, bestScore = nil, -1e9
+        for key, c in pairs(choices) do
+            if type(c) == "table" then
+                local score = 0
+                local tMap = type(c._t) == "table" and c._t or {}
+                if tMap[types.TREASURE_GOLD] then score += (tonumber(cfg.RoomScoreGold) or 64) end
+                if tMap[types.TREASURE] then score += (tonumber(cfg.RoomScoreWood) or 4) end
+                if tMap[types.MONEY] then score += (tonumber(cfg.RoomScoreMoney) or 2) end
+                if tMap[types.SHOP] then score += (tonumber(cfg.RoomScoreShop) or 1) end
+                if tMap[types.CURSE] then
+                    local curseId = tMap[types.CURSE].id
+                    local curseDef = data.DungeonServiceCore and data.DungeonServiceCore.ITEMS[curseId]
+                    local curseName = (type(curseDef) == "table" and curseDef.name) or tostring(curseId or "")
+                    local noList = type(cfg.CursesToAvoid) ~= "table" or next(cfg.CursesToAvoid) == nil
+                    if cfg.AvoidCurseRooms and (noList or cfg.CursesToAvoid[curseName] or cfg.CursesToAvoid[curseId]) then
+                        score -= 10000
+                    end
+                end
+                local mapId = type(c._l) == "table" and c._l.map or nil
+                local mapName = mapId and data.Maps[mapId] and data.Maps[mapId].name or mapId
+                if cfg.AvoidMapRooms and mapName and type(cfg.MapsToAvoid) == "table" and (cfg.MapsToAvoid[mapName] or cfg.MapsToAvoid[mapId]) then
+                    score -= 5000
+                end
+                if score > bestScore then
+                    bestScore = score
+                    bestKey = c.choice_str or tostring(key)
+                end
+            end
+        end
+        if bestKey and not cfg.DryRun then
+            state.status = "Dungeon Room: " .. tostring(bestKey)
+            invokeRemote(remotes.DungeonEnter, bestKey)
+        end
+    end
+end
+
+local function stepCursedWomb(cfg, remotes)
+    if not (cfg.AutoFarmKeys or cfg.AutoCursedWomb) then return end
+    if os.clock() < state.nextActionAt then return end
+    state.nextActionAt = os.clock() + 4.5
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local keys = tonumber(norm.key_jjk_map) or 0
+    local need = math.max(1, tonumber(cfg.KeysBeforeCursedWomb) or 1)
+    if cfg.AutoCursedWomb and keys >= need then
+        state.status = "Join Cursed Womb"
+        if not cfg.DryRun then
+            invokeRemote(remotes.Matchmaking, "jjk_finger")
+        end
+    elseif cfg.AutoFarmKeys and keys < need then
+        state.status = "Farm Keys (" .. tostring(keys) .. "/" .. tostring(need) .. ")"
+    end
+end
+
+function AutoEvents.Step(userCfg)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+    if AutoEvents.IsLobby() then
+        stepMistyLobby(cfg, remotes)
+        stepDungeon(cfg, remotes)
+        stepCursedWomb(cfg, remotes)
+    else
+        stepDungeon(cfg, remotes)
+        if cfg.AutoRepairDefenses and not cfg.DryRun then
+            invokeRemote(remotes.RepairDefenses)
+        end
+    end
+end
+
+function AutoEvents.SetConfig(userCfg)
+    state.cfg = mergeConfig(userCfg)
+    return state.cfg
+end
+
+function AutoEvents.Start(userCfg)
+    AutoEvents.Stop()
+    state.cfg = mergeConfig(userCfg)
+    state.running = true
+    state.status = "Events Active"
+    state.thread = task.spawn(function()
+        while state.running do
+            local activeCfg = state.cfg or DEFAULT_CONFIG
+            local ok, err = pcall(AutoEvents.Step, activeCfg)
+            if not ok then
+                state.lastError = tostring(err)
+                warn("[AutoEvents]", err)
+            end
+            task.wait(math.max(0.3, tonumber(activeCfg.TickRate) or 0.8))
+        end
+    end)
+    return AutoEvents
+end
+
+function AutoEvents.Stop()
+    state.running = false
+    state.status = "Idle"
+    if state.thread then
+        pcall(task.cancel, state.thread)
+        state.thread = nil
+    end
+end
+
+if type(ENV) == "table" then
+    ENV._AEV_ENGINE = AutoEvents
+end
+
+return AutoEvents

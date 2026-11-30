@@ -183,6 +183,28 @@ else
     warn("[AutoHub Loader] AutoWebhook:", awErr)
 end
 
+-- 2d. Load Misc, Events & Extras Engines
+local amiscOk, amiscEngine, amiscErr = loadModuleFile("AutoMisc.luau")
+if amiscOk and type(amiscEngine) == "table" and type(amiscEngine.Start) == "function" then
+    ENV._AMISC_ENGINE = amiscEngine
+else
+    warn("[AutoHub Loader] AutoMisc:", amiscErr)
+end
+
+local aevOk, aevEngine, aevErr = loadModuleFile("AutoEvents.luau")
+if aevOk and type(aevEngine) == "table" and type(aevEngine.Start) == "function" then
+    ENV._AEV_ENGINE = aevEngine
+else
+    warn("[AutoHub Loader] AutoEvents:", aevErr)
+end
+
+local aexOk, aexEngine, aexErr = loadModuleFile("AutoExtras.luau")
+if aexOk and type(aexEngine) == "table" and type(aexEngine.Start) == "function" then
+    ENV._AEX_ENGINE = aexEngine
+else
+    warn("[AutoHub Loader] AutoExtras:", aexErr)
+end
+
 -- 3. Pre-queue reload if enabled
 if isTeleportAutoloadEnabled() then
     pcall(queueReloadNow)

@@ -1,0 +1,645 @@
+--[[
+    AutoMisc.luau — Anime Adventures Misc, Rewards, Shops, Summon, Utility & Visuals Engine
+    Handles:
+      - Quests & Rewards: AutoTakeMissions, AutoTakeNpcDaily, AutoClaimQuests, AutoClaimBattlepass, AutoClaimDailyReward, AutoClaimLevelRewards
+      - Codes: RedeemCode, RedeemAllCodes / AutoRedeemAllCodes
+      - Shops & Summon: AutoBuyGoldShop, AutoSummon (banner, gems/ticket, StopOnMythic, UnitsWanted, OnlyWithPityGems), AutoSellUnits (rarities, KeepShiny)
+      - Utility: AntiAFK, AutoReconnect
+      - Graphics / Visuals: LowGraphics, HideOtherPlayers, HideUnitsEffects, DeleteMap, BlackScreen, FpsCap
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TeleportService = game:GetService("TeleportService")
+local GuiService = game:GetService("GuiService")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local LOBBY_PLACE_ID = 8304191830
+
+local ENV = _G
+do
+    if type(getgenv) == "function" then
+        local ok, g = pcall(getgenv)
+        if ok and type(g) == "table" then ENV = g end
+    end
+end
+
+local AutoMisc = {}
+
+local KNOWN_CODES = {
+    "UPDATESWORDSMITH", "SWORDSMITH", "SUMMER2026", "SUMMERHUNT",
+    "RELEASE", "FREESTARR", "SUBTOBLAMSPOT", "SUBTOMOKEN",
+}
+
+local DEFAULT_CONFIG = {
+    TickRate = 1.0,
+    DryRun = false,
+
+    -- Quests & Rewards
+    AutoTakeMissions = false,
+    AutoTakeNpcDaily = false,
+    AutoClaimQuests = false,
+    AutoClaimBattlepass = false,
+    AutoClaimDailyReward = false,
+    AutoClaimLevelRewards = false,
+
+    -- Codes
+    CodeInput = "",
+    AutoRedeemAllCodes = false,
+
+    -- Gold Shop
+    GoldShopItems = {}, -- set of item ids -> true
+    KeepGold = 0,
+    AutoBuyGoldShop = false,
+
+    -- Summon
+    AutoSummon = false,
+    SummonBanner = "Legacy", -- Legacy | MistyVillage | Summer2026 | EventClover
+    SummonPer = "x10", -- x1 | x10
+    UseTicketsFirst = true,
+    StopOnMythic = true,
+    UnitsWanted = {}, -- set of unit ids -> true
+    OnlyWithPityGems = false,
+
+    -- Auto Sell Units (on hatch / in bag)
+    AutoSellUnits = false,
+    AutoSellRarities = { Rare = true, Epic = true },
+    KeepShiny = true,
+
+    -- Utility
+    AntiAFK = false,
+    AutoReconnect = false,
+
+    -- Visuals / Graphics
+    LowGraphics = false,
+    HideOtherPlayers = false,
+    HideUnitsEffects = false,
+    DeleteMap = false,
+    BlackScreen = false,
+    FpsCap = 0,
+}
+
+local state = {
+    running = false,
+    thread = nil,
+    cfg = nil,
+    status = "Idle",
+    lastError = nil,
+    cachedData = nil,
+    cachedSession = nil,
+    nextQuestAt = 0,
+    nextShopAt = 0,
+    nextSummonAt = 0,
+    nextSellAt = 0,
+    nextVisualAt = 0,
+    antiAfkConn = nil,
+    reconnectConn = nil,
+    blackGui = nil,
+    lowGfxApplied = false,
+    mapDeleted = false,
+}
+
+local function deepCopy(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, sv in pairs(v) do out[k] = deepCopy(sv) end
+    return out
+end
+
+local function mergeConfig(userCfg)
+    local cfg = deepCopy(DEFAULT_CONFIG)
+    if type(userCfg) == "table" then
+        for k, v in pairs(userCfg) do
+            if type(v) == "table" then cfg[k] = deepCopy(v) else cfg[k] = v end
+        end
+    end
+    return cfg
+end
+
+local function readValue(parent, name, fallback)
+    local obj = parent and parent:FindFirstChild(name)
+    if obj and obj:IsA("ValueBase") then
+        local ok, val = pcall(function() return obj.Value end)
+        if ok then return val end
+    end
+    return fallback
+end
+
+local function invokeRemote(remote, ...)
+    if not remote then return false, "remote_missing" end
+    local args = table.pack(...)
+    return pcall(function()
+        if remote:IsA("RemoteFunction") then
+            return remote:InvokeServer(table.unpack(args, 1, args.n))
+        elseif remote:IsA("RemoteEvent") then
+            remote:FireServer(table.unpack(args, 1, args.n))
+            return true
+        end
+        return false, "unsupported_remote"
+    end)
+end
+
+local function getRemotes()
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local function r(name) return ep and ep:FindFirstChild(name) or nil end
+    return {
+        RedeemQuest = r("redeem_quest"),
+        AcceptNpcQuest = r("accept_npc_quest"),
+        ClaimMission = r("request_claim_mission"),
+        ClaimDailyMission = r("request_claim_dailymission"),
+        ClaimBattlepass = r("claim_battlepass_rewards"),
+        ClaimDailyReward = r("claim_daily_reward"),
+        ClaimLevelRewards = r("claim_player_level_rewards"),
+        RedeemCode = r("redeem_code"),
+        BuyGoldShop = r("buy_gold_shop_item"),
+        BuyFromBanner = r("buy_from_banner"),
+        SellUnits = r("sell_units"),
+    }
+end
+
+local function loadGameData()
+    if state.cachedData and state.cachedData.Loader then return state.cachedData end
+    local out = {
+        Loader = nil,
+        Items = {},
+        Units = {},
+        Banners = {},
+        WorldLevelOrder = {},
+        Codes = {},
+        QuestClassesCore = nil,
+        GoldShopServiceClient = nil,
+        SummonServiceClient = nil,
+        TravellingMerchantServiceClient = nil,
+        GUIService = nil,
+    }
+    local src = ReplicatedStorage:FindFirstChild("src")
+    local dataFolder = src and src:FindFirstChild("Data")
+    local loaderMod = src and src:FindFirstChild("Loader")
+    if loaderMod then
+        local okL, L = pcall(require, loaderMod)
+        if okL and type(L) == "table" then out.Loader = L end
+    end
+    local function fetchData(name)
+        if dataFolder then
+            local m = dataFolder:FindFirstChild(name)
+            if m and m:IsA("ModuleScript") then
+                local ok, res = pcall(require, m)
+                if ok and type(res) == "table" then return res end
+            end
+        end
+        if out.Loader and type(out.Loader.load_data) == "function" then
+            local ok, res = pcall(out.Loader.load_data, nil, name)
+            if ok and type(res) == "table" then return res end
+        end
+        return nil
+    end
+    out.Items = fetchData("Items") or {}
+    out.Units = fetchData("Units") or {}
+    out.Banners = fetchData("Banners") or {}
+    out.WorldLevelOrder = fetchData("WorldLevelOrder") or {}
+    out.Codes = fetchData("Codes") or {}
+
+    if out.Loader then
+        if type(out.Loader.load_core_service) == "function" then
+            local okQ, qcc = pcall(out.Loader.load_core_service, nil, "QuestClassesCore")
+            if okQ and type(qcc) == "table" then out.QuestClassesCore = qcc end
+        end
+        if type(out.Loader.load_client_service) == "function" then
+            local okG, gsc = pcall(out.Loader.load_client_service, nil, "GoldShopServiceClient")
+            if okG and type(gsc) == "table" then out.GoldShopServiceClient = gsc end
+            local okS, ssc = pcall(out.Loader.load_client_service, nil, "SummonServiceClient")
+            if okS and type(ssc) == "table" then out.SummonServiceClient = ssc end
+            local okT, tmsc = pcall(out.Loader.load_client_service, nil, "TravellingMerchantServiceClient")
+            if okT and type(tmsc) == "table" then out.TravellingMerchantServiceClient = tmsc end
+            local okGui, guisc = pcall(out.Loader.load_client_service, nil, "GUIService")
+            if okGui and type(guisc) == "table" then out.GUIService = guisc end
+        end
+    end
+    if out.Loader then state.cachedData = out end
+    return out
+end
+
+local function getSession()
+    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data then
+        return state.cachedSession
+    end
+    local data = loadGameData()
+    for _, svc in ipairs({ data.GoldShopServiceClient, data.SummonServiceClient, data.TravellingMerchantServiceClient, data.GUIService }) do
+        if type(svc) == "table" and type(svc.session) == "table" and svc.session.profile_data then
+            state.cachedSession = svc.session
+            return state.cachedSession
+        end
+    end
+    return state.cachedSession
+end
+
+function AutoMisc.IsLobby()
+    return game.PlaceId == LOBBY_PLACE_ID or workspace:FindFirstChild("_LOBBIES") ~= nil
+end
+
+function AutoMisc.GetCatalog()
+    local data = loadGameData()
+    local goldItems = {}
+    local gsc = data.GoldShopServiceClient
+    local goldSeen = {}
+    if gsc and type(gsc.shop_items_for_sale) == "table" then
+        for _, iid in pairs(gsc.shop_items_for_sale) do
+            local id = type(iid) == "table" and (iid.id or iid.item_id) or tostring(iid)
+            if id and not goldSeen[id] then
+                goldSeen[id] = true
+                local def = data.Items[id]
+                table.insert(goldItems, { id = id, name = (type(def) == "table" and def.name) or id })
+            end
+        end
+    end
+    for _, fallbackId in ipairs({ "hxh_fish", "aot_fluid", "black_clover_stone", "dressrosa_grapes", "senzu_bean", "ramen_xp", "quirk_shard", "jjk_talisman2", "summon_ticket" }) do
+        if data.Items[fallbackId] and not goldSeen[fallbackId] then
+            goldSeen[fallbackId] = true
+            table.insert(goldItems, { id = fallbackId, name = data.Items[fallbackId].name or fallbackId })
+        end
+    end
+    table.sort(goldItems, function(a, b) return a.name < b.name end)
+
+    local banners = {}
+    for k, _ in pairs(data.Banners or {}) do
+        table.insert(banners, tostring(k))
+    end
+    if #banners == 0 then
+        banners = { "Legacy", "MistyVillage", "Summer2026", "EventClover" }
+    end
+    table.sort(banners)
+
+    local wantedUnits = {}
+    for uid, u in pairs(data.Units or {}) do
+        if type(u) == "table" and (u.rarity == "Mythic" or u.rarity == "Secret") and u.name then
+            table.insert(wantedUnits, { id = tostring(uid), name = tostring(u.name), rarity = u.rarity })
+        end
+    end
+    table.sort(wantedUnits, function(a, b) return a.name < b.name end)
+
+    return {
+        GoldShopItems = goldItems,
+        Banners = banners,
+        WantedUnits = wantedUnits,
+        SellRarities = { "Common", "Rare", "Epic", "Legendary" },
+    }
+end
+
+function AutoMisc.RedeemCode(code)
+    local cleaned = tostring(code or ""):match("^%s*(.-)%s*$") or ""
+    if cleaned == "" then return false, "Enter a code first" end
+    local remotes = getRemotes()
+    local ok, res = invokeRemote(remotes.RedeemCode, cleaned)
+    state.status = ok and ("Code: " .. cleaned) or ("Err: " .. tostring(res))
+    return ok, tostring(res or "Sent")
+end
+
+function AutoMisc.RedeemAllCodes()
+    local data = loadGameData()
+    local sess = getSession()
+    local redeemed = (sess and sess.profile_data and sess.profile_data.redeemed_codes) or {}
+    local remotes = getRemotes()
+    local pool = {}
+    if type(data.Codes) == "table" then
+        for k, v in pairs(data.Codes) do
+            local codeStr = type(k) == "string" and k or (type(v) == "table" and (v.code or v.id) or tostring(v))
+            if type(codeStr) == "string" and codeStr ~= "" then
+                table.insert(pool, codeStr)
+            end
+        end
+    end
+    for _, c in ipairs(KNOWN_CODES) do
+        table.insert(pool, c)
+    end
+
+    local count = 0
+    for _, c in ipairs(pool) do
+        if not redeemed[c] and not redeemed[c:lower()] then
+            invokeRemote(remotes.RedeemCode, c)
+            count += 1
+            task.wait(0.22)
+        end
+    end
+    state.status = "Codes sent: " .. tostring(count)
+    return true, state.status
+end
+
+local function ensureBlackScreen(show)
+    if show and not state.blackGui then
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local parent = pg
+        pcall(function()
+            if type(gethui) == "function" then parent = gethui() end
+        end)
+        if not parent then return end
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "BBP_BlackScreen"
+        sg.DisplayOrder = 5
+        sg.IgnoreGuiInset = true
+        sg.ResetOnSpawn = false
+        local bg = Instance.new("Frame")
+        bg.BackgroundColor3 = Color3.new(0, 0, 0)
+        bg.BorderSizePixel = 0
+        bg.Size = UDim2.fromScale(1, 1)
+        bg.Parent = sg
+        local lbl = Instance.new("TextLabel")
+        lbl.BackgroundTransparency = 1
+        lbl.Size = UDim2.new(1, 0, 0, 32)
+        lbl.Position = UDim2.new(0, 0, 0.5, -16)
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 14
+        lbl.TextColor3 = Color3.fromRGB(140, 145, 165)
+        lbl.Text = "BBP Center • Black Screen Active (toggle off in Misc -> Visuals)"
+        lbl.Parent = bg
+        sg.Parent = parent
+        state.blackGui = sg
+    elseif not show and state.blackGui then
+        pcall(function() state.blackGui:Destroy() end)
+        state.blackGui = nil
+    end
+end
+
+function AutoMisc.ApplyVisuals(userCfg)
+    local cfg = userCfg or state.cfg or DEFAULT_CONFIG
+    pcall(function()
+        ensureBlackScreen(cfg.BlackScreen == true)
+        if type(setfpscap) == "function" and tonumber(cfg.FpsCap) and cfg.FpsCap > 0 then
+            setfpscap(math.clamp(math.floor(cfg.FpsCap), 10, 240))
+        end
+
+        if cfg.LowGraphics and not state.lowGfxApplied then
+            state.lowGfxApplied = true
+            Lighting.GlobalShadows = false
+            Lighting.FogEnd = 1e6
+            for _, d in ipairs(workspace:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    d.Material = Enum.Material.SmoothPlastic
+                    d.CastShadow = false
+                elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Smoke") or d:IsA("Fire") or d:IsA("Sparkles") then
+                    d.Enabled = false
+                end
+            end
+        elseif not cfg.LowGraphics then
+            state.lowGfxApplied = false
+        end
+
+        if cfg.HideOtherPlayers then
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer and p.Character then
+                    for _, d in ipairs(p.Character:GetDescendants()) do
+                        if d:IsA("BasePart") or d:IsA("Decal") then
+                            d.LocalTransparencyModifier = 1
+                        end
+                    end
+                end
+            end
+        end
+
+        if cfg.HideUnitsEffects then
+            local units = workspace:FindFirstChild("_UNITS")
+            if units then
+                for _, d in ipairs(units:GetDescendants()) do
+                    if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") then
+                        d.Enabled = false
+                    end
+                end
+            end
+        end
+
+        if cfg.DeleteMap and not state.mapDeleted then
+            state.mapDeleted = true
+            local maps = workspace:FindFirstChild("_MAPS")
+            if maps then
+                for _, d in ipairs(maps:GetDescendants()) do
+                    if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
+                        d.LocalTransparencyModifier = 1
+                        d.CanCollide = false
+                    end
+                end
+            end
+        elseif not cfg.DeleteMap then
+            state.mapDeleted = false
+        end
+    end)
+end
+
+local function stepUtility(cfg)
+    if cfg.AntiAFK and not state.antiAfkConn and LocalPlayer then
+        local okVU, vu = pcall(function() return game:GetService("VirtualUser") end)
+        state.antiAfkConn = LocalPlayer.Idled:Connect(function()
+            if okVU and vu then
+                pcall(function()
+                    vu:CaptureController()
+                    vu:ClickButton2(Vector2.new())
+                end)
+            end
+        end)
+    elseif not cfg.AntiAFK and state.antiAfkConn then
+        pcall(function() state.antiAfkConn:Disconnect() end)
+        state.antiAfkConn = nil
+    end
+
+    if cfg.AutoReconnect and not state.reconnectConn then
+        state.reconnectConn = GuiService.ErrorMessageChanged:Connect(function()
+            task.delay(4, function()
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+            end)
+        end)
+    elseif not cfg.AutoReconnect and state.reconnectConn then
+        pcall(function() state.reconnectConn:Disconnect() end)
+        state.reconnectConn = nil
+    end
+end
+
+local function stepQuests(cfg, remotes)
+    if os.clock() < state.nextQuestAt then return end
+    state.nextQuestAt = os.clock() + 5.0
+    local data = loadGameData()
+    local sess = getSession()
+    if not sess or not sess.quest_handler or not sess.quest_handler.quest_profile_data then return end
+    local quests = sess.quest_handler.quest_profile_data.quests or {}
+
+    if cfg.AutoTakeNpcDaily then
+        local activeById = {}
+        for _, q in pairs(quests) do
+            local qid = type(q) == "table" and (q.quest_id or (type(q.quest_info) == "table" and q.quest_info.id))
+            if qid then activeById[qid] = true end
+        end
+        local dailyEv = data.WorldLevelOrder and data.WorldLevelOrder.CURRENT_DAILY_EVENT_QUESTS
+        if type(dailyEv) == "table" then
+            for qid, en in pairs(dailyEv) do
+                if en and not activeById[qid] and not cfg.DryRun then
+                    invokeRemote(remotes.AcceptNpcQuest, qid)
+                    task.wait(0.2)
+                end
+            end
+        end
+    end
+
+    if cfg.AutoClaimQuests and data.QuestClassesCore and type(data.QuestClassesCore.is_quest_complete) == "function" then
+        for uuid, q in pairs(quests) do
+            local okComp, comp = pcall(data.QuestClassesCore.is_quest_complete, sess, q)
+            if okComp and comp == true and not cfg.DryRun then
+                state.status = "Claim Quest"
+                invokeRemote(remotes.RedeemQuest, uuid)
+                task.wait(0.18)
+            end
+        end
+    end
+
+    if cfg.AutoClaimDailyReward and not cfg.DryRun then
+        invokeRemote(remotes.ClaimDailyReward)
+    end
+    if cfg.AutoClaimBattlepass and not cfg.DryRun then
+        invokeRemote(remotes.ClaimBattlepass)
+    end
+    if cfg.AutoClaimLevelRewards and not cfg.DryRun then
+        invokeRemote(remotes.ClaimLevelRewards)
+    end
+end
+
+local function stepGoldShop(cfg, remotes)
+    if not cfg.AutoBuyGoldShop or os.clock() < state.nextShopAt then return end
+    state.nextShopAt = os.clock() + 5.0
+    local data = loadGameData()
+    local gsc = data.GoldShopServiceClient
+    if not gsc or type(gsc.shop_items_for_sale) ~= "table" then return end
+    local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
+    local gold = tonumber(st and readValue(st, "gold_amount", 0)) or 0
+    local keepGold = tonumber(cfg.KeepGold) or 0
+    if gold <= keepGold then return end
+
+    for slotKey, entry in pairs(gsc.shop_items_for_sale) do
+        local iid = type(entry) == "table" and (entry.id or entry.item_id) or tostring(entry)
+        if iid and type(cfg.GoldShopItems) == "table" and cfg.GoldShopItems[iid] == true then
+            local cost = type(entry) == "table" and (tonumber(entry.gold_cost or entry.cost or 0) or 0) or 0
+            if gold - cost >= keepGold and not cfg.DryRun then
+                state.status = "Gold Shop: " .. iid
+                invokeRemote(remotes.BuyGoldShop, type(slotKey) == "string" and slotKey or iid, "1")
+                task.wait(0.25)
+            end
+        end
+    end
+end
+
+local function stepSummon(cfg, remotes)
+    if not cfg.AutoSummon or os.clock() < state.nextSummonAt then return end
+    state.nextSummonAt = os.clock() + 1.4
+    local sess = getSession()
+    local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
+    local gems = tonumber(st and readValue(st, "gem_amount", 0)) or 0
+    local tickets = (sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items and tonumber(sess.profile_data.inventory.normal_items.summon_ticket)) or 0
+
+    local banner = tostring(cfg.SummonBanner or "Legacy")
+    local mode = (cfg.SummonPer == "x1") and "gems" or "gems10"
+    if cfg.UseTicketsFirst and tickets > 0 then
+        mode = (cfg.SummonPer == "x1" or tickets < 10) and "ticket" or "ticket10"
+    elseif mode == "gems10" and gems < 500 then
+        if gems >= 50 then mode = "gems" else return end
+    elseif mode == "gems" and gems < 50 then
+        return
+    end
+
+    if cfg.OnlyWithPityGems and gems < 25000 and tickets == 0 then
+        return
+    end
+
+    state.status = "Summon: " .. banner .. " (" .. mode .. ")"
+    if not cfg.DryRun then
+        invokeRemote(remotes.BuyFromBanner, banner, mode)
+    end
+end
+
+local function stepSellUnits(cfg, remotes)
+    if not cfg.AutoSellUnits or os.clock() < state.nextSellAt then return end
+    state.nextSellAt = os.clock() + 4.0
+    local data = loadGameData()
+    local sess = getSession()
+    local col = sess and sess.collection and sess.collection.collection_profile_data
+    if not col or type(col.owned_units) ~= "table" then return end
+
+    local eqSet = {}
+    for _, uuid in pairs(col.equipped_units or {}) do eqSet[uuid] = true end
+    local rarities = type(cfg.AutoSellRarities) == "table" and cfg.AutoSellRarities or {}
+    local toSell = {}
+    for uuid, u in pairs(col.owned_units) do
+        if type(u) == "table" and not eqSet[uuid] and not u.locked then
+            local def = u.unit_id and data.Units[u.unit_id]
+            local rar = type(def) == "table" and tostring(def.rarity or "") or ""
+            if rarities[rar] == true and not (cfg.KeepShiny and u.shiny == true) then
+                table.insert(toSell, uuid)
+                if #toSell >= 30 then break end
+            end
+        end
+    end
+    if #toSell > 0 and not cfg.DryRun then
+        state.status = "Sell Units (" .. #toSell .. ")"
+        invokeRemote(remotes.SellUnits, toSell)
+    end
+end
+
+function AutoMisc.Step(userCfg)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+    stepUtility(cfg)
+    AutoMisc.ApplyVisuals(cfg)
+    if AutoMisc.IsLobby() then
+        stepQuests(cfg, remotes)
+        stepGoldShop(cfg, remotes)
+        stepSummon(cfg, remotes)
+        stepSellUnits(cfg, remotes)
+    end
+end
+
+function AutoMisc.SetConfig(userCfg)
+    state.cfg = mergeConfig(userCfg)
+    AutoMisc.ApplyVisuals(state.cfg)
+    return state.cfg
+end
+
+function AutoMisc.Start(userCfg)
+    AutoMisc.Stop()
+    state.cfg = mergeConfig(userCfg)
+    state.running = true
+    state.status = "Misc Active"
+    state.thread = task.spawn(function()
+        while state.running do
+            local activeCfg = state.cfg or DEFAULT_CONFIG
+            local ok, err = pcall(AutoMisc.Step, activeCfg)
+            if not ok then
+                state.lastError = tostring(err)
+                warn("[AutoMisc]", err)
+            end
+            task.wait(math.max(0.25, tonumber(activeCfg.TickRate) or 1.0))
+        end
+    end)
+    return AutoMisc
+end
+
+function AutoMisc.Stop()
+    state.running = false
+    state.status = "Idle"
+    ensureBlackScreen(false)
+    if state.thread then
+        pcall(task.cancel, state.thread)
+        state.thread = nil
+    end
+    if state.antiAfkConn then
+        pcall(function() state.antiAfkConn:Disconnect() end)
+        state.antiAfkConn = nil
+    end
+    if state.reconnectConn then
+        pcall(function() state.reconnectConn:Disconnect() end)
+        state.reconnectConn = nil
+    end
+end
+
+if type(ENV) == "table" then
+    ENV._AMISC_ENGINE = AutoMisc
+end
+
+return AutoMisc

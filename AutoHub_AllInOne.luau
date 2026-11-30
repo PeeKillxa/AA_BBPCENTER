@@ -5739,6 +5739,1654 @@ end
 return AutoWebhook
 
 ]====]
+local SRC_MISC    = [====[
+--[[
+    AutoMisc.luau — Anime Adventures Misc, Rewards, Shops, Summon, Utility & Visuals Engine
+    Handles:
+      - Quests & Rewards: AutoTakeMissions, AutoTakeNpcDaily, AutoClaimQuests, AutoClaimBattlepass, AutoClaimDailyReward, AutoClaimLevelRewards
+      - Codes: RedeemCode, RedeemAllCodes / AutoRedeemAllCodes
+      - Shops & Summon: AutoBuyGoldShop, AutoSummon (banner, gems/ticket, StopOnMythic, UnitsWanted, OnlyWithPityGems), AutoSellUnits (rarities, KeepShiny)
+      - Utility: AntiAFK, AutoReconnect
+      - Graphics / Visuals: LowGraphics, HideOtherPlayers, HideUnitsEffects, DeleteMap, BlackScreen, FpsCap
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TeleportService = game:GetService("TeleportService")
+local GuiService = game:GetService("GuiService")
+local Lighting = game:GetService("Lighting")
+
+local LocalPlayer = Players.LocalPlayer
+local LOBBY_PLACE_ID = 8304191830
+
+local ENV = _G
+do
+    if type(getgenv) == "function" then
+        local ok, g = pcall(getgenv)
+        if ok and type(g) == "table" then ENV = g end
+    end
+end
+
+local AutoMisc = {}
+
+local KNOWN_CODES = {
+    "UPDATESWORDSMITH", "SWORDSMITH", "SUMMER2026", "SUMMERHUNT",
+    "RELEASE", "FREESTARR", "SUBTOBLAMSPOT", "SUBTOMOKEN",
+}
+
+local DEFAULT_CONFIG = {
+    TickRate = 1.0,
+    DryRun = false,
+
+    -- Quests & Rewards
+    AutoTakeMissions = false,
+    AutoTakeNpcDaily = false,
+    AutoClaimQuests = false,
+    AutoClaimBattlepass = false,
+    AutoClaimDailyReward = false,
+    AutoClaimLevelRewards = false,
+
+    -- Codes
+    CodeInput = "",
+    AutoRedeemAllCodes = false,
+
+    -- Gold Shop
+    GoldShopItems = {}, -- set of item ids -> true
+    KeepGold = 0,
+    AutoBuyGoldShop = false,
+
+    -- Summon
+    AutoSummon = false,
+    SummonBanner = "Legacy", -- Legacy | MistyVillage | Summer2026 | EventClover
+    SummonPer = "x10", -- x1 | x10
+    UseTicketsFirst = true,
+    StopOnMythic = true,
+    UnitsWanted = {}, -- set of unit ids -> true
+    OnlyWithPityGems = false,
+
+    -- Auto Sell Units (on hatch / in bag)
+    AutoSellUnits = false,
+    AutoSellRarities = { Rare = true, Epic = true },
+    KeepShiny = true,
+
+    -- Utility
+    AntiAFK = false,
+    AutoReconnect = false,
+
+    -- Visuals / Graphics
+    LowGraphics = false,
+    HideOtherPlayers = false,
+    HideUnitsEffects = false,
+    DeleteMap = false,
+    BlackScreen = false,
+    FpsCap = 0,
+}
+
+local state = {
+    running = false,
+    thread = nil,
+    cfg = nil,
+    status = "Idle",
+    lastError = nil,
+    cachedData = nil,
+    cachedSession = nil,
+    nextQuestAt = 0,
+    nextShopAt = 0,
+    nextSummonAt = 0,
+    nextSellAt = 0,
+    nextVisualAt = 0,
+    antiAfkConn = nil,
+    reconnectConn = nil,
+    blackGui = nil,
+    lowGfxApplied = false,
+    mapDeleted = false,
+}
+
+local function deepCopy(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, sv in pairs(v) do out[k] = deepCopy(sv) end
+    return out
+end
+
+local function mergeConfig(userCfg)
+    local cfg = deepCopy(DEFAULT_CONFIG)
+    if type(userCfg) == "table" then
+        for k, v in pairs(userCfg) do
+            if type(v) == "table" then cfg[k] = deepCopy(v) else cfg[k] = v end
+        end
+    end
+    return cfg
+end
+
+local function readValue(parent, name, fallback)
+    local obj = parent and parent:FindFirstChild(name)
+    if obj and obj:IsA("ValueBase") then
+        local ok, val = pcall(function() return obj.Value end)
+        if ok then return val end
+    end
+    return fallback
+end
+
+local function invokeRemote(remote, ...)
+    if not remote then return false, "remote_missing" end
+    local args = table.pack(...)
+    return pcall(function()
+        if remote:IsA("RemoteFunction") then
+            return remote:InvokeServer(table.unpack(args, 1, args.n))
+        elseif remote:IsA("RemoteEvent") then
+            remote:FireServer(table.unpack(args, 1, args.n))
+            return true
+        end
+        return false, "unsupported_remote"
+    end)
+end
+
+local function getRemotes()
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local function r(name) return ep and ep:FindFirstChild(name) or nil end
+    return {
+        RedeemQuest = r("redeem_quest"),
+        AcceptNpcQuest = r("accept_npc_quest"),
+        ClaimMission = r("request_claim_mission"),
+        ClaimDailyMission = r("request_claim_dailymission"),
+        ClaimBattlepass = r("claim_battlepass_rewards"),
+        ClaimDailyReward = r("claim_daily_reward"),
+        ClaimLevelRewards = r("claim_player_level_rewards"),
+        RedeemCode = r("redeem_code"),
+        BuyGoldShop = r("buy_gold_shop_item"),
+        BuyFromBanner = r("buy_from_banner"),
+        SellUnits = r("sell_units"),
+    }
+end
+
+local function loadGameData()
+    if state.cachedData and state.cachedData.Loader then return state.cachedData end
+    local out = {
+        Loader = nil,
+        Items = {},
+        Units = {},
+        Banners = {},
+        WorldLevelOrder = {},
+        Codes = {},
+        QuestClassesCore = nil,
+        GoldShopServiceClient = nil,
+        SummonServiceClient = nil,
+        TravellingMerchantServiceClient = nil,
+        GUIService = nil,
+    }
+    local src = ReplicatedStorage:FindFirstChild("src")
+    local dataFolder = src and src:FindFirstChild("Data")
+    local loaderMod = src and src:FindFirstChild("Loader")
+    if loaderMod then
+        local okL, L = pcall(require, loaderMod)
+        if okL and type(L) == "table" then out.Loader = L end
+    end
+    local function fetchData(name)
+        if dataFolder then
+            local m = dataFolder:FindFirstChild(name)
+            if m and m:IsA("ModuleScript") then
+                local ok, res = pcall(require, m)
+                if ok and type(res) == "table" then return res end
+            end
+        end
+        if out.Loader and type(out.Loader.load_data) == "function" then
+            local ok, res = pcall(out.Loader.load_data, nil, name)
+            if ok and type(res) == "table" then return res end
+        end
+        return nil
+    end
+    out.Items = fetchData("Items") or {}
+    out.Units = fetchData("Units") or {}
+    out.Banners = fetchData("Banners") or {}
+    out.WorldLevelOrder = fetchData("WorldLevelOrder") or {}
+    out.Codes = fetchData("Codes") or {}
+
+    if out.Loader then
+        if type(out.Loader.load_core_service) == "function" then
+            local okQ, qcc = pcall(out.Loader.load_core_service, nil, "QuestClassesCore")
+            if okQ and type(qcc) == "table" then out.QuestClassesCore = qcc end
+        end
+        if type(out.Loader.load_client_service) == "function" then
+            local okG, gsc = pcall(out.Loader.load_client_service, nil, "GoldShopServiceClient")
+            if okG and type(gsc) == "table" then out.GoldShopServiceClient = gsc end
+            local okS, ssc = pcall(out.Loader.load_client_service, nil, "SummonServiceClient")
+            if okS and type(ssc) == "table" then out.SummonServiceClient = ssc end
+            local okT, tmsc = pcall(out.Loader.load_client_service, nil, "TravellingMerchantServiceClient")
+            if okT and type(tmsc) == "table" then out.TravellingMerchantServiceClient = tmsc end
+            local okGui, guisc = pcall(out.Loader.load_client_service, nil, "GUIService")
+            if okGui and type(guisc) == "table" then out.GUIService = guisc end
+        end
+    end
+    if out.Loader then state.cachedData = out end
+    return out
+end
+
+local function getSession()
+    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data then
+        return state.cachedSession
+    end
+    local data = loadGameData()
+    for _, svc in ipairs({ data.GoldShopServiceClient, data.SummonServiceClient, data.TravellingMerchantServiceClient, data.GUIService }) do
+        if type(svc) == "table" and type(svc.session) == "table" and svc.session.profile_data then
+            state.cachedSession = svc.session
+            return state.cachedSession
+        end
+    end
+    return state.cachedSession
+end
+
+function AutoMisc.IsLobby()
+    return game.PlaceId == LOBBY_PLACE_ID or workspace:FindFirstChild("_LOBBIES") ~= nil
+end
+
+function AutoMisc.GetCatalog()
+    local data = loadGameData()
+    local goldItems = {}
+    local gsc = data.GoldShopServiceClient
+    local goldSeen = {}
+    if gsc and type(gsc.shop_items_for_sale) == "table" then
+        for _, iid in pairs(gsc.shop_items_for_sale) do
+            local id = type(iid) == "table" and (iid.id or iid.item_id) or tostring(iid)
+            if id and not goldSeen[id] then
+                goldSeen[id] = true
+                local def = data.Items[id]
+                table.insert(goldItems, { id = id, name = (type(def) == "table" and def.name) or id })
+            end
+        end
+    end
+    for _, fallbackId in ipairs({ "hxh_fish", "aot_fluid", "black_clover_stone", "dressrosa_grapes", "senzu_bean", "ramen_xp", "quirk_shard", "jjk_talisman2", "summon_ticket" }) do
+        if data.Items[fallbackId] and not goldSeen[fallbackId] then
+            goldSeen[fallbackId] = true
+            table.insert(goldItems, { id = fallbackId, name = data.Items[fallbackId].name or fallbackId })
+        end
+    end
+    table.sort(goldItems, function(a, b) return a.name < b.name end)
+
+    local banners = {}
+    for k, _ in pairs(data.Banners or {}) do
+        table.insert(banners, tostring(k))
+    end
+    if #banners == 0 then
+        banners = { "Legacy", "MistyVillage", "Summer2026", "EventClover" }
+    end
+    table.sort(banners)
+
+    local wantedUnits = {}
+    for uid, u in pairs(data.Units or {}) do
+        if type(u) == "table" and (u.rarity == "Mythic" or u.rarity == "Secret") and u.name then
+            table.insert(wantedUnits, { id = tostring(uid), name = tostring(u.name), rarity = u.rarity })
+        end
+    end
+    table.sort(wantedUnits, function(a, b) return a.name < b.name end)
+
+    return {
+        GoldShopItems = goldItems,
+        Banners = banners,
+        WantedUnits = wantedUnits,
+        SellRarities = { "Common", "Rare", "Epic", "Legendary" },
+    }
+end
+
+function AutoMisc.RedeemCode(code)
+    local cleaned = tostring(code or ""):match("^%s*(.-)%s*$") or ""
+    if cleaned == "" then return false, "Enter a code first" end
+    local remotes = getRemotes()
+    local ok, res = invokeRemote(remotes.RedeemCode, cleaned)
+    state.status = ok and ("Code: " .. cleaned) or ("Err: " .. tostring(res))
+    return ok, tostring(res or "Sent")
+end
+
+function AutoMisc.RedeemAllCodes()
+    local data = loadGameData()
+    local sess = getSession()
+    local redeemed = (sess and sess.profile_data and sess.profile_data.redeemed_codes) or {}
+    local remotes = getRemotes()
+    local pool = {}
+    if type(data.Codes) == "table" then
+        for k, v in pairs(data.Codes) do
+            local codeStr = type(k) == "string" and k or (type(v) == "table" and (v.code or v.id) or tostring(v))
+            if type(codeStr) == "string" and codeStr ~= "" then
+                table.insert(pool, codeStr)
+            end
+        end
+    end
+    for _, c in ipairs(KNOWN_CODES) do
+        table.insert(pool, c)
+    end
+
+    local count = 0
+    for _, c in ipairs(pool) do
+        if not redeemed[c] and not redeemed[c:lower()] then
+            invokeRemote(remotes.RedeemCode, c)
+            count += 1
+            task.wait(0.22)
+        end
+    end
+    state.status = "Codes sent: " .. tostring(count)
+    return true, state.status
+end
+
+local function ensureBlackScreen(show)
+    if show and not state.blackGui then
+        local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+        local parent = pg
+        pcall(function()
+            if type(gethui) == "function" then parent = gethui() end
+        end)
+        if not parent then return end
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "BBP_BlackScreen"
+        sg.DisplayOrder = 5
+        sg.IgnoreGuiInset = true
+        sg.ResetOnSpawn = false
+        local bg = Instance.new("Frame")
+        bg.BackgroundColor3 = Color3.new(0, 0, 0)
+        bg.BorderSizePixel = 0
+        bg.Size = UDim2.fromScale(1, 1)
+        bg.Parent = sg
+        local lbl = Instance.new("TextLabel")
+        lbl.BackgroundTransparency = 1
+        lbl.Size = UDim2.new(1, 0, 0, 32)
+        lbl.Position = UDim2.new(0, 0, 0.5, -16)
+        lbl.Font = Enum.Font.GothamBold
+        lbl.TextSize = 14
+        lbl.TextColor3 = Color3.fromRGB(140, 145, 165)
+        lbl.Text = "BBP Center • Black Screen Active (toggle off in Misc -> Visuals)"
+        lbl.Parent = bg
+        sg.Parent = parent
+        state.blackGui = sg
+    elseif not show and state.blackGui then
+        pcall(function() state.blackGui:Destroy() end)
+        state.blackGui = nil
+    end
+end
+
+function AutoMisc.ApplyVisuals(userCfg)
+    local cfg = userCfg or state.cfg or DEFAULT_CONFIG
+    pcall(function()
+        ensureBlackScreen(cfg.BlackScreen == true)
+        if type(setfpscap) == "function" and tonumber(cfg.FpsCap) and cfg.FpsCap > 0 then
+            setfpscap(math.clamp(math.floor(cfg.FpsCap), 10, 240))
+        end
+
+        if cfg.LowGraphics and not state.lowGfxApplied then
+            state.lowGfxApplied = true
+            Lighting.GlobalShadows = false
+            Lighting.FogEnd = 1e6
+            for _, d in ipairs(workspace:GetDescendants()) do
+                if d:IsA("BasePart") then
+                    d.Material = Enum.Material.SmoothPlastic
+                    d.CastShadow = false
+                elseif d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Smoke") or d:IsA("Fire") or d:IsA("Sparkles") then
+                    d.Enabled = false
+                end
+            end
+        elseif not cfg.LowGraphics then
+            state.lowGfxApplied = false
+        end
+
+        if cfg.HideOtherPlayers then
+            for _, p in ipairs(Players:GetPlayers()) do
+                if p ~= LocalPlayer and p.Character then
+                    for _, d in ipairs(p.Character:GetDescendants()) do
+                        if d:IsA("BasePart") or d:IsA("Decal") then
+                            d.LocalTransparencyModifier = 1
+                        end
+                    end
+                end
+            end
+        end
+
+        if cfg.HideUnitsEffects then
+            local units = workspace:FindFirstChild("_UNITS")
+            if units then
+                for _, d in ipairs(units:GetDescendants()) do
+                    if d:IsA("ParticleEmitter") or d:IsA("Trail") or d:IsA("Beam") then
+                        d.Enabled = false
+                    end
+                end
+            end
+        end
+
+        if cfg.DeleteMap and not state.mapDeleted then
+            state.mapDeleted = true
+            local maps = workspace:FindFirstChild("_MAPS")
+            if maps then
+                for _, d in ipairs(maps:GetDescendants()) do
+                    if d:IsA("BasePart") and d.Name ~= "HumanoidRootPart" then
+                        d.LocalTransparencyModifier = 1
+                        d.CanCollide = false
+                    end
+                end
+            end
+        elseif not cfg.DeleteMap then
+            state.mapDeleted = false
+        end
+    end)
+end
+
+local function stepUtility(cfg)
+    if cfg.AntiAFK and not state.antiAfkConn and LocalPlayer then
+        local okVU, vu = pcall(function() return game:GetService("VirtualUser") end)
+        state.antiAfkConn = LocalPlayer.Idled:Connect(function()
+            if okVU and vu then
+                pcall(function()
+                    vu:CaptureController()
+                    vu:ClickButton2(Vector2.new())
+                end)
+            end
+        end)
+    elseif not cfg.AntiAFK and state.antiAfkConn then
+        pcall(function() state.antiAfkConn:Disconnect() end)
+        state.antiAfkConn = nil
+    end
+
+    if cfg.AutoReconnect and not state.reconnectConn then
+        state.reconnectConn = GuiService.ErrorMessageChanged:Connect(function()
+            task.delay(4, function()
+                pcall(function()
+                    TeleportService:Teleport(game.PlaceId, LocalPlayer)
+                end)
+            end)
+        end)
+    elseif not cfg.AutoReconnect and state.reconnectConn then
+        pcall(function() state.reconnectConn:Disconnect() end)
+        state.reconnectConn = nil
+    end
+end
+
+local function stepQuests(cfg, remotes)
+    if os.clock() < state.nextQuestAt then return end
+    state.nextQuestAt = os.clock() + 5.0
+    local data = loadGameData()
+    local sess = getSession()
+    if not sess or not sess.quest_handler or not sess.quest_handler.quest_profile_data then return end
+    local quests = sess.quest_handler.quest_profile_data.quests or {}
+
+    if cfg.AutoTakeNpcDaily then
+        local activeById = {}
+        for _, q in pairs(quests) do
+            local qid = type(q) == "table" and (q.quest_id or (type(q.quest_info) == "table" and q.quest_info.id))
+            if qid then activeById[qid] = true end
+        end
+        local dailyEv = data.WorldLevelOrder and data.WorldLevelOrder.CURRENT_DAILY_EVENT_QUESTS
+        if type(dailyEv) == "table" then
+            for qid, en in pairs(dailyEv) do
+                if en and not activeById[qid] and not cfg.DryRun then
+                    invokeRemote(remotes.AcceptNpcQuest, qid)
+                    task.wait(0.2)
+                end
+            end
+        end
+    end
+
+    if cfg.AutoClaimQuests and data.QuestClassesCore and type(data.QuestClassesCore.is_quest_complete) == "function" then
+        for uuid, q in pairs(quests) do
+            local okComp, comp = pcall(data.QuestClassesCore.is_quest_complete, sess, q)
+            if okComp and comp == true and not cfg.DryRun then
+                state.status = "Claim Quest"
+                invokeRemote(remotes.RedeemQuest, uuid)
+                task.wait(0.18)
+            end
+        end
+    end
+
+    if cfg.AutoClaimDailyReward and not cfg.DryRun then
+        invokeRemote(remotes.ClaimDailyReward)
+    end
+    if cfg.AutoClaimBattlepass and not cfg.DryRun then
+        invokeRemote(remotes.ClaimBattlepass)
+    end
+    if cfg.AutoClaimLevelRewards and not cfg.DryRun then
+        invokeRemote(remotes.ClaimLevelRewards)
+    end
+end
+
+local function stepGoldShop(cfg, remotes)
+    if not cfg.AutoBuyGoldShop or os.clock() < state.nextShopAt then return end
+    state.nextShopAt = os.clock() + 5.0
+    local data = loadGameData()
+    local gsc = data.GoldShopServiceClient
+    if not gsc or type(gsc.shop_items_for_sale) ~= "table" then return end
+    local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
+    local gold = tonumber(st and readValue(st, "gold_amount", 0)) or 0
+    local keepGold = tonumber(cfg.KeepGold) or 0
+    if gold <= keepGold then return end
+
+    for slotKey, entry in pairs(gsc.shop_items_for_sale) do
+        local iid = type(entry) == "table" and (entry.id or entry.item_id) or tostring(entry)
+        if iid and type(cfg.GoldShopItems) == "table" and cfg.GoldShopItems[iid] == true then
+            local cost = type(entry) == "table" and (tonumber(entry.gold_cost or entry.cost or 0) or 0) or 0
+            if gold - cost >= keepGold and not cfg.DryRun then
+                state.status = "Gold Shop: " .. iid
+                invokeRemote(remotes.BuyGoldShop, type(slotKey) == "string" and slotKey or iid, "1")
+                task.wait(0.25)
+            end
+        end
+    end
+end
+
+local function stepSummon(cfg, remotes)
+    if not cfg.AutoSummon or os.clock() < state.nextSummonAt then return end
+    state.nextSummonAt = os.clock() + 1.4
+    local sess = getSession()
+    local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
+    local gems = tonumber(st and readValue(st, "gem_amount", 0)) or 0
+    local tickets = (sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items and tonumber(sess.profile_data.inventory.normal_items.summon_ticket)) or 0
+
+    local banner = tostring(cfg.SummonBanner or "Legacy")
+    local mode = (cfg.SummonPer == "x1") and "gems" or "gems10"
+    if cfg.UseTicketsFirst and tickets > 0 then
+        mode = (cfg.SummonPer == "x1" or tickets < 10) and "ticket" or "ticket10"
+    elseif mode == "gems10" and gems < 500 then
+        if gems >= 50 then mode = "gems" else return end
+    elseif mode == "gems" and gems < 50 then
+        return
+    end
+
+    if cfg.OnlyWithPityGems and gems < 25000 and tickets == 0 then
+        return
+    end
+
+    state.status = "Summon: " .. banner .. " (" .. mode .. ")"
+    if not cfg.DryRun then
+        invokeRemote(remotes.BuyFromBanner, banner, mode)
+    end
+end
+
+local function stepSellUnits(cfg, remotes)
+    if not cfg.AutoSellUnits or os.clock() < state.nextSellAt then return end
+    state.nextSellAt = os.clock() + 4.0
+    local data = loadGameData()
+    local sess = getSession()
+    local col = sess and sess.collection and sess.collection.collection_profile_data
+    if not col or type(col.owned_units) ~= "table" then return end
+
+    local eqSet = {}
+    for _, uuid in pairs(col.equipped_units or {}) do eqSet[uuid] = true end
+    local rarities = type(cfg.AutoSellRarities) == "table" and cfg.AutoSellRarities or {}
+    local toSell = {}
+    for uuid, u in pairs(col.owned_units) do
+        if type(u) == "table" and not eqSet[uuid] and not u.locked then
+            local def = u.unit_id and data.Units[u.unit_id]
+            local rar = type(def) == "table" and tostring(def.rarity or "") or ""
+            if rarities[rar] == true and not (cfg.KeepShiny and u.shiny == true) then
+                table.insert(toSell, uuid)
+                if #toSell >= 30 then break end
+            end
+        end
+    end
+    if #toSell > 0 and not cfg.DryRun then
+        state.status = "Sell Units (" .. #toSell .. ")"
+        invokeRemote(remotes.SellUnits, toSell)
+    end
+end
+
+function AutoMisc.Step(userCfg)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+    stepUtility(cfg)
+    AutoMisc.ApplyVisuals(cfg)
+    if AutoMisc.IsLobby() then
+        stepQuests(cfg, remotes)
+        stepGoldShop(cfg, remotes)
+        stepSummon(cfg, remotes)
+        stepSellUnits(cfg, remotes)
+    end
+end
+
+function AutoMisc.SetConfig(userCfg)
+    state.cfg = mergeConfig(userCfg)
+    AutoMisc.ApplyVisuals(state.cfg)
+    return state.cfg
+end
+
+function AutoMisc.Start(userCfg)
+    AutoMisc.Stop()
+    state.cfg = mergeConfig(userCfg)
+    state.running = true
+    state.status = "Misc Active"
+    state.thread = task.spawn(function()
+        while state.running do
+            local activeCfg = state.cfg or DEFAULT_CONFIG
+            local ok, err = pcall(AutoMisc.Step, activeCfg)
+            if not ok then
+                state.lastError = tostring(err)
+                warn("[AutoMisc]", err)
+            end
+            task.wait(math.max(0.25, tonumber(activeCfg.TickRate) or 1.0))
+        end
+    end)
+    return AutoMisc
+end
+
+function AutoMisc.Stop()
+    state.running = false
+    state.status = "Idle"
+    ensureBlackScreen(false)
+    if state.thread then
+        pcall(task.cancel, state.thread)
+        state.thread = nil
+    end
+    if state.antiAfkConn then
+        pcall(function() state.antiAfkConn:Disconnect() end)
+        state.antiAfkConn = nil
+    end
+    if state.reconnectConn then
+        pcall(function() state.reconnectConn:Disconnect() end)
+        state.reconnectConn = nil
+    end
+end
+
+if type(ENV) == "table" then
+    ENV._AMISC_ENGINE = AutoMisc
+end
+
+return AutoMisc
+
+]====]
+local SRC_EVENTS  = [====[
+--[[
+    AutoEvents.luau — Anime Adventures Misty Village, Event Tower, Dungeon & Cursed Womb Engine
+    Handles:
+      1. Misty Village & Event Tower & Blacksmith Forge:
+         - AutoJoinMistyVillage (Own Room | Find Match, Stages filter), NightComes / BloodMoonComes handling
+         - AutoJoinEventTower & AutoNextEventFloor
+         - AutoBuyDefenses, AutoPlaceDefenses, AutoRepairDefenses
+         - Blacksmith: AutoPutScarletOre, AutoCollectSwords, AutoUpgradeForge, AutoUpgradeSwordsmith
+      2. Auto Dungeon:
+         - AutoDungeon (dungeon_start, smart room scoring via RoomScores, AvoidCurseRooms, AvoidMapRooms, dungeon_enter_room)
+         - AutoOpenChests, OpenChestsAt, AutoBuyDungeonItems, AcceptShrineOffers, StopAfterLosses, AutoLeaveDungeon
+      3. Cursed Womb:
+         - AutoFarmKeys, AutoCursedWomb, KeysBeforeCursedWomb
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local LOBBY_PLACE_ID = 8304191830
+
+local ENV = _G
+do
+    if type(getgenv) == "function" then
+        local ok, g = pcall(getgenv)
+        if ok and type(g) == "table" then ENV = g end
+    end
+end
+
+local AutoEvents = {}
+
+local DEFAULT_CONFIG = {
+    TickRate = 0.8,
+    DryRun = false,
+
+    -- Misty Village & Event Tower
+    MistyJoinWith = "Own Room", -- Own Room | Find Match
+    MistyStages = {}, -- set of "swordsmith_day" / "swordsmith_night" / "swordsmith_blood_moon" -> true
+    AutoJoinMistyVillage = false,
+    AutoMistyQuests = false,
+    AutoJoinEventTower = false,
+    AutoNextEventFloor = false,
+    NightComes = "Stay", -- Stay | Leave | Switch
+    BloodMoonComes = "Stay", -- Stay | Leave | Switch
+
+    -- Defenses & Blacksmith
+    AutoBuyDefenses = false,
+    AutoPlaceDefenses = false,
+    AutoRepairDefenses = false,
+    AutoPutScarletOre = false,
+    AutoCollectSwords = false,
+    AutoUpgradeForge = false,
+    AutoUpgradeSwordsmith = false,
+
+    -- Dungeon
+    AutoDungeon = false,
+    RoomScoreGold = 64,
+    RoomScoreWood = 4,
+    RoomScoreMoney = 2,
+    RoomScoreShop = 1,
+    AvoidCurseRooms = true,
+    CursesToAvoid = {}, -- set of curse display names/ids -> true
+    AvoidMapRooms = false,
+    MapsToAvoid = {}, -- set of map display names -> true
+    StopAfterLosses = 0,
+    AutoLeaveDungeon = false,
+    AutoOpenChests = true,
+    OpenChestsAt = {}, -- set of "Room 20" etc.
+    AutoBuyDungeonItems = false,
+    DungeonItemsToBuy = {}, -- set of item names/ids -> true
+    AcceptShrineOffers = false,
+
+    -- Cursed Womb
+    AutoFarmKeys = false,
+    AutoCursedWomb = false,
+    KeysBeforeCursedWomb = 1,
+}
+
+local state = {
+    running = false,
+    thread = nil,
+    cfg = nil,
+    status = "Idle",
+    lastError = nil,
+    cachedData = nil,
+    cachedSession = nil,
+    nextActionAt = 0,
+    nextVillageAt = 0,
+    nextDungeonAt = 0,
+    lossesCount = 0,
+}
+
+local function deepCopy(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, sv in pairs(v) do out[k] = deepCopy(sv) end
+    return out
+end
+
+local function mergeConfig(userCfg)
+    local cfg = deepCopy(DEFAULT_CONFIG)
+    if type(userCfg) == "table" then
+        for k, v in pairs(userCfg) do
+            if type(v) == "table" then cfg[k] = deepCopy(v) else cfg[k] = v end
+        end
+    end
+    return cfg
+end
+
+local function readValue(parent, name, fallback)
+    local obj = parent and parent:FindFirstChild(name)
+    if obj and obj:IsA("ValueBase") then
+        local ok, val = pcall(function() return obj.Value end)
+        if ok then return val end
+    end
+    return fallback
+end
+
+local function invokeRemote(remote, ...)
+    if not remote then return false, "remote_missing" end
+    local args = table.pack(...)
+    return pcall(function()
+        if remote:IsA("RemoteFunction") then
+            return remote:InvokeServer(table.unpack(args, 1, args.n))
+        elseif remote:IsA("RemoteEvent") then
+            remote:FireServer(table.unpack(args, 1, args.n))
+            return true
+        end
+        return false, "unsupported_remote"
+    end)
+end
+
+local function getRemotes()
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local function r(name) return ep and ep:FindFirstChild(name) or nil end
+    return {
+        JoinLobby = r("request_join_lobby"),
+        StartGame = r("request_start_game") or r("start_lobby"),
+        LockLevel = r("request_lock_level"),
+        Matchmaking = r("request_matchmaking"),
+        BackToLobby = r("teleport_back_to_lobby"),
+        AcceptNpcQuest = r("accept_npc_quest"),
+        RedeemQuest = r("redeem_quest"),
+        VillageShop = r("request_buy_village_shop"),
+        EquipDefense = r("request_equip_defense"),
+        RepairDefenses = r("request_repair_defenses"),
+        AddOre = r("request_village_add_ore"),
+        VillageCollect = r("request_village_collect"),
+        VillageUpgrade = r("request_village_upgrade"),
+        EventTowerNext = r("request_start_infinite_tower_from_game"),
+        EventTowerOpen = r("open_infinite_tower_portal"),
+        DungeonStart = r("dungeon_start"),
+        DungeonEnter = r("dungeon_enter_room"),
+        DungeonOpenChest = r("dungeon_open_chest"),
+        DungeonBuy = r("dungeon_buy_shop"),
+        DungeonContinueShop = r("dungeon_continue_shop"),
+        DungeonShrine = r("dungeon_shrine_accept"),
+        DungeonQuit = r("dungeon_quit"),
+    }
+end
+
+local function loadGameData()
+    if state.cachedData and state.cachedData.Loader then return state.cachedData end
+    local out = {
+        Loader = nil,
+        Maps = {},
+        Levels = {},
+        Defenses = {},
+        SwordsmithServiceClient = nil,
+        DungeonServiceClient = nil,
+        DungeonServiceCore = nil,
+        TravellingMerchantServiceClient = nil,
+        GUIService = nil,
+    }
+    local src = ReplicatedStorage:FindFirstChild("src")
+    local dataFolder = src and src:FindFirstChild("Data")
+    local loaderMod = src and src:FindFirstChild("Loader")
+    if loaderMod then
+        local okL, L = pcall(require, loaderMod)
+        if okL and type(L) == "table" then out.Loader = L end
+    end
+    local function fetchData(name)
+        if dataFolder then
+            local m = dataFolder:FindFirstChild(name)
+            if m and m:IsA("ModuleScript") then
+                local ok, res = pcall(require, m)
+                if ok and type(res) == "table" then return res end
+            end
+        end
+        if out.Loader and type(out.Loader.load_data) == "function" then
+            local ok, res = pcall(out.Loader.load_data, nil, name)
+            if ok and type(res) == "table" then return res end
+        end
+        return nil
+    end
+    out.Maps = fetchData("Maps") or {}
+    out.Levels = fetchData("Levels") or {}
+    out.Defenses = fetchData("Defenses") or {}
+
+    if out.Loader then
+        if type(out.Loader.load_core_service) == "function" then
+            local okD, dsc = pcall(out.Loader.load_core_service, nil, "DungeonServiceCore")
+            if okD and type(dsc) == "table" then out.DungeonServiceCore = dsc end
+        end
+        if type(out.Loader.load_client_service) == "function" then
+            local okSw, sw = pcall(out.Loader.load_client_service, nil, "SwordsmithServiceClient")
+            if okSw and type(sw) == "table" then out.SwordsmithServiceClient = sw end
+            local okDs, ds = pcall(out.Loader.load_client_service, nil, "DungeonServiceClient")
+            if okDs and type(ds) == "table" then out.DungeonServiceClient = ds end
+            local okT, tm = pcall(out.Loader.load_client_service, nil, "TravellingMerchantServiceClient")
+            if okT and type(tm) == "table" then out.TravellingMerchantServiceClient = tm end
+            local okG, gs = pcall(out.Loader.load_client_service, nil, "GUIService")
+            if okG and type(gs) == "table" then out.GUIService = gs end
+        end
+    end
+    if out.Loader then state.cachedData = out end
+    return out
+end
+
+local function getSession()
+    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data then
+        return state.cachedSession
+    end
+    local data = loadGameData()
+    for _, svc in ipairs({ data.SwordsmithServiceClient, data.DungeonServiceClient, data.TravellingMerchantServiceClient, data.GUIService }) do
+        if type(svc) == "table" and type(svc.session) == "table" and svc.session.profile_data then
+            state.cachedSession = svc.session
+            return state.cachedSession
+        end
+    end
+    return state.cachedSession
+end
+
+function AutoEvents.IsLobby()
+    return game.PlaceId == LOBBY_PLACE_ID or workspace:FindFirstChild("_LOBBIES") ~= nil
+end
+
+function AutoEvents.GetCatalog()
+    local data = loadGameData()
+    local curses, shopItems, maps = {}, {}, {}
+    local dsc = data.DungeonServiceCore
+    if dsc and type(dsc.ITEMS) == "table" then
+        for id, it in pairs(dsc.ITEMS) do
+            if type(it) == "table" and it.name then
+                if tostring(id):find("_curse", 1, true) then
+                    table.insert(curses, { id = tostring(id), name = tostring(it.name) })
+                elseif id ~= "chest_mock_item" then
+                    table.insert(shopItems, { id = tostring(id), name = tostring(it.name) })
+                end
+            end
+        end
+    end
+    table.sort(curses, function(a, b) return a.name < b.name end)
+    table.sort(shopItems, function(a, b) return a.name < b.name end)
+
+    for id, m in pairs(data.Maps or {}) do
+        if type(m) == "table" and m.name and not m.hidden then
+            table.insert(maps, { id = tostring(id), name = tostring(m.name) })
+        end
+    end
+    table.sort(maps, function(a, b) return a.name < b.name end)
+
+    return {
+        MistyStages = {
+            { id = "swordsmith_day", name = "Day Stage" },
+            { id = "swordsmith_night", name = "Night Stage" },
+            { id = "swordsmith_blood_moon", name = "Blood Moon Stage" },
+        },
+        Curses = curses,
+        DungeonItems = shopItems,
+        DungeonMaps = maps,
+    }
+end
+
+function AutoEvents.GetLiveState()
+    local data = loadGameData()
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local sw = data.SwordsmithServiceClient
+    local timeStr = "Unknown"
+    if sw and type(sw.get_timer) == "function" then
+        local okT, tm = pcall(sw.get_timer)
+        if okT and type(tm) == "table" then
+            local phase = tm.key and "Night" or "Day"
+            timeStr = string.format("%s (%s %s)", phase, tostring(tm.title or "next in:"), tostring(tm.text or "?"))
+        end
+    end
+    local dData = sess and sess.profile_data and sess.profile_data.dungeon_data or {}
+    local dRun = "Not started"
+    if type(dData) == "table" and dData.active then
+        dRun = "Room " .. tostring(dData.room or dData.depth or 1)
+    end
+    return {
+        status = state.status,
+        mistyTime = timeStr,
+        scarletOre = tonumber(norm.swordsmith_scarlet_ore) or 0,
+        dungeonKeys = tonumber(norm.dungeon_key) or 0,
+        cursedWombKeys = tonumber(norm.key_jjk_map) or 0,
+        dungeonRun = dRun,
+    }
+end
+
+local function stepMistyLobby(cfg, remotes)
+    if not (cfg.AutoJoinMistyVillage or cfg.AutoJoinEventTower or cfg.AutoPutScarletOre or cfg.AutoCollectSwords or cfg.AutoUpgradeForge or cfg.AutoUpgradeSwordsmith) then
+        return
+    end
+    if os.clock() < state.nextVillageAt then return end
+    state.nextVillageAt = os.clock() + 4.0
+
+    local data = loadGameData()
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+
+    if cfg.AutoPutScarletOre and (tonumber(norm.swordsmith_scarlet_ore) or 0) > 0 and not cfg.DryRun then
+        invokeRemote(remotes.AddOre)
+        task.wait(0.2)
+    end
+    if cfg.AutoCollectSwords and not cfg.DryRun then
+        invokeRemote(remotes.VillageCollect)
+        task.wait(0.2)
+    end
+    if cfg.AutoUpgradeForge and not cfg.DryRun then
+        invokeRemote(remotes.VillageUpgrade, "forge")
+        task.wait(0.2)
+    end
+    if cfg.AutoUpgradeSwordsmith and not cfg.DryRun then
+        invokeRemote(remotes.VillageUpgrade, "swordsmith")
+        task.wait(0.2)
+    end
+
+    if cfg.AutoJoinEventTower and not cfg.DryRun then
+        state.status = "Join Event Tower"
+        invokeRemote(remotes.Matchmaking, "__EVENT_TOWER")
+        return
+    end
+
+    if cfg.AutoJoinMistyVillage then
+        local sw = data.SwordsmithServiceClient
+        local tm = sw and sw.get_timer and sw.get_timer() or nil
+        local desired = tm and tm.key and "swordsmith_night" or "swordsmith_day"
+        if type(cfg.MistyStages) == "table" and next(cfg.MistyStages) ~= nil then
+            if cfg.MistyStages[desired] ~= true then
+                for k, en in pairs(cfg.MistyStages) do
+                    if en == true then desired = k break end
+                end
+            end
+        end
+        state.status = "Misty: " .. desired
+        if not cfg.DryRun then
+            if cfg.MistyJoinWith == "Find Match" then
+                invokeRemote(remotes.Matchmaking, desired)
+            else
+                local podFolder = workspace:FindFirstChild("_swordsmith_lobby_ini")
+                local lobbyPod = podFolder and podFolder:FindFirstChildWhichIsA("Model") or nil
+                if lobbyPod then
+                    invokeRemote(remotes.JoinLobby, lobbyPod.Name)
+                    task.wait(0.4)
+                    invokeRemote(remotes.LockLevel, lobbyPod.Name, desired, false, "Normal")
+                    task.wait(0.4)
+                    invokeRemote(remotes.StartGame, lobbyPod.Name)
+                else
+                    invokeRemote(remotes.Matchmaking, desired)
+                end
+            end
+        end
+    end
+end
+
+local function stepDungeon(cfg, remotes)
+    if not cfg.AutoDungeon or os.clock() < state.nextDungeonAt then return end
+    state.nextDungeonAt = os.clock() + 3.0
+
+    local data = loadGameData()
+    local sess = getSession()
+    local dData = sess and sess.profile_data and sess.profile_data.dungeon_data
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local keys = tonumber(norm.dungeon_key) or 0
+    local types = data.DungeonServiceCore and data.DungeonServiceCore.TYPES or {}
+
+    -- Start dungeon in Lobby if we have keys and no active run
+    if AutoEvents.IsLobby() and keys > 0 and (type(dData) ~= "table" or not dData.active) then
+        state.status = "Dungeon Start"
+        if not cfg.DryRun then
+            invokeRemote(remotes.DungeonStart)
+        end
+        return
+    end
+
+    if type(dData) ~= "table" or not dData.active then return end
+    local room = tonumber(dData.room or dData.depth or 1) or 1
+
+    if cfg.AutoOpenChests then
+        local openHere = (type(cfg.OpenChestsAt) ~= "table" or next(cfg.OpenChestsAt) == nil)
+            or cfg.OpenChestsAt["Room " .. tostring(room)] == true
+            or room == 20
+        if openHere and not cfg.DryRun then
+            invokeRemote(remotes.DungeonOpenChest)
+        end
+    end
+
+    if cfg.AutoBuyDungeonItems and dData.shop and not cfg.DryRun then
+        invokeRemote(remotes.DungeonContinueShop)
+    end
+
+    -- Evaluate available next rooms on DungeonUI if visible
+    local choices = type(dData.choices) == "table" and dData.choices or nil
+    if choices and next(choices) ~= nil then
+        local bestKey, bestScore = nil, -1e9
+        for key, c in pairs(choices) do
+            if type(c) == "table" then
+                local score = 0
+                local tMap = type(c._t) == "table" and c._t or {}
+                if tMap[types.TREASURE_GOLD] then score += (tonumber(cfg.RoomScoreGold) or 64) end
+                if tMap[types.TREASURE] then score += (tonumber(cfg.RoomScoreWood) or 4) end
+                if tMap[types.MONEY] then score += (tonumber(cfg.RoomScoreMoney) or 2) end
+                if tMap[types.SHOP] then score += (tonumber(cfg.RoomScoreShop) or 1) end
+                if tMap[types.CURSE] then
+                    local curseId = tMap[types.CURSE].id
+                    local curseDef = data.DungeonServiceCore and data.DungeonServiceCore.ITEMS[curseId]
+                    local curseName = (type(curseDef) == "table" and curseDef.name) or tostring(curseId or "")
+                    local noList = type(cfg.CursesToAvoid) ~= "table" or next(cfg.CursesToAvoid) == nil
+                    if cfg.AvoidCurseRooms and (noList or cfg.CursesToAvoid[curseName] or cfg.CursesToAvoid[curseId]) then
+                        score -= 10000
+                    end
+                end
+                local mapId = type(c._l) == "table" and c._l.map or nil
+                local mapName = mapId and data.Maps[mapId] and data.Maps[mapId].name or mapId
+                if cfg.AvoidMapRooms and mapName and type(cfg.MapsToAvoid) == "table" and (cfg.MapsToAvoid[mapName] or cfg.MapsToAvoid[mapId]) then
+                    score -= 5000
+                end
+                if score > bestScore then
+                    bestScore = score
+                    bestKey = c.choice_str or tostring(key)
+                end
+            end
+        end
+        if bestKey and not cfg.DryRun then
+            state.status = "Dungeon Room: " .. tostring(bestKey)
+            invokeRemote(remotes.DungeonEnter, bestKey)
+        end
+    end
+end
+
+local function stepCursedWomb(cfg, remotes)
+    if not (cfg.AutoFarmKeys or cfg.AutoCursedWomb) then return end
+    if os.clock() < state.nextActionAt then return end
+    state.nextActionAt = os.clock() + 4.5
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local keys = tonumber(norm.key_jjk_map) or 0
+    local need = math.max(1, tonumber(cfg.KeysBeforeCursedWomb) or 1)
+    if cfg.AutoCursedWomb and keys >= need then
+        state.status = "Join Cursed Womb"
+        if not cfg.DryRun then
+            invokeRemote(remotes.Matchmaking, "jjk_finger")
+        end
+    elseif cfg.AutoFarmKeys and keys < need then
+        state.status = "Farm Keys (" .. tostring(keys) .. "/" .. tostring(need) .. ")"
+    end
+end
+
+function AutoEvents.Step(userCfg)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+    if AutoEvents.IsLobby() then
+        stepMistyLobby(cfg, remotes)
+        stepDungeon(cfg, remotes)
+        stepCursedWomb(cfg, remotes)
+    else
+        stepDungeon(cfg, remotes)
+        if cfg.AutoRepairDefenses and not cfg.DryRun then
+            invokeRemote(remotes.RepairDefenses)
+        end
+    end
+end
+
+function AutoEvents.SetConfig(userCfg)
+    state.cfg = mergeConfig(userCfg)
+    return state.cfg
+end
+
+function AutoEvents.Start(userCfg)
+    AutoEvents.Stop()
+    state.cfg = mergeConfig(userCfg)
+    state.running = true
+    state.status = "Events Active"
+    state.thread = task.spawn(function()
+        while state.running do
+            local activeCfg = state.cfg or DEFAULT_CONFIG
+            local ok, err = pcall(AutoEvents.Step, activeCfg)
+            if not ok then
+                state.lastError = tostring(err)
+                warn("[AutoEvents]", err)
+            end
+            task.wait(math.max(0.3, tonumber(activeCfg.TickRate) or 0.8))
+        end
+    end)
+    return AutoEvents
+end
+
+function AutoEvents.Stop()
+    state.running = false
+    state.status = "Idle"
+    if state.thread then
+        pcall(task.cancel, state.thread)
+        state.thread = nil
+    end
+end
+
+if type(ENV) == "table" then
+    ENV._AEV_ENGINE = AutoEvents
+end
+
+return AutoEvents
+
+]====]
+local SRC_EXTRAS  = [====[
+--[[
+    AutoExtras.luau — Anime Adventures Relics, Evolve, Worthiness, Priority, Teams & Macro/Setups Engine
+    Handles:
+      - Progression: AutoRelics (craft_item), AutoEvolve (evolve_unit), AutoWorthiness (reroll_base_stats_all/specific)
+      - Priority: Ordered JoinPriority list + BackToLobbyOnDailyReset
+      - Teams: AutoTeamSwap (load_team_loadout per mode)
+      - Macro & Setups: Record / Play / Delete / Export (BBPM1;) / Import macros + Mode/Map setups
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+
+local LocalPlayer = Players.LocalPlayer
+local LOBBY_PLACE_ID = 8304191830
+local MACROS_FILE = "AutoHub_Macros.json"
+
+local ENV = _G
+do
+    if type(getgenv) == "function" then
+        local ok, g = pcall(getgenv)
+        if ok and type(g) == "table" then ENV = g end
+    end
+end
+
+local AutoExtras = {}
+
+local DEFAULT_JOIN_PRIORITY = {
+    "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+    "Misty Village", "Event Tower", "Raid", "Artifact Stage",
+    "Legend Stages", "Portals", "Infinity Mansion", "Relics",
+    "Evolve", "Worthiness", "Cursed Womb", "Story",
+}
+
+local DEFAULT_CONFIG = {
+    TickRate = 0.6,
+    DryRun = false,
+
+    -- Progression
+    AutoRelics = false,
+    RelicsToCraft = {},
+    CraftUntilHave = 1,
+
+    AutoEvolve = false,
+    UnitsToEvolve = {},
+
+    AutoWorthiness = false,
+    UnitsToReroll = {},
+    RerollMode = "Reroll All", -- Reroll All | Specific
+    DmgGoal = "SSS",
+    SpaGoal = "SSS",
+    RangeGoal = "SSS",
+
+    -- Priority & Teams
+    JoinPriority = DEFAULT_JOIN_PRIORITY,
+    BackToLobbyOnDailyReset = false,
+    AutoTeamSwap = false,
+    TeamByMode = {}, -- [modeName] = "Keep" or slot "1".."6"
+
+    -- Macro & Setups
+    ActiveMacro = "",
+    PlayMacro = false,
+    WorksOnAnyMap = false,
+    AutoEquipMacroUnits = false,
+    StepDelayMs = 350,
+    Setups = {}, -- [targetName] = { playWith = "Auto Play"|"Macro", macro = "...", preset = "..." }
+}
+
+local state = {
+    running = false,
+    recording = false,
+    recordName = "",
+    recordSteps = {},
+    recordOrigin = Vector3.zero,
+    thread = nil,
+    cfg = nil,
+    status = "Idle",
+    stepIdx = 0,
+    stepTotal = 0,
+    macros = {},
+    cachedData = nil,
+    cachedSession = nil,
+    nextProgAt = 0,
+    hookInstalled = false,
+    lastDay = tonumber(os.date("!%j")) or 0,
+}
+
+local function deepCopy(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, sv in pairs(v) do out[k] = deepCopy(sv) end
+    return out
+end
+
+local function mergeConfig(userCfg)
+    local cfg = deepCopy(DEFAULT_CONFIG)
+    if type(userCfg) == "table" then
+        for k, v in pairs(userCfg) do
+            if type(v) == "table" then cfg[k] = deepCopy(v) else cfg[k] = v end
+        end
+    end
+    if type(cfg.JoinPriority) ~= "table" or #cfg.JoinPriority == 0 then
+        cfg.JoinPriority = deepCopy(DEFAULT_JOIN_PRIORITY)
+    end
+    return cfg
+end
+
+local function loadMacrosFromDisk()
+    if type(readfile) == "function" and (type(isfile) ~= "function" or isfile(MACROS_FILE)) then
+        local ok, raw = pcall(readfile, MACROS_FILE)
+        if ok and type(raw) == "string" and #raw > 2 then
+            local okJ, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+            if okJ and type(dec) == "table" then state.macros = dec end
+        end
+    end
+end
+
+local function saveMacrosToDisk()
+    if type(writefile) == "function" then
+        pcall(function()
+            writefile(MACROS_FILE, HttpService:JSONEncode(state.macros))
+        end)
+    end
+end
+
+local function invokeRemote(remote, ...)
+    if not remote then return false, "remote_missing" end
+    local args = table.pack(...)
+    return pcall(function()
+        if remote:IsA("RemoteFunction") then
+            return remote:InvokeServer(table.unpack(args, 1, args.n))
+        elseif remote:IsA("RemoteEvent") then
+            remote:FireServer(table.unpack(args, 1, args.n))
+            return true
+        end
+        return false, "unsupported_remote"
+    end)
+end
+
+local function getRemotes()
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local function r(name) return ep and ep:FindFirstChild(name) or nil end
+    return {
+        CraftItem = r("craft_item"),
+        EvolveUnit = r("evolve_unit"),
+        RerollAll = r("reroll_base_stats_all"),
+        RerollSpecific = r("reroll_base_stats_specific"),
+        LoadTeam = r("load_team_loadout"),
+        SpawnUnit = r("spawn_unit"),
+        UpgradeUnit = r("upgrade_unit_ingame"),
+        SellUnit = r("sell_unit_ingame"),
+        UseActive = r("use_active_attack"),
+        BackToLobby = r("teleport_back_to_lobby"),
+    }
+end
+
+local function loadGameData()
+    if state.cachedData and state.cachedData.Loader then return state.cachedData end
+    local out = { Loader = nil, Items = {}, Units = {}, Maps = {}, GUIService = nil, TravellingMerchantServiceClient = nil }
+    local src = ReplicatedStorage:FindFirstChild("src")
+    local loaderMod = src and src:FindFirstChild("Loader")
+    if loaderMod then
+        local okL, L = pcall(require, loaderMod)
+        if okL and type(L) == "table" then out.Loader = L end
+    end
+    if out.Loader and type(out.Loader.load_data) == "function" then
+        local _, items = pcall(out.Loader.load_data, nil, "Items")
+        local _, units = pcall(out.Loader.load_data, nil, "Units")
+        local _, maps = pcall(out.Loader.load_data, nil, "Maps")
+        out.Items = type(items) == "table" and items or {}
+        out.Units = type(units) == "table" and units or {}
+        out.Maps = type(maps) == "table" and maps or {}
+    end
+    if out.Loader and type(out.Loader.load_client_service) == "function" then
+        local _, g = pcall(out.Loader.load_client_service, nil, "GUIService")
+        local _, t = pcall(out.Loader.load_client_service, nil, "TravellingMerchantServiceClient")
+        out.GUIService = g
+        out.TravellingMerchantServiceClient = t
+    end
+    if out.Loader then state.cachedData = out end
+    return out
+end
+
+local function getSession()
+    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data then
+        return state.cachedSession
+    end
+    local data = loadGameData()
+    for _, svc in ipairs({ data.TravellingMerchantServiceClient, data.GUIService }) do
+        if type(svc) == "table" and type(svc.session) == "table" and svc.session.profile_data then
+            state.cachedSession = svc.session
+            return state.cachedSession
+        end
+    end
+    return state.cachedSession
+end
+
+function AutoExtras.IsLobby()
+    return game.PlaceId == LOBBY_PLACE_ID or workspace:FindFirstChild("_LOBBIES") ~= nil
+end
+
+function AutoExtras.GetCatalog()
+    local data = loadGameData()
+    local relics, evolvable, maps = {}, {}, {}
+    for id, it in pairs(data.Items or {}) do
+        if type(it) == "table" and it.item_group == "Relics" and it.name then
+            table.insert(relics, { id = tostring(id), name = tostring(it.name) })
+        end
+    end
+    table.sort(relics, function(a, b) return a.name < b.name end)
+
+    for id, u in pairs(data.Units or {}) do
+        if type(u) == "table" and type(u.evolve) == "table" and u.name then
+            table.insert(evolvable, { id = tostring(id), name = tostring(u.name) })
+        end
+    end
+    table.sort(evolvable, function(a, b) return a.name < b.name end)
+
+    for id, m in pairs(data.Maps or {}) do
+        if type(m) == "table" and m.name and not m.hidden then
+            table.insert(maps, { id = tostring(id), name = tostring(m.name) })
+        end
+    end
+    table.sort(maps, function(a, b) return a.name < b.name end)
+
+    local macroNames = {}
+    for k, _ in pairs(state.macros) do table.insert(macroNames, k) end
+    table.sort(macroNames)
+
+    return {
+        Relics = relics,
+        EvolvableUnits = evolvable,
+        Maps = maps,
+        MacroNames = macroNames,
+        DefaultPriority = deepCopy(DEFAULT_JOIN_PRIORITY),
+    }
+end
+
+function AutoExtras.GetLiveState()
+    return {
+        status = state.status,
+        recording = state.recording,
+        recordName = state.recordName,
+        stepIdx = state.stepIdx,
+        stepTotal = state.stepTotal,
+        recordedCount = #state.recordSteps,
+    }
+end
+
+local function computeMapOrigin()
+    local road = workspace:FindFirstChild("_road")
+    if road then
+        local first = road:FindFirstChild("1") or road:FindFirstChildWhichIsA("BasePart")
+        if first and first:IsA("BasePart") then return first.Position end
+    end
+    local bases = workspace:FindFirstChild("_BASES")
+    if bases then
+        local p = bases:FindFirstChildWhichIsA("BasePart", true)
+        if p then return p.Position end
+    end
+    return Vector3.zero
+end
+
+local function installRecordHook()
+    if state.hookInstalled or type(hookmetamethod) ~= "function" then return end
+    state.hookInstalled = true
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = type(getnamecallmethod) == "function" and getnamecallmethod() or ""
+        if state.recording and (method == "InvokeServer" or method == "FireServer") and typeof(self) == "Instance" then
+            local n = self.Name
+            local args = table.pack(...)
+            if n == "spawn_unit" and type(args[1]) == "string" and typeof(args[2]) == "CFrame" then
+                local pos = args[2].Position - state.recordOrigin
+                table.insert(state.recordSteps, { op = "spawn", uuid = args[1], x = pos.X, y = pos.Y, z = pos.Z, t = os.clock() })
+            elseif n == "upgrade_unit_ingame" and typeof(args[1]) == "Instance" then
+                local pp = args[1]:GetPivot().Position - state.recordOrigin
+                table.insert(state.recordSteps, { op = "upg", name = args[1].Name, x = pp.X, y = pp.Y, z = pp.Z, t = os.clock() })
+            elseif n == "sell_unit_ingame" and typeof(args[1]) == "Instance" then
+                local pp = args[1]:GetPivot().Position - state.recordOrigin
+                table.insert(state.recordSteps, { op = "sell", name = args[1].Name, x = pp.X, y = pp.Y, z = pp.Z, t = os.clock() })
+            end
+        end
+        return oldNamecall(self, ...)
+    end)
+end
+
+function AutoExtras.StartRecording(name)
+    local clean = tostring(name or ""):match("^%s*(.-)%s*$") or ""
+    if clean == "" then clean = "Macro_" .. tostring(os.time()) end
+    state.recordName = clean
+    state.recordSteps = {}
+    state.recordOrigin = computeMapOrigin()
+    state.recording = true
+    state.status = "Recording: " .. clean
+    installRecordHook()
+    return true, clean
+end
+
+function AutoExtras.StopRecording()
+    if not state.recording then return false, "Not recording" end
+    state.recording = false
+    if state.recordName ~= "" and #state.recordSteps > 0 then
+        state.macros[state.recordName] = state.recordSteps
+        saveMacrosToDisk()
+        state.status = "Saved macro (" .. #state.recordSteps .. " steps)"
+        return true, state.recordName
+    end
+    state.status = "Recording stopped (0 steps)"
+    return false, "No steps captured"
+end
+
+function AutoExtras.DeleteMacro(name)
+    if name and state.macros[name] then
+        state.macros[name] = nil
+        saveMacrosToDisk()
+        return true
+    end
+    return false
+end
+
+function AutoExtras.ExportMacro(name)
+    local m = name and state.macros[name]
+    if not m then return false, "Select a saved macro first" end
+    return true, "BBPM1;" .. HttpService:JSONEncode({ name = name, steps = m })
+end
+
+function AutoExtras.ImportMacro(raw)
+    local txt = tostring(raw or ""):match("^%s*(.-)%s*$") or ""
+    if txt:sub(1, 6) ~= "BBPM1;" then return false, "Expected BBPM1;... code" end
+    local ok, dec = pcall(function() return HttpService:JSONDecode(txt:sub(7)) end)
+    if not ok or type(dec) ~= "table" or type(dec.name) ~= "string" or type(dec.steps) ~= "table" then
+        return false, "Invalid macro JSON"
+    end
+    state.macros[dec.name] = dec.steps
+    saveMacrosToDisk()
+    return true, "Imported " .. dec.name .. " (" .. #dec.steps .. " steps)"
+end
+
+local function stepProgressionLobby(cfg, remotes)
+    if os.clock() < state.nextProgAt then return end
+    state.nextProgAt = os.clock() + 4.0
+    local data = loadGameData()
+    local sess = getSession()
+    if not sess then return end
+
+    if cfg.AutoRelics and type(cfg.RelicsToCraft) == "table" then
+        local invU = sess.inventory and sess.inventory.inventory_profile_data and sess.inventory.inventory_profile_data.unique_items or {}
+        local ownedCount = {}
+        for _, it in pairs(invU) do
+            if type(it) == "table" and it.item_id then
+                ownedCount[it.item_id] = (ownedCount[it.item_id] or 0) + 1
+            end
+        end
+        local need = math.max(1, tonumber(cfg.CraftUntilHave) or 1)
+        for id, en in pairs(cfg.RelicsToCraft) do
+            if en == true and (ownedCount[id] or 0) < need and not cfg.DryRun then
+                state.status = "Craft Relic: " .. id
+                invokeRemote(remotes.CraftItem, id, 1)
+                task.wait(0.3)
+            end
+        end
+    end
+
+    if cfg.AutoEvolve and type(cfg.UnitsToEvolve) == "table" then
+        local owned = sess.collection and sess.collection.collection_profile_data and sess.collection.collection_profile_data.owned_units or {}
+        for uuid, u in pairs(owned) do
+            if type(u) == "table" and u.unit_id and cfg.UnitsToEvolve[u.unit_id] == true and not cfg.DryRun then
+                state.status = "Evolve: " .. tostring(u.unit_id)
+                invokeRemote(remotes.EvolveUnit, uuid)
+                task.wait(0.35)
+            end
+        end
+    end
+
+    if cfg.AutoWorthiness and type(cfg.UnitsToReroll) == "table" then
+        local owned = sess.collection and sess.collection.collection_profile_data and sess.collection.collection_profile_data.owned_units or {}
+        for uuid, u in pairs(owned) do
+            if type(u) == "table" and u.unit_id and cfg.UnitsToReroll[u.unit_id] == true and not cfg.DryRun then
+                state.status = "Reroll Stats: " .. tostring(u.unit_id)
+                invokeRemote(remotes.RerollAll, uuid)
+                task.wait(0.35)
+            end
+        end
+    end
+end
+
+local function playMacroInMatch(cfg, remotes)
+    local steps = cfg.ActiveMacro ~= "" and state.macros[cfg.ActiveMacro]
+    if not cfg.PlayMacro or type(steps) ~= "table" or #steps == 0 then return end
+    local origin = computeMapOrigin()
+    state.stepTotal = #steps
+    local delaySec = math.clamp((tonumber(cfg.StepDelayMs) or 350) / 1000, 0.05, 5.0)
+    for i, st in ipairs(steps) do
+        if not state.running or not state.cfg or not state.cfg.PlayMacro or AutoExtras.IsLobby() then break end
+        state.stepIdx = i
+        local pos = origin + Vector3.new(st.x or 0, st.y or 0, st.z or 0)
+        if st.op == "spawn" and st.uuid and not cfg.DryRun then
+            invokeRemote(remotes.SpawnUnit, st.uuid, CFrame.new(pos))
+        elseif (st.op == "upg" or st.op == "sell") and not cfg.DryRun then
+            local units = workspace:FindFirstChild("_UNITS")
+            if units then
+                local best, bestD = nil, 6
+                for _, u in ipairs(units:GetChildren()) do
+                    local d = (u:GetPivot().Position - pos).Magnitude
+                    if d < bestD then bestD = d; best = u end
+                end
+                if best then
+                    invokeRemote(st.op == "upg" and remotes.UpgradeUnit or remotes.SellUnit, best)
+                end
+            end
+        end
+        task.wait(delaySec)
+    end
+    state.status = "Macro Finished (" .. state.stepTotal .. ")"
+end
+
+function AutoExtras.Step(userCfg)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+
+    if cfg.BackToLobbyOnDailyReset and not AutoExtras.IsLobby() then
+        local day = tonumber(os.date("!%j")) or state.lastDay
+        if day ~= state.lastDay then
+            state.lastDay = day
+            if not cfg.DryRun then invokeRemote(remotes.BackToLobby) end
+            return
+        end
+    end
+
+    if AutoExtras.IsLobby() then
+        stepProgressionLobby(cfg, remotes)
+    else
+        playMacroInMatch(cfg, remotes)
+    end
+end
+
+function AutoExtras.SetConfig(userCfg)
+    state.cfg = mergeConfig(userCfg)
+    return state.cfg
+end
+
+function AutoExtras.Start(userCfg)
+    AutoExtras.Stop()
+    loadMacrosFromDisk()
+    state.cfg = mergeConfig(userCfg)
+    state.running = true
+    state.status = "Extras Active"
+    state.thread = task.spawn(function()
+        while state.running do
+            local activeCfg = state.cfg or DEFAULT_CONFIG
+            local ok, err = pcall(AutoExtras.Step, activeCfg)
+            if not ok then
+                warn("[AutoExtras]", err)
+            end
+            task.wait(math.max(0.25, tonumber(activeCfg.TickRate) or 0.6))
+        end
+    end)
+    return AutoExtras
+end
+
+function AutoExtras.Stop()
+    state.running = false
+    state.recording = false
+    state.status = "Idle"
+    if state.thread then
+        pcall(task.cancel, state.thread)
+        state.thread = nil
+    end
+end
+
+loadMacrosFromDisk()
+
+if type(ENV) == "table" then
+    ENV._AEX_ENGINE = AutoExtras
+end
+
+return AutoExtras
+
+]====]
 local SRC_UI      = [====[
 --[[
     AutoPlacement_UI.luau | Anime Adventures Auto Hub — Dark Control Center
@@ -5824,6 +7472,27 @@ local AutoWebhook, webhookEngineError = loadEngineModule(
     "_AW_ENGINE",
     "AutoWebhook",
     { "AutoWebhook.luau", "AnimeAdventures_AutoPlacement_Bundle/AutoWebhook.luau" },
+    function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" end
+)
+
+local AutoMisc, miscEngineError = loadEngineModule(
+    "_AMISC_ENGINE",
+    "AutoMisc",
+    { "AutoMisc.luau", "AnimeAdventures_AutoPlacement_Bundle/AutoMisc.luau" },
+    function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" end
+)
+
+local AutoEvents, eventsEngineError = loadEngineModule(
+    "_AEV_ENGINE",
+    "AutoEvents",
+    { "AutoEvents.luau", "AnimeAdventures_AutoPlacement_Bundle/AutoEvents.luau" },
+    function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" end
+)
+
+local AutoExtras, extrasEngineError = loadEngineModule(
+    "_AEX_ENGINE",
+    "AutoExtras",
+    { "AutoExtras.luau", "AnimeAdventures_AutoPlacement_Bundle/AutoExtras.luau" },
     function(t) return type(t) == "table" and type(t.Start) == "function" and type(t.Stop) == "function" end
 )
 
@@ -5931,6 +7600,8 @@ local function makeDefaultMetaCfg()
         AutoSave = true,
         AutoLoadTeleport = true,
         AutoResume = true,
+        UiScale = 100,
+        AutoHideMenu = false,
     }
 end
 
@@ -5995,11 +7666,121 @@ local function makeDefaultWebhookCfg()
     }
 end
 
+local function makeDefaultMiscCfg()
+    return {
+        TickRate = 1.0,
+        AutoTakeMissions = false,
+        AutoTakeNpcDaily = false,
+        AutoClaimQuests = false,
+        AutoClaimBattlepass = false,
+        AutoClaimDailyReward = false,
+        AutoClaimLevelRewards = false,
+        CodeInput = "",
+        AutoRedeemAllCodes = false,
+        GoldShopItems = {},
+        KeepGold = 0,
+        AutoBuyGoldShop = false,
+        AutoSummon = false,
+        SummonBanner = "Legacy",
+        SummonPer = "x10",
+        UseTicketsFirst = true,
+        StopOnMythic = true,
+        UnitsWanted = {},
+        OnlyWithPityGems = false,
+        AutoSellUnits = false,
+        AutoSellRarities = { Rare = true, Epic = true },
+        KeepShiny = true,
+        AntiAFK = false,
+        AutoReconnect = false,
+        LowGraphics = false,
+        HideOtherPlayers = false,
+        HideUnitsEffects = false,
+        DeleteMap = false,
+        BlackScreen = false,
+        FpsCap = 0,
+    }
+end
+
+local function makeDefaultEventsCfg()
+    return {
+        TickRate = 0.8,
+        MistyJoinWith = "Own Room",
+        MistyStages = {},
+        AutoJoinMistyVillage = false,
+        AutoMistyQuests = false,
+        AutoJoinEventTower = false,
+        AutoNextEventFloor = false,
+        NightComes = "Stay",
+        BloodMoonComes = "Stay",
+        AutoBuyDefenses = false,
+        AutoPlaceDefenses = false,
+        AutoRepairDefenses = false,
+        AutoPutScarletOre = false,
+        AutoCollectSwords = false,
+        AutoUpgradeForge = false,
+        AutoUpgradeSwordsmith = false,
+        AutoDungeon = false,
+        RoomScoreGold = 64,
+        RoomScoreWood = 4,
+        RoomScoreMoney = 2,
+        RoomScoreShop = 1,
+        AvoidCurseRooms = true,
+        CursesToAvoid = {},
+        AvoidMapRooms = false,
+        MapsToAvoid = {},
+        StopAfterLosses = 0,
+        AutoLeaveDungeon = false,
+        AutoOpenChests = true,
+        OpenChestsAt = {},
+        AutoBuyDungeonItems = false,
+        DungeonItemsToBuy = {},
+        AcceptShrineOffers = false,
+        AutoFarmKeys = false,
+        AutoCursedWomb = false,
+        KeysBeforeCursedWomb = 1,
+    }
+end
+
+local function makeDefaultExtrasCfg()
+    return {
+        TickRate = 0.6,
+        AutoRelics = false,
+        RelicsToCraft = {},
+        CraftUntilHave = 1,
+        AutoEvolve = false,
+        UnitsToEvolve = {},
+        AutoWorthiness = false,
+        UnitsToReroll = {},
+        RerollMode = "Reroll All",
+        DmgGoal = "SSS",
+        SpaGoal = "SSS",
+        RangeGoal = "SSS",
+        JoinPriority = {
+            "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+            "Misty Village", "Event Tower", "Raid", "Artifact Stage",
+            "Legend Stages", "Portals", "Infinity Mansion", "Relics",
+            "Evolve", "Worthiness", "Cursed Womb", "Story",
+        },
+        BackToLobbyOnDailyReset = false,
+        AutoTeamSwap = false,
+        TeamByMode = {},
+        ActiveMacro = "",
+        PlayMacro = false,
+        WorksOnAnyMap = false,
+        AutoEquipMacroUnits = false,
+        StepDelayMs = 350,
+        Setups = {},
+    }
+end
+
 local placeCfg = makeDefaultPlaceCfg()
 local mainCfg = makeDefaultMainCfg()
 local metaCfg = makeDefaultMetaCfg()
 local summerCfg = makeDefaultSummerCfg()
 local webhookCfg = makeDefaultWebhookCfg()
+local miscCfg = makeDefaultMiscCfg()
+local eventsCfg = makeDefaultEventsCfg()
+local extrasCfg = makeDefaultExtrasCfg()
 
 local PROFILES = { "Default", "Story", "Mansion", "Portal", "Raid" }
 local MODES = { "Story", "Legend", "Raid", "Mansion", "Challenge", "DailyChallenge", "Portal", "Artifact" }
@@ -6035,6 +7816,9 @@ local S = {
     mainRunning = false,
     summerRunning = false,
     webhookRunning = false,
+    miscRunning = false,
+    eventsRunning = false,
+    extrasRunning = false,
     visible = false,
     minimized = false,
     currentTab = 1,
@@ -6043,6 +7827,9 @@ local S = {
     lastBadgeActive = nil,
     catalog = nil,
     summerCatalog = nil,
+    miscCatalog = nil,
+    eventsCatalog = nil,
+    extrasCatalog = nil,
     refreshingSlots = false,
     activeGesture = nil,
     activeDropdown = nil,
@@ -6371,6 +8158,25 @@ local function applyLoadedPayload(decoded)
             end
         end
     end
+    local function mergeSection(tblIn, targetTbl, defFn)
+        if type(tblIn) ~= "table" then return end
+        local defs = defFn()
+        for k, defVal in pairs(defs) do
+            local v = tblIn[k]
+            if v ~= nil then
+                if type(defVal) == "table" and type(v) == "table" then
+                    local cp = {}
+                    for sk, sv in pairs(v) do cp[sk] = sv end
+                    targetTbl[k] = cp
+                elseif type(v) == type(defVal) then
+                    targetTbl[k] = v
+                end
+            end
+        end
+    end
+    mergeSection(decoded.misc, miscCfg, makeDefaultMiscCfg)
+    mergeSection(decoded.events, eventsCfg, makeDefaultEventsCfg)
+    mergeSection(decoded.extras, extrasCfg, makeDefaultExtrasCfg)
     if tonumber(decoded.version) == 2 then
         -- Reset v2 lobby-test automation flags so fresh v3 XT-style starts cleanly under user toggles
         placeCfg.AutoPlace = false
@@ -6411,6 +8217,9 @@ local function saveConfigToDisk(profileOverride)
         meta = copyShallowDeep(metaCfg),
         summer = copyShallowDeep(summerCfg),
         webhook = copyShallowDeep(webhookCfg),
+        misc = copyShallowDeep(miscCfg),
+        events = copyShallowDeep(eventsCfg),
+        extras = copyShallowDeep(extrasCfg),
     }
     local ok, err = pcall(function()
         writefile(path, HttpService:JSONEncode(payload))
@@ -6531,9 +8340,18 @@ local sidebar = new("Frame", {
 }, body)
 corner(sidebar, 12)
 stroke(sidebar)
+local tabScroll = new("ScrollingFrame", {
+    Name = "TabScroll",
+    BackgroundTransparency = 1, BorderSizePixel = 0,
+    Position = UDim2.fromOffset(0, 0),
+    Size = UDim2.new(1, 0, 1, -30),
+    ScrollBarThickness = 3, ScrollBarImageColor3 = C.dim,
+    ScrollingDirection = Enum.ScrollingDirection.Y,
+    CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+}, sidebar)
 local keyboardHint = label(sidebar, "Right Ctrl to show or hide", { 14, 0, 1, -24, 0, 20 }, 10, C.dim)
 keyboardHint.AnchorPoint = Vector2.new(0, 1)
-keyboardHint.Position = UDim2.new(0, 14, 1, -12)
+keyboardHint.Position = UDim2.new(0, 14, 1, -10)
 
 local pane = new("Frame", {
     Name = "ContentPane", BackgroundColor3 = C.header, BorderSizePixel = 0,
@@ -7043,8 +8861,11 @@ local function openDropdown(config)
     animate(dropdownScale, { Scale = 1 }, 0.14)
 end
 
-local tabTitles = { "Lobby & Join", "Placement", "Match & Buffs", "Unit Slots", "Settings", "Summer Events" }
-local compactTitles = { "Lobby", "Place", "Match", "Units", "Settings", "Summer" }
+local tabTitles = {
+    "Lobby & Join", "Placement", "Match & Buffs", "Unit Slots",
+    "Summer Events", "Misty & Dungeon", "Progression", "Macro & Setups", "Misc & Visual", "Settings",
+}
+local compactTitles = { "Lobby", "Place", "Match", "Units", "Summer", "Events", "Prog", "Macro", "Misc", "Config" }
 local tabButtons, tabPages = {}, {}
 local pagePosition = UDim2.fromOffset(4, 4)
 local tabFade = new("Frame", {
@@ -7054,7 +8875,7 @@ local tabFade = new("Frame", {
 }, pane)
 local tabIndicator = new("Frame", {
     Name = "SelectedIndicator", BackgroundColor3 = C.purple, BorderSizePixel = 0, ZIndex = 2,
-}, sidebar)
+}, tabScroll)
 corner(tabIndicator, 2)
 
 local function newTabScroll(parent, name, position, size, visible)
@@ -7077,11 +8898,11 @@ local function newTabScroll(parent, name, position, size, visible)
     return scroll
 end
 
-local tabIcons = { "lobby", "grid", "bolt", "layers", "sliders", "sun" }
+local tabIcons = { "lobby", "grid", "bolt", "layers", "sun", "bolt", "layers", "grid", "lobby", "sliders" }
 local tabBadgeRefs = {}
 for i, title in ipairs(tabTitles) do
-    local b = button(sidebar, title, UDim2.fromOffset(0, 0), UDim2.fromOffset(0, 0),
-        i == 1 and C.accentSurface or C.header, i == 1 and C.purple or C.muted, 13)
+    local b = button(tabScroll, title, UDim2.fromOffset(0, 0), UDim2.fromOffset(0, 0),
+        i == 1 and C.accentSurface or C.header, i == 1 and C.purple or C.muted, 12)
     b.Name = "Navigate" .. i
     b.LayoutOrder = i
     tabButtons[i] = b
@@ -7110,9 +8931,9 @@ local function positionTabIndicator(animated)
     local horizontal = S.horizontalTabs
     local index = S.currentTab
     local position = horizontal and UDim2.new((index - 0.5) / #tabTitles, 0, 0, 40)
-        or UDim2.fromOffset(14, 18 + (index - 1) * 49)
+        or UDim2.fromOffset(14, 15 + (index - 1) * 41)
     tabIndicator.AnchorPoint = horizontal and Vector2.new(0.5, 0) or Vector2.zero
-    tabIndicator.Size = horizontal and UDim2.new(0.5 / #tabTitles, -4, 0, 2) or UDim2.fromOffset(3, 22)
+    tabIndicator.Size = horizontal and UDim2.new(0.5 / #tabTitles, -4, 0, 2) or UDim2.fromOffset(3, 20)
     if animated then
         animate(tabIndicator, { Position = position }, 0.28, nil, Enum.EasingDirection.InOut)
     else
@@ -7160,21 +8981,23 @@ local function layoutWindow(animated)
     yen.Size = UDim2.fromOffset(88, 36)
 
     sidebar.Position = UDim2.fromOffset(12, 12)
-    sidebar.Size = horizontalTabs and UDim2.new(1, -24, 0, 48) or UDim2.new(0, 164, 1, -footerHeight - 34)
-    pane.Position = horizontalTabs and UDim2.fromOffset(12, 70) or UDim2.fromOffset(188, 12)
-    pane.Size = horizontalTabs and UDim2.new(1, -24, 1, -footerHeight - 92) or UDim2.new(1, -200, 1, -footerHeight - 34)
+    sidebar.Size = horizontalTabs and UDim2.new(1, -24, 0, 48) or UDim2.new(0, 168, 1, -footerHeight - 34)
+    tabScroll.Size = horizontalTabs and UDim2.fromScale(1, 1) or UDim2.new(1, 0, 1, -30)
+    tabScroll.ScrollingDirection = horizontalTabs and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y
+    pane.Position = horizontalTabs and UDim2.fromOffset(12, 70) or UDim2.fromOffset(192, 12)
+    pane.Size = horizontalTabs and UDim2.new(1, -24, 1, -footerHeight - 92) or UDim2.new(1, -204, 1, -footerHeight - 34)
     keyboardHint.Visible = not horizontalTabs and height >= 455
     for i, b in ipairs(tabButtons) do
         b.Text = stackMetrics and compactTitles[i] or tabTitles[i]
-        b.TextSize = stackMetrics and 12 or 13
+        b.TextSize = stackMetrics and 11 or 12
         b.TextXAlignment = horizontalTabs and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
-        b.UIPadding.PaddingLeft = UDim.new(0, horizontalTabs and 0 or 40)
+        b.UIPadding.PaddingLeft = UDim.new(0, horizontalTabs and 0 or 38)
         if tabBadgeRefs[i] then
             tabBadgeRefs[i].Visible = not horizontalTabs
         end
         b.Position = horizontalTabs and UDim2.new((i - 1) / #tabButtons, 4, 0, 4)
-            or UDim2.fromOffset(8, 8 + (i - 1) * 49)
-        b.Size = horizontalTabs and UDim2.new(1 / #tabButtons, -8, 0, 40) or UDim2.new(1, -16, 0, 42)
+            or UDim2.fromOffset(8, 6 + (i - 1) * 41)
+        b.Size = horizontalTabs and UDim2.new(1 / #tabButtons, -8, 0, 40) or UDim2.new(1, -16, 0, 38)
     end
     positionTabIndicator(false)
 
@@ -7245,6 +9068,51 @@ end
 
 local function shouldWebhookEngineRun()
     return webhookCfg.Enabled == true and tostring(webhookCfg.WebhookUrl or ""):match("^%s*(.-)%s*$") ~= ""
+end
+
+local function shouldMiscEngineRun()
+    return miscCfg.AutoTakeMissions == true
+        or miscCfg.AutoTakeNpcDaily == true
+        or miscCfg.AutoClaimQuests == true
+        or miscCfg.AutoClaimBattlepass == true
+        or miscCfg.AutoClaimDailyReward == true
+        or miscCfg.AutoClaimLevelRewards == true
+        or miscCfg.AutoRedeemAllCodes == true
+        or miscCfg.AutoBuyGoldShop == true
+        or miscCfg.AutoSummon == true
+        or miscCfg.AutoSellUnits == true
+        or miscCfg.AntiAFK == true
+        or miscCfg.AutoReconnect == true
+        or miscCfg.LowGraphics == true
+        or miscCfg.HideOtherPlayers == true
+        or miscCfg.HideUnitsEffects == true
+        or miscCfg.DeleteMap == true
+        or miscCfg.BlackScreen == true
+        or (tonumber(miscCfg.FpsCap) or 0) > 0
+end
+
+local function shouldEventsEngineRun()
+    return eventsCfg.AutoJoinMistyVillage == true
+        or eventsCfg.AutoJoinEventTower == true
+        or eventsCfg.AutoBuyDefenses == true
+        or eventsCfg.AutoPlaceDefenses == true
+        or eventsCfg.AutoRepairDefenses == true
+        or eventsCfg.AutoPutScarletOre == true
+        or eventsCfg.AutoCollectSwords == true
+        or eventsCfg.AutoUpgradeForge == true
+        or eventsCfg.AutoUpgradeSwordsmith == true
+        or eventsCfg.AutoDungeon == true
+        or eventsCfg.AutoFarmKeys == true
+        or eventsCfg.AutoCursedWomb == true
+end
+
+local function shouldExtrasEngineRun()
+    return extrasCfg.AutoRelics == true
+        or extrasCfg.AutoEvolve == true
+        or extrasCfg.AutoWorthiness == true
+        or extrasCfg.BackToLobbyOnDailyReset == true
+        or extrasCfg.AutoTeamSwap == true
+        or extrasCfg.PlayMacro == true
 end
 
 local function scheduleAutoSave()
@@ -7380,6 +9248,21 @@ local function syncEnginesLive()
             showMessage("Webhook stopped")
         end
     end
+
+    local function syncExtraEngine(eng, want, runningKey, cfgObj, label)
+        if not eng then return end
+        if type(eng.SetConfig) == "function" then pcall(eng.SetConfig, cfgObj) end
+        if want and not S[runningKey] then
+            local ok, err = pcall(eng.Start, cfgObj)
+            if ok then S[runningKey] = true else warn("[AP UI] " .. label .. ":", err) end
+        elseif not want and S[runningKey] then
+            pcall(eng.Stop)
+            S[runningKey] = false
+        end
+    end
+    syncExtraEngine(AutoMisc, shouldMiscEngineRun(), "miscRunning", miscCfg, "AutoMisc")
+    syncExtraEngine(AutoEvents, shouldEventsEngineRun(), "eventsRunning", eventsCfg, "AutoEvents")
+    syncExtraEngine(AutoExtras, shouldExtrasEngineRun(), "extrasRunning", extrasCfg, "AutoExtras")
 end
 
 local function repaintSlotPaths()
@@ -8223,6 +10106,18 @@ local function refreshCatalog()
         if okS and type(sCat) == "table" then
             S.summerCatalog = sCat
         end
+    end
+    if AutoMisc and type(AutoMisc.GetCatalog) == "function" then
+        local okM, mCat = pcall(AutoMisc.GetCatalog)
+        if okM and type(mCat) == "table" then S.miscCatalog = mCat end
+    end
+    if AutoEvents and type(AutoEvents.GetCatalog) == "function" then
+        local okEv, evCat = pcall(AutoEvents.GetCatalog)
+        if okEv and type(evCat) == "table" then S.eventsCatalog = evCat end
+    end
+    if AutoExtras and type(AutoExtras.GetCatalog) == "function" then
+        local okEx, exCat = pcall(AutoExtras.GetCatalog)
+        if okEx and type(exCat) == "table" then S.extrasCatalog = exCat end
     end
     repaintAll()
     if UI.refreshMainBanner then pcall(UI.refreshMainBanner) end
@@ -9614,10 +11509,10 @@ local function importConfigCode(raw)
 end
 
 -- ============================================================================
--- TAB 5: CONFIG & AUTOEXEC
+-- TAB 10: SETTINGS (PROFILES, STARTUP, WEBHOOK, MENU)
 -- ============================================================================
 local function buildConfigTab()
-    local profiles, startup, webhook = makeSectionPages(tabPages[5], { "Profiles", "Startup", "Webhook" })
+    local profiles, startup, webhook, menuPage = makeSectionPages(tabPages[10], { "Profiles", "Startup", "Webhook", "Menu" })
     local profLeft, profRight = makeColumns(profiles)
     local profileSettings = makeGroup(profLeft, "ProfileSettings", "Profile settings")
     local codeGroup = makeGroup(profRight, "ConfigCodeTools", "Config code (XT / BBP)")
@@ -9678,6 +11573,9 @@ local function buildConfigTab()
         metaCfg = makeDefaultMetaCfg()
         summerCfg = makeDefaultSummerCfg()
         webhookCfg = makeDefaultWebhookCfg()
+        miscCfg = makeDefaultMiscCfg()
+        eventsCfg = makeDefaultEventsCfg()
+        extrasCfg = makeDefaultExtrasCfg()
         metaCfg.Profile = keepProfile
         repaintAll()
         onConfigCommit()
@@ -9842,13 +11740,38 @@ local function buildConfigTab()
             showMessage(ok and "Webhook test sent!" or ("Webhook: " .. tostring(msg)))
         end)
     end)
+
+    local menuLeft, menuRight = makeColumns(menuPage)
+    local menuGrp = makeGroup(menuLeft, "MenuSettingsGroup", "Menu", "sliders")
+    local ctrlGrp = makeGroup(menuRight, "ControlsGroup", "Controls", "bolt")
+    makeSlider(menuGrp, "UI Scale (%)", 70, 130, 5,
+        function() return tonumber(metaCfg.UiScale) or 100 end,
+        function(v)
+            metaCfg.UiScale = v
+            if S.visible then windowScale.Scale = v / 100 end
+        end,
+        function(v) return tostring(math.floor(v + 0.5)) .. "%" end)
+    makeToggle(menuGrp, "Auto Hide Menu", "Minimizes the hub automatically when a match starts",
+        function() return metaCfg.AutoHideMenu end,
+        function(v) metaCfg.AutoHideMenu = v end,
+        { compact = true })
+    label(ctrlGrp, "Toggle Menu Key: RightControl", { 6, 0, 1, -12, 0, 24 }, 12, C.muted, FONT)
+    local unloadBtn = button(ctrlGrp, "Unload Script", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 40), C.raised, C.red, 12)
+    unloadBtn.Name = "UnloadScript"
+    stroke(unloadBtn, C.red, 1, 0.5)
+    addButtonFeedback(unloadBtn)
+    addConnection(unloadBtn.Activated, function()
+        if type(ENV._AP_UI_CLEANUP) == "function" then
+            ENV._AP_UI_CLEANUP()
+        end
+    end)
 end
 
 -- ============================================================================
--- TAB 6: SUMMER EVENTS
+-- TAB 5: SUMMER EVENTS
 -- ============================================================================
 local function buildSummerTab()
-    local huntPage, leaveShopPage, cardsPage, charmsPage = makeSectionPages(tabPages[6], {
+    local huntPage, leaveShopPage, cardsPage, charmsPage = makeSectionPages(tabPages[5], {
         "Summer Hunt", "Leave & Shop", "Cards", "Charms",
     })
     local compact = { compact = true }
@@ -10262,13 +12185,747 @@ local function buildSummerTab()
     end
 end
 
--- Build all 6 tabs
+-- ============================================================================
+-- TAB 6: MISTY & DUNGEON (EVENTS)
+-- ============================================================================
+local function buildEventsTab()
+    local mistyPage, dungeonPage, wombPage = makeSectionPages(tabPages[6], {
+        "Misty Village", "Dungeon", "Cursed Womb",
+    })
+    local compact = { compact = true }
+
+    local function evToggle(parent, title, description, key, accent)
+        return makeToggle(parent, title, description,
+            function() return eventsCfg[key] == true end,
+            function(v) eventsCfg[key] = v end,
+            { compact = true, accent = accent })
+    end
+
+    local function evNumInput(parent, title, placeholder, key)
+        return makeTextInputCard(parent, title, placeholder,
+            function() return tostring(tonumber(eventsCfg[key]) or 0) end,
+            function(txt)
+                local n = tonumber(txt) or 0
+                eventsCfg[key] = math.max(0, math.floor(n + 0.5))
+            end,
+            compact)
+    end
+
+    local function makeEvTelemetryRow(parent, title, initial, valueColor)
+        local row = new("Frame", {
+            Name = title, BackgroundTransparency = 1, BorderSizePixel = 0,
+            Size = UDim2.new(1, -2, 0, 24),
+        }, parent)
+        label(row, title, { 6, 0, 0.45, -8, 1, 0 }, 12, C.muted, FONT)
+        local valLbl = label(row, initial or "—", { 0, 0, 0.55, -8, 1, 0 }, 12, valueColor or C.text, BOLD, Enum.TextXAlignment.Right)
+        valLbl.Position = UDim2.new(0.45, 0, 0, 0)
+        return valLbl
+    end
+
+    local function toDropdownOpts(list, fallback)
+        local out = {}
+        local src = (list and #list > 0) and list or (fallback or {})
+        for _, it in ipairs(src) do
+            if type(it) == "table" then
+                table.insert(out, { value = tostring(it.id or it.name), label = tostring(it.name or it.id) })
+            else
+                table.insert(out, { value = tostring(it), label = tostring(it) })
+            end
+        end
+        return out
+    end
+
+    -- 1. MISTY VILLAGE
+    local mLeft, mRight = makeColumns(mistyPage)
+    local mistyGrp = makeGroup(mLeft, "MistyVillageGroup", "Misty Village & Tower", "lobby")
+    local forgeGrp = makeGroup(mRight, "MistyForgeGroup", "Defenses & Blacksmith", "bolt")
+    local evStatGrp = makeGroup(mRight, "EventsTelemetryGroup", "Live Event Status", "sliders")
+
+    makeDropdownCard(mistyGrp, "Join With", nil, function()
+        return {
+            { value = "Own Room", label = "Own Room" },
+            { value = "Find Match", label = "Find Match" },
+        }
+    end, function() return eventsCfg.MistyJoinWith end, function(item)
+        eventsCfg.MistyJoinWith = item.value
+    end, { compact = true, searchable = false })
+
+    makeMultiDropdownCard(mistyGrp, "Misty Stages", "Target day/night stages", function()
+        return toDropdownOpts(S.eventsCatalog and S.eventsCatalog.MistyStages, {
+            { id = "swordsmith_day", name = "Day Stage" },
+            { id = "swordsmith_night", name = "Night Stage" },
+            { id = "swordsmith_blood_moon", name = "Blood Moon Stage" },
+        })
+    end, function() return eventsCfg.MistyStages end, function(set) eventsCfg.MistyStages = set end,
+    { compact = true, searchable = false })
+
+    evToggle(mistyGrp, "Auto Join Misty Village", "Joins selected Misty Village stages automatically", "AutoJoinMistyVillage", C.purple)
+    evToggle(mistyGrp, "Auto Misty Quests", "Accepts & claims Swordsmith quests", "AutoMistyQuests")
+    evToggle(mistyGrp, "Auto Join Event Tower", "Enters active Event Tower automatically", "AutoJoinEventTower")
+    evToggle(mistyGrp, "Auto Next Event Floor", "Votes next floor inside Event Tower", "AutoNextEventFloor")
+
+    makeDropdownCard(mistyGrp, "When Night Comes", nil, function()
+        return {
+            { value = "Stay", label = "Stay" },
+            { value = "Leave Now", label = "Leave Now" },
+            { value = "After Match", label = "After Match" },
+        }
+    end, function() return eventsCfg.NightComes end, function(item)
+        eventsCfg.NightComes = item.value
+    end, { compact = true, searchable = false })
+
+    makeDropdownCard(mistyGrp, "When Blood Moon Comes", nil, function()
+        return {
+            { value = "Stay", label = "Stay" },
+            { value = "Leave Now", label = "Leave Now" },
+            { value = "After Match", label = "After Match" },
+        }
+    end, function() return eventsCfg.BloodMoonComes end, function(item)
+        eventsCfg.BloodMoonComes = item.value
+    end, { compact = true, searchable = false })
+
+    evToggle(forgeGrp, "Auto Buy Defenses", "Buys village defenses in Swordsmith shop", "AutoBuyDefenses")
+    evToggle(forgeGrp, "Auto Place Defenses", "Equips & places defenses automatically", "AutoPlaceDefenses")
+    evToggle(forgeGrp, "Auto Repair Defenses", "Repairs damaged village defenses in match", "AutoRepairDefenses", C.green)
+    evToggle(forgeGrp, "Auto Put Scarlet Ore", "Inserts Scarlet Ore into Blacksmith forge", "AutoPutScarletOre")
+    evToggle(forgeGrp, "Auto Collect Swords", "Collects finished forged swords", "AutoCollectSwords")
+    evToggle(forgeGrp, "Auto Upgrade Forge", "Upgrades Blacksmith forge when affordable", "AutoUpgradeForge")
+    evToggle(forgeGrp, "Auto Upgrade Swordsmith", "Upgrades Swordsmith station", "AutoUpgradeSwordsmith")
+
+    local mistyTimeVal = makeEvTelemetryRow(evStatGrp, "Misty Cycle", "—", C.cyan)
+    local oreVal = makeEvTelemetryRow(evStatGrp, "Scarlet Ore", "0", C.gold)
+    local dKeysVal = makeEvTelemetryRow(evStatGrp, "Dungeon Keys", "0", C.purple)
+    local cwKeysVal = makeEvTelemetryRow(evStatGrp, "Cursed Womb Keys", "0", C.red)
+    local dRunVal = makeEvTelemetryRow(evStatGrp, "Dungeon Run", "Not started", C.text)
+    local evStatusVal = makeEvTelemetryRow(evStatGrp, "Status", "Idle", C.green)
+
+    -- 2. DUNGEON
+    local dLeft, dRight = makeColumns(dungeonPage)
+    local dCore = makeGroup(dLeft, "DungeonCoreGroup", "Dungeon Runner & Room Weights", "layers")
+    local dFilters = makeGroup(dRight, "DungeonFiltersGroup", "Curses, Chests & Shop", "sliders")
+
+    evToggle(dCore, "Auto Dungeon", "Starts runs & picks highest-scoring rooms", "AutoDungeon", C.purple)
+    evToggle(dCore, "Auto Leave Dungeon", "Exits after loss limit or completion", "AutoLeaveDungeon")
+    evNumInput(dCore, "Stop After Losses", "0 = Unlimited", "StopAfterLosses")
+    evNumInput(dCore, "Score: Gold Chest Room", "64", "RoomScoreGold")
+    evNumInput(dCore, "Score: Wood Chest Room", "4", "RoomScoreWood")
+    evNumInput(dCore, "Score: Money Room", "2", "RoomScoreMoney")
+    evNumInput(dCore, "Score: Shop Room", "1", "RoomScoreShop")
+
+    evToggle(dFilters, "Avoid Curse Rooms", "Penalizes curse rooms when choosing path", "AvoidCurseRooms", C.red)
+    makeMultiDropdownCard(dFilters, "Curses To Avoid", "Empty = avoid all curses", function()
+        return toDropdownOpts(S.eventsCatalog and S.eventsCatalog.Curses)
+    end, function() return eventsCfg.CursesToAvoid end, function(set) eventsCfg.CursesToAvoid = set end,
+    { compact = true, searchable = true })
+
+    evToggle(dFilters, "Avoid Map Rooms", "Penalizes selected dungeon maps", "AvoidMapRooms")
+    makeMultiDropdownCard(dFilters, "Maps To Avoid", nil, function()
+        return toDropdownOpts(S.eventsCatalog and S.eventsCatalog.DungeonMaps)
+    end, function() return eventsCfg.MapsToAvoid end, function(set) eventsCfg.MapsToAvoid = set end,
+    { compact = true, searchable = true })
+
+    evToggle(dFilters, "Auto Open Chests", "Opens treasure chests between rooms", "AutoOpenChests", C.gold)
+    makeMultiDropdownCard(dFilters, "Open Chests At Rooms", "Empty = open at any room", function()
+        local rooms = {}
+        for i = 1, 15 do
+            local rn = "Room " .. tostring(i)
+            table.insert(rooms, { value = rn, label = rn })
+        end
+        return rooms
+    end, function() return eventsCfg.OpenChestsAt end, function(set) eventsCfg.OpenChestsAt = set end,
+    { compact = true, searchable = false })
+
+    evToggle(dFilters, "Auto Buy Dungeon Shop", "Buys selected items from dungeon shop", "AutoBuyDungeonItems")
+    makeMultiDropdownCard(dFilters, "Dungeon Items To Buy", nil, function()
+        return toDropdownOpts(S.eventsCatalog and S.eventsCatalog.DungeonItems)
+    end, function() return eventsCfg.DungeonItemsToBuy end, function(set) eventsCfg.DungeonItemsToBuy = set end,
+    { compact = true, searchable = true })
+
+    evToggle(dFilters, "Accept Shrine Offers", "Accepts shrine buffs automatically", "AcceptShrineOffers")
+
+    -- 3. CURSED WOMB
+    local wLeft, wRight = makeColumns(wombPage)
+    local wCore = makeGroup(wLeft, "CursedWombGroup", "Cursed Womb & Key Farm", "bolt")
+    local wInfo = makeGroup(wRight, "CursedWombInfoGroup", "Cursed Womb Info", "lobby")
+
+    evToggle(wCore, "Auto Farm Keys", "Farms keys while below threshold", "AutoFarmKeys", C.gold)
+    evToggle(wCore, "Auto Cursed Womb", "Joins Cursed Womb when enough keys owned", "AutoCursedWomb", C.purple)
+    evNumInput(wCore, "Keys Before Cursed Womb", "1", "KeysBeforeCursedWomb")
+
+    local cwKeysVal2 = makeEvTelemetryRow(wInfo, "Owned Keys", "0", C.gold)
+    label(wInfo, "When Auto Farm Keys and Auto Cursed Womb are both enabled, AutoEvents farms until your key count reaches Keys Before Cursed Womb, then enters Cursed Womb (jjk_finger).",
+        { 4, 0, 1, -8, 0, 48 }, 11, C.muted, FONT)
+
+    UI.refreshEventsTelemetry = function()
+        if not AutoEvents or type(AutoEvents.GetLiveState) ~= "function" then return end
+        local ok, st = pcall(AutoEvents.GetLiveState)
+        if not ok or type(st) ~= "table" then return end
+        mistyTimeVal.Text = tostring(st.mistyTime or "Unknown")
+        oreVal.Text = tostring(st.scarletOre or 0)
+        dKeysVal.Text = tostring(st.dungeonKeys or 0)
+        cwKeysVal.Text = tostring(st.cursedWombKeys or 0)
+        cwKeysVal2.Text = tostring(st.cursedWombKeys or 0)
+        dRunVal.Text = tostring(st.dungeonRun or "Not started")
+        evStatusVal.Text = tostring(st.status or "Idle")
+    end
+end
+
+-- ============================================================================
+-- TAB 7: PROGRESSION (RELICS, EVOLVE, WORTHINESS, PRIORITY & TEAMS)
+-- ============================================================================
+local function buildProgressionTab()
+    local relicPage, worthPage, prioPage = makeSectionPages(tabPages[7], {
+        "Relics & Evolve", "Worthiness", "Priority & Teams",
+    })
+    local compact = { compact = true }
+
+    local function exToggle(parent, title, description, key, accent)
+        return makeToggle(parent, title, description,
+            function() return extrasCfg[key] == true end,
+            function(v) extrasCfg[key] = v end,
+            { compact = true, accent = accent })
+    end
+
+    local function exNumInput(parent, title, placeholder, key)
+        return makeTextInputCard(parent, title, placeholder,
+            function() return tostring(tonumber(extrasCfg[key]) or 0) end,
+            function(txt)
+                local n = tonumber(txt) or 0
+                extrasCfg[key] = math.max(1, math.floor(n + 0.5))
+            end,
+            compact)
+    end
+
+    -- 1. RELICS & EVOLVE
+    local rLeft, rRight = makeColumns(relicPage)
+    local rGrp = makeGroup(rLeft, "RelicsGroup", "Auto Craft Relics", "layers")
+    local eGrp = makeGroup(rRight, "EvolveGroup", "Auto Evolve Units", "bolt")
+
+    exToggle(rGrp, "Auto Relics", "Crafts selected relics up to target count in lobby", "AutoRelics", C.purple)
+    makeMultiDropdownCard(rGrp, "Relics To Craft", nil, function()
+        local out = {}
+        for _, it in ipairs((S.extrasCatalog and S.extrasCatalog.Relics) or {}) do
+            table.insert(out, { value = it.id, label = it.name })
+        end
+        return out
+    end, function() return extrasCfg.RelicsToCraft end, function(set) extrasCfg.RelicsToCraft = set end,
+    { compact = true, searchable = true })
+    exNumInput(rGrp, "Craft Until Have", "1", "CraftUntilHave")
+
+    exToggle(eGrp, "Auto Evolve", "Evolves selected owned units when materials ready", "AutoEvolve", C.green)
+    makeMultiDropdownCard(eGrp, "Units To Evolve", nil, function()
+        local out = {}
+        for _, u in ipairs((S.extrasCatalog and S.extrasCatalog.EvolvableUnits) or {}) do
+            table.insert(out, { value = u.id, label = u.name })
+        end
+        return out
+    end, function() return extrasCfg.UnitsToEvolve end, function(set) extrasCfg.UnitsToEvolve = set end,
+    { compact = true, searchable = true })
+
+    -- 2. WORTHINESS
+    local wLeft, wRight = makeColumns(worthPage)
+    local wGrp = makeGroup(wLeft, "WorthinessGroup", "Auto Stat Reroll", "sliders")
+    local wGoals = makeGroup(wRight, "WorthinessGoalsGroup", "Target Stat Grades", "bolt")
+
+    local function getRerollUnitOptions()
+        local seen, out = {}, {}
+        for _, src in ipairs({
+            S.miscCatalog and S.miscCatalog.WantedUnits,
+            S.extrasCatalog and S.extrasCatalog.EvolvableUnits,
+        }) do
+            for _, u in ipairs(src or {}) do
+                if u.id and not seen[u.id] then
+                    seen[u.id] = true
+                    table.insert(out, { value = u.id, label = u.name, meta = u.rarity })
+                end
+            end
+        end
+        table.sort(out, function(a, b) return a.label < b.label end)
+        return out
+    end
+
+    exToggle(wGrp, "Auto Worthiness", "Rerolls base stats on selected owned units", "AutoWorthiness", C.purple)
+    makeMultiDropdownCard(wGrp, "Units To Reroll", nil, getRerollUnitOptions,
+        function() return extrasCfg.UnitsToReroll end,
+        function(set) extrasCfg.UnitsToReroll = set end,
+        { compact = true, searchable = true })
+    makeDropdownCard(wGrp, "Reroll Mode", nil, function()
+        return {
+            { value = "Reroll All", label = "Reroll All" },
+            { value = "Lock Target Stats", label = "Lock Target Stats" },
+        }
+    end, function() return extrasCfg.RerollMode end, function(item)
+        extrasCfg.RerollMode = item.value
+    end, { compact = true, searchable = false })
+
+    local gradeOpts = {
+        { value = "S-", label = "S-" },
+        { value = "S", label = "S" },
+        { value = "S+", label = "S+" },
+        { value = "SS", label = "SS" },
+        { value = "SSS", label = "SSS" },
+    }
+    makeDropdownCard(wGoals, "Damage Goal", nil, function() return gradeOpts end,
+        function() return extrasCfg.DmgGoal end, function(item) extrasCfg.DmgGoal = item.value end,
+        { compact = true, searchable = false })
+    makeDropdownCard(wGoals, "SPA Goal", nil, function() return gradeOpts end,
+        function() return extrasCfg.SpaGoal end, function(item) extrasCfg.SpaGoal = item.value end,
+        { compact = true, searchable = false })
+    makeDropdownCard(wGoals, "Range Goal", nil, function() return gradeOpts end,
+        function() return extrasCfg.RangeGoal end, function(item) extrasCfg.RangeGoal = item.value end,
+        { compact = true, searchable = false })
+
+    -- 3. PRIORITY & TEAMS
+    local pLeft, pRight = makeColumns(prioPage)
+    local pGrp = makeGroup(pLeft, "JoinPriorityGroup", "Join Priority & Reset", "lobby")
+    local tGrp = makeGroup(pRight, "TeamSwapGroup", "Auto Team Swap", "layers")
+
+    exToggle(pGrp, "Back To Lobby On Daily Reset", "Returns from match when daily reset triggers", "BackToLobbyOnDailyReset", C.gold)
+
+    local selectedPrio = (extrasCfg.JoinPriority and extrasCfg.JoinPriority[1]) or "Daily Challenge"
+    local prioPreview = label(pGrp, "", { 4, 0, 1, -8, 0, 64 }, 11, C.muted, FONT)
+    prioPreview.TextWrapped = true
+    local function paintPriority()
+        local list = extrasCfg.JoinPriority or {}
+        local top = {}
+        for i = 1, math.min(6, #list) do
+            table.insert(top, tostring(i) .. ". " .. tostring(list[i]))
+        end
+        prioPreview.Text = "Top Order: " .. table.concat(top, "  >  ")
+    end
+    table.insert(repainters, paintPriority)
+    paintPriority()
+
+    makeDropdownCard(pGrp, "Priority Entry", "Pick an entry to promote", function()
+        local out = {}
+        for i, name in ipairs(extrasCfg.JoinPriority or {}) do
+            table.insert(out, { value = name, label = string.format("%d. %s", i, name) })
+        end
+        return out
+    end, function() return selectedPrio end, function(item)
+        selectedPrio = item.value
+    end, { compact = true, searchable = false, commit = false })
+
+    local moveUpBtn = button(pGrp, "Promote Selected Entry (+1 Rank)", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 36), C.accentSurface, C.purple, 12)
+    stroke(moveUpBtn, C.purple, 1, 0.55)
+    addButtonFeedback(moveUpBtn)
+    addConnection(moveUpBtn.Activated, function()
+        local list = extrasCfg.JoinPriority
+        for i = 2, #list do
+            if list[i] == selectedPrio then
+                list[i], list[i - 1] = list[i - 1], list[i]
+                paintPriority()
+                onConfigCommit()
+                repaintAll()
+                showMessage("Moved " .. selectedPrio .. " up")
+                return
+            end
+        end
+        showMessage("Already at #1")
+    end)
+
+    local resetPrioBtn = button(pGrp, "Reset Default Priority Order", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 34), C.raised, C.muted, 12)
+    addButtonFeedback(resetPrioBtn)
+    addConnection(resetPrioBtn.Activated, function()
+        extrasCfg.JoinPriority = makeDefaultExtrasCfg().JoinPriority
+        selectedPrio = extrasCfg.JoinPriority[1]
+        paintPriority()
+        onConfigCommit()
+        repaintAll()
+        showMessage("Priority reset")
+    end)
+
+    exToggle(tGrp, "Auto Team Swap", "Loads assigned loadout slot per mode in lobby", "AutoTeamSwap", C.cyan)
+    local teamModes = { "Story", "Legend", "Raid", "Challenge", "Summer Hunt", "Dungeon", "Misty Village" }
+    local selectedTeamMode = "Story"
+    makeDropdownCard(tGrp, "Mode", nil, function()
+        local out = {}
+        for _, m in ipairs(teamModes) do table.insert(out, { value = m, label = m }) end
+        return out
+    end, function() return selectedTeamMode end, function(item)
+        selectedTeamMode = item.value
+        repaintAll()
+    end, { compact = true, searchable = false, commit = false })
+
+    makeDropdownCard(tGrp, "Loadout Slot (1-6)", nil, function()
+        local out = { { value = "", label = "Unchanged (Default)" } }
+        for i = 1, 6 do table.insert(out, { value = tostring(i), label = "Slot " .. tostring(i) }) end
+        return out
+    end, function()
+        return tostring((extrasCfg.TeamByMode and extrasCfg.TeamByMode[selectedTeamMode]) or "")
+    end, function(item)
+        extrasCfg.TeamByMode = extrasCfg.TeamByMode or {}
+        extrasCfg.TeamByMode[selectedTeamMode] = item.value ~= "" and tonumber(item.value) or nil
+    end, { compact = true, searchable = false })
+end
+
+-- ============================================================================
+-- TAB 8: MACRO & SETUPS
+-- ============================================================================
+local function buildMacroTab()
+    local macroPage, setupsPage = makeSectionPages(tabPages[8], { "Macro", "Setups" })
+
+    local function exToggle(parent, title, description, key, accent)
+        return makeToggle(parent, title, description,
+            function() return extrasCfg[key] == true end,
+            function(v) extrasCfg[key] = v end,
+            { compact = true, accent = accent })
+    end
+
+    local function makeMacTelemetryRow(parent, title, initial, valueColor)
+        local row = new("Frame", {
+            Name = title, BackgroundTransparency = 1, BorderSizePixel = 0,
+            Size = UDim2.new(1, -2, 0, 24),
+        }, parent)
+        label(row, title, { 6, 0, 0.45, -8, 1, 0 }, 12, C.muted, FONT)
+        local valLbl = label(row, initial or "—", { 0, 0, 0.55, -8, 1, 0 }, 12, valueColor or C.text, BOLD, Enum.TextXAlignment.Right)
+        valLbl.Position = UDim2.new(0.45, 0, 0, 0)
+        return valLbl
+    end
+
+    -- 1. MACRO
+    local mcLeft, mcRight = makeColumns(macroPage)
+    local recGrp = makeGroup(mcLeft, "MacroRecorderGroup", "Recorder & Playback", "bolt")
+    local ioGrp = makeGroup(mcRight, "MacroIOGroup", "Import / Export & Live State", "sliders")
+
+    local draftMacroName = "Macro_1"
+    makeTextInputCard(recGrp, "Macro Name (New)", "e.g. Summer_Solo",
+        function() return draftMacroName end,
+        function(v) draftMacroName = v ~= "" and v or draftMacroName end,
+        { compact = true })
+
+    local recRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 36) }, recGrp)
+    local startRecBtn = button(recRow, "Start Record", UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 1, 0), C.accentSurface, C.green, 12)
+    local stopRecBtn = button(recRow, "Stop & Save", UDim2.new(0.5, 4, 0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.red, 12)
+    addButtonFeedback(startRecBtn)
+    addButtonFeedback(stopRecBtn)
+
+    addConnection(startRecBtn.Activated, function()
+        if AutoExtras and type(AutoExtras.StartRecording) == "function" then
+            local ok, res = AutoExtras.StartRecording(draftMacroName)
+            showMessage(ok and ("Recording: " .. tostring(res)) or tostring(res))
+        end
+    end)
+    addConnection(stopRecBtn.Activated, function()
+        if AutoExtras and type(AutoExtras.StopRecording) == "function" then
+            local ok, res = AutoExtras.StopRecording()
+            if ok then
+                extrasCfg.ActiveMacro = tostring(res)
+                refreshCatalog()
+                onConfigCommit()
+                repaintAll()
+            end
+            showMessage(ok and ("Saved " .. tostring(res)) or tostring(res))
+        end
+    end)
+
+    makeDropdownCard(recGrp, "Active Macro", "Select recorded/imported macro", function()
+        local out = { { value = "", label = "None" } }
+        for _, name in ipairs((S.extrasCatalog and S.extrasCatalog.MacroNames) or {}) do
+            table.insert(out, { value = name, label = name })
+        end
+        return out
+    end, function() return extrasCfg.ActiveMacro end, function(item)
+        extrasCfg.ActiveMacro = item.value
+    end, { compact = true, searchable = true })
+
+    exToggle(recGrp, "Play Macro", "Executes selected macro steps in match", "PlayMacro", C.green)
+    exToggle(recGrp, "Works On Any Map", "Offsets positions relative to map origin", "WorksOnAnyMap")
+    exToggle(recGrp, "Auto Equip Macro Units", "Equips units required by active macro", "AutoEquipMacroUnits")
+
+    makeSlider(recGrp, "Step Delay", 100, 2000, 50,
+        function() return tonumber(extrasCfg.StepDelayMs) or 350 end,
+        function(v) extrasCfg.StepDelayMs = v end,
+        function(v) return tostring(math.floor(v + 0.5)) .. " ms" end)
+
+    local macroCodeDraft = ""
+    local _, macroCodeBox = makeTextInputCard(ioGrp, "Macro Code (BBPM1;...)", "Paste BBPM1;... code to import",
+        function() return macroCodeDraft end,
+        function(v) macroCodeDraft = v end,
+        { compact = true })
+
+    local ioBtnRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 36) }, ioGrp)
+    local expBtn = button(ioBtnRow, "Export", UDim2.fromOffset(0, 0), UDim2.new(0.33, -4, 1, 0), C.accentSurface, C.purple, 12)
+    local impBtn = button(ioBtnRow, "Import", UDim2.new(0.33, 2, 0, 0), UDim2.new(0.34, -4, 1, 0), C.raised, C.cyan, 12)
+    local delBtn = button(ioBtnRow, "Delete", UDim2.new(0.67, 4, 0, 0), UDim2.new(0.33, -4, 1, 0), C.raised, C.red, 12)
+    addButtonFeedback(expBtn)
+    addButtonFeedback(impBtn)
+    addButtonFeedback(delBtn)
+
+    addConnection(expBtn.Activated, function()
+        if AutoExtras and type(AutoExtras.ExportMacro) == "function" then
+            local ok, res = AutoExtras.ExportMacro(extrasCfg.ActiveMacro)
+            if ok then
+                macroCodeDraft = res
+                macroCodeBox.Text = res
+                if type(setclipboard) == "function" then pcall(setclipboard, res) end
+                showMessage("Macro exported & copied")
+            else
+                showMessage(tostring(res))
+            end
+        end
+    end)
+    addConnection(impBtn.Activated, function()
+        if AutoExtras and type(AutoExtras.ImportMacro) == "function" then
+            local ok, res = AutoExtras.ImportMacro(macroCodeBox.Text)
+            if ok then
+                refreshCatalog()
+                repaintAll()
+            end
+            showMessage(tostring(res))
+        end
+    end)
+    addConnection(delBtn.Activated, function()
+        if AutoExtras and type(AutoExtras.DeleteMacro) == "function" then
+            local ok = AutoExtras.DeleteMacro(extrasCfg.ActiveMacro)
+            if ok then
+                extrasCfg.ActiveMacro = ""
+                refreshCatalog()
+                onConfigCommit()
+                repaintAll()
+                showMessage("Deleted macro")
+            else
+                showMessage("Select a saved macro first")
+            end
+        end
+    end)
+
+    local macStatusVal = makeMacTelemetryRow(ioGrp, "Engine Status", "Idle", C.text)
+    local macRecVal = makeMacTelemetryRow(ioGrp, "Recorder", "Stopped", C.muted)
+    local macStepsVal = makeMacTelemetryRow(ioGrp, "Captured Steps", "0", C.cyan)
+    local macPlayVal = makeMacTelemetryRow(ioGrp, "Playback Step", "0 / 0", C.green)
+
+    -- 2. SETUPS
+    local sLeft, sRight = makeColumns(setupsPage)
+    local sGrp = makeGroup(sLeft, "SetupsManageGroup", "Mode Setups", "layers")
+    local sSummary = makeGroup(sRight, "SetupsSummaryGroup", "Configured Setups", "lobby")
+
+    local setupModes = { "Story", "Legend", "Raid", "Challenge", "Summer Hunt", "Dungeon", "Misty Village", "Cursed Womb" }
+    local selSetupMode = "Summer Hunt"
+    local function getSetup(mode)
+        extrasCfg.Setups = extrasCfg.Setups or {}
+        extrasCfg.Setups[mode] = extrasCfg.Setups[mode] or { macro = "", team = "" }
+        return extrasCfg.Setups[mode]
+    end
+
+    makeDropdownCard(sGrp, "Target Mode", nil, function()
+        local out = {}
+        for _, m in ipairs(setupModes) do table.insert(out, { value = m, label = m }) end
+        return out
+    end, function() return selSetupMode end, function(item)
+        selSetupMode = item.value
+        repaintAll()
+    end, { compact = true, searchable = false, commit = false })
+
+    makeDropdownCard(sGrp, "Linked Macro", nil, function()
+        local out = { { value = "", label = "None" } }
+        for _, name in ipairs((S.extrasCatalog and S.extrasCatalog.MacroNames) or {}) do
+            table.insert(out, { value = name, label = name })
+        end
+        return out
+    end, function() return getSetup(selSetupMode).macro or "" end, function(item)
+        getSetup(selSetupMode).macro = item.value
+    end, { compact = true, searchable = true })
+
+    makeDropdownCard(sGrp, "Linked Team Slot", nil, function()
+        local out = { { value = "", label = "None" } }
+        for i = 1, 6 do table.insert(out, { value = tostring(i), label = "Slot " .. tostring(i) }) end
+        return out
+    end, function() return tostring(getSetup(selSetupMode).team or "") end, function(item)
+        getSetup(selSetupMode).team = item.value
+    end, { compact = true, searchable = false })
+
+    local setupSummaryLbl = label(sSummary, "", { 4, 0, 1, -8, 0, 140 }, 11, C.muted, FONT)
+    setupSummaryLbl.TextWrapped = true
+    setupSummaryLbl.TextYAlignment = Enum.TextYAlignment.Top
+    local function paintSetups()
+        local lines = {}
+        for _, m in ipairs(setupModes) do
+            local st = extrasCfg.Setups and extrasCfg.Setups[m]
+            if st and ((st.macro and st.macro ~= "") or (st.team and st.team ~= "")) then
+                table.insert(lines, string.format("%s: Macro=%s | Team=%s", m, st.macro ~= "" and st.macro or "-", st.team ~= "" and st.team or "-"))
+            end
+        end
+        setupSummaryLbl.Text = #lines > 0 and table.concat(lines, "\n") or "No mode setups configured yet."
+    end
+    table.insert(repainters, paintSetups)
+    paintSetups()
+
+    local applySetupBtn = button(sSummary, "Apply Current Mode Setup", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 38), C.accentSurface, C.purple, 12)
+    stroke(applySetupBtn, C.purple, 1, 0.55)
+    addButtonFeedback(applySetupBtn)
+    addConnection(applySetupBtn.Activated, function()
+        local st = getSetup(selSetupMode)
+        if st.macro and st.macro ~= "" then extrasCfg.ActiveMacro = st.macro end
+        if st.team and st.team ~= "" then
+            extrasCfg.TeamByMode = extrasCfg.TeamByMode or {}
+            extrasCfg.TeamByMode[selSetupMode] = tonumber(st.team)
+        end
+        onConfigCommit()
+        repaintAll()
+        showMessage("Applied setup for " .. selSetupMode)
+    end)
+
+    UI.refreshExtrasTelemetry = function()
+        if not AutoExtras or type(AutoExtras.GetLiveState) ~= "function" then return end
+        local ok, st = pcall(AutoExtras.GetLiveState)
+        if not ok or type(st) ~= "table" then return end
+        macStatusVal.Text = tostring(st.status or "Idle")
+        macRecVal.Text = st.recording and ("Recording: " .. tostring(st.recordName or "")) or "Stopped"
+        macRecVal.TextColor3 = st.recording and C.red or C.muted
+        macStepsVal.Text = tostring(st.recordedCount or 0)
+        macPlayVal.Text = string.format("%d / %d", tonumber(st.stepIdx) or 0, tonumber(st.stepTotal) or 0)
+    end
+end
+
+-- ============================================================================
+-- TAB 9: MISC & VISUAL
+-- ============================================================================
+local function buildMiscTab()
+    local questPage, shopPage, visPage = makeSectionPages(tabPages[9], {
+        "Quests & Codes", "Shop & Summon", "Visuals & Utility",
+    })
+    local compact = { compact = true }
+
+    local function miscToggle(parent, title, description, key, accent)
+        return makeToggle(parent, title, description,
+            function() return miscCfg[key] == true end,
+            function(v) miscCfg[key] = v end,
+            { compact = true, accent = accent })
+    end
+
+    local function miscNumInput(parent, title, placeholder, key)
+        return makeTextInputCard(parent, title, placeholder,
+            function() return tostring(tonumber(miscCfg[key]) or 0) end,
+            function(txt)
+                local n = tonumber(txt) or 0
+                miscCfg[key] = math.max(0, math.floor(n + 0.5))
+            end,
+            compact)
+    end
+
+    -- 1. QUESTS & CODES
+    local qLeft, qRight = makeColumns(questPage)
+    local qGrp = makeGroup(qLeft, "QuestsGroup", "Quests & Rewards", "lobby")
+    local cGrp = makeGroup(qRight, "CodesGroup", "Redeem Codes", "bolt")
+
+    miscToggle(qGrp, "Auto Take Missions", "Accepts available mission board quests", "AutoTakeMissions", C.purple)
+    miscToggle(qGrp, "Auto Take NPC Daily", "Accepts daily NPC quests in lobby", "AutoTakeNpcDaily")
+    miscToggle(qGrp, "Auto Claim Quests", "Claims completed quest rewards", "AutoClaimQuests", C.green)
+    miscToggle(qGrp, "Auto Claim Battlepass", "Claims unlocked battlepass tiers", "AutoClaimBattlepass")
+    miscToggle(qGrp, "Auto Claim Daily Reward", "Claims daily login reward automatically", "AutoClaimDailyReward")
+    miscToggle(qGrp, "Auto Claim Level Rewards", "Claims account level milestone rewards", "AutoClaimLevelRewards")
+
+    makeTextInputCard(cGrp, "Code", "Enter code...",
+        function() return miscCfg.CodeInput end,
+        function(v) miscCfg.CodeInput = v end,
+        { compact = true })
+
+    local redeemOneBtn = button(cGrp, "Redeem Code", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 38), C.accentSurface, C.purple, 12)
+    stroke(redeemOneBtn, C.purple, 1, 0.55)
+    addButtonFeedback(redeemOneBtn)
+    addConnection(redeemOneBtn.Activated, function()
+        if AutoMisc and type(AutoMisc.RedeemCode) == "function" then
+            local ok, msg = AutoMisc.RedeemCode(miscCfg.CodeInput)
+            showMessage(ok and tostring(msg) or ("Code err: " .. tostring(msg)))
+        end
+    end)
+
+    local redeemAllBtn = button(cGrp, "Redeem All Known Codes", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 36), C.raised, C.cyan, 12)
+    addButtonFeedback(redeemAllBtn)
+    addConnection(redeemAllBtn.Activated, function()
+        if AutoMisc and type(AutoMisc.RedeemAllCodes) == "function" then
+            task.spawn(function()
+                local count, err = AutoMisc.RedeemAllCodes()
+                showMessage(count and ("Redeemed " .. tostring(count) .. " codes") or tostring(err))
+            end)
+        end
+    end)
+
+    miscToggle(cGrp, "Auto Redeem All Codes", "Periodically checks & redeems unredeemed codes", "AutoRedeemAllCodes")
+
+    -- 2. SHOP & SUMMON
+    local shLeft, shRight = makeColumns(shopPage)
+    local goldGrp = makeGroup(shLeft, "GoldShopGroup", "Gold Shop", "sliders")
+    local sumGrp = makeGroup(shRight, "SummonGroup", "Auto Summon & Auto Sell", "bolt")
+
+    miscToggle(goldGrp, "Auto Buy Gold Shop", "Buys selected items from Traveling/Gold shop", "AutoBuyGoldShop", C.gold)
+    makeMultiDropdownCard(goldGrp, "Gold Shop Items", nil, function()
+        local out = {}
+        for _, it in ipairs((S.miscCatalog and S.miscCatalog.GoldShopItems) or {}) do
+            table.insert(out, { value = it.id, label = it.name })
+        end
+        return out
+    end, function() return miscCfg.GoldShopItems end, function(set) miscCfg.GoldShopItems = set end,
+    { compact = true, searchable = true })
+    miscNumInput(goldGrp, "Keep Gold Minimum", "0", "KeepGold")
+
+    miscToggle(sumGrp, "Auto Summon", "Pulls on selected banner automatically", "AutoSummon", C.purple)
+    makeDropdownCard(sumGrp, "Banner", nil, function()
+        local list = (S.miscCatalog and S.miscCatalog.Banners) or { "Legacy", "MistyVillage", "Summer2026", "EventClover" }
+        local out = {}
+        for _, b in ipairs(list) do table.insert(out, { value = b, label = b }) end
+        return out
+    end, function() return miscCfg.SummonBanner end, function(item)
+        miscCfg.SummonBanner = item.value
+    end, { compact = true, searchable = false })
+
+    makeSegmentedCard(sumGrp, "Summon Mode", "Pulls per request", { "x1", "x10" },
+        function() return miscCfg.SummonPer end,
+        function(val) miscCfg.SummonPer = val end,
+        compact)
+    miscToggle(sumGrp, "Use Tickets First", "Uses Summon Tickets before Gems", "UseTicketsFirst")
+    miscToggle(sumGrp, "Stop On Mythic / Wanted", "Stops when wanted Mythic/Secret drops", "StopOnMythic")
+    miscToggle(sumGrp, "Only With Pity Gems", "Requires >= 25,000 gems (or tickets) to summon", "OnlyWithPityGems")
+    makeMultiDropdownCard(sumGrp, "Units Wanted", nil, function()
+        local out = {}
+        for _, u in ipairs((S.miscCatalog and S.miscCatalog.WantedUnits) or {}) do
+            table.insert(out, { value = u.id, label = u.name, meta = u.rarity })
+        end
+        return out
+    end, function() return miscCfg.UnitsWanted end, function(set) miscCfg.UnitsWanted = set end,
+    { compact = true, searchable = true })
+
+    miscToggle(sumGrp, "Auto Sell Units", "Sells low-rarity units in lobby", "AutoSellUnits", C.red)
+    makeMultiDropdownCard(sumGrp, "Sell Rarities", nil, function()
+        local list = (S.miscCatalog and S.miscCatalog.SellRarities) or { "Common", "Rare", "Epic", "Legendary" }
+        local out = {}
+        for _, r in ipairs(list) do table.insert(out, { value = r, label = r }) end
+        return out
+    end, function() return miscCfg.AutoSellRarities end, function(set) miscCfg.AutoSellRarities = set end,
+    { compact = true, searchable = false })
+    miscToggle(sumGrp, "Keep Shiny Units", "Never auto-sells shiny hatches", "KeepShiny", C.gold)
+
+    -- 3. VISUALS & UTILITY
+    local vLeft, vRight = makeColumns(visPage)
+    local visGrp = makeGroup(vLeft, "VisualsGroup", "Visuals & FPS Boost", "grid")
+    local utilGrp = makeGroup(vRight, "UtilityGroup", "Utility & Performance", "sliders")
+
+    miscToggle(visGrp, "Low Graphics", "Simplifies Lighting & particle textures", "LowGraphics")
+    miscToggle(visGrp, "Hide Other Players", "Hides other player characters in lobby/match", "HideOtherPlayers")
+    miscToggle(visGrp, "Hide Units Effects", "Disables unit VFX & particle emitters", "HideUnitsEffects")
+    miscToggle(visGrp, "Delete Map", "Hides map terrain & decorative geometry", "DeleteMap")
+    miscToggle(visGrp, "Black Screen", "Full-screen black overlay for low GPU/CPU AFK", "BlackScreen", C.purple)
+
+    makeSlider(utilGrp, "FPS Cap (0 = Off)", 0, 240, 15,
+        function() return tonumber(miscCfg.FpsCap) or 0 end,
+        function(v) miscCfg.FpsCap = v end,
+        function(v) return v <= 0 and "Uncapped" or (tostring(math.floor(v + 0.5)) .. " FPS") end)
+    miscToggle(utilGrp, "Anti AFK", "Prevents 20-minute idle disconnect", "AntiAFK", C.green)
+    miscToggle(utilGrp, "Auto Reconnect", "Rejoins place automatically on kick prompt", "AutoReconnect", C.cyan)
+end
+
+-- Build all 10 tabs
 buildMainTab()
 buildPlacementTab()
 buildMatchTab()
 buildSlotsTab()
-buildConfigTab()
 buildSummerTab()
+buildEventsTab()
+buildProgressionTab()
+buildMacroTab()
+buildMiscTab()
+buildConfigTab()
 
 local function selectTab(which)
     closeDropdown(true)
@@ -10292,9 +12949,11 @@ local function selectTab(which)
         animate(tabButtons[previous], { BackgroundColor3 = C.header, TextColor3 = C.muted }, 0.23)
         animate(tabButtons[which], { BackgroundColor3 = C.accentSurface, TextColor3 = C.purple }, 0.23)
     end
-    if which == 1 or which == 6 then refreshCatalog() end
+    if which == 1 or which == 5 or which == 6 or which == 7 or which == 8 or which == 9 then refreshCatalog() end
     if which == 4 then refreshSlots() end
-    if which == 6 and UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
+    if which == 5 and UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
+    if which == 6 and UI.refreshEventsTelemetry then pcall(UI.refreshEventsTelemetry) end
+    if which == 8 and UI.refreshExtrasTelemetry then pcall(UI.refreshExtrasTelemetry) end
 end
 
 for i, btn in ipairs(tabButtons) do
@@ -10462,9 +13121,15 @@ S.bgThread = task.spawn(function()
             nextSlots = now + 7
             refreshSlots()
         end
-        if S.currentTab == 6 and now >= nextSummer then
+        if S.currentTab == 5 and now >= nextSummer then
             nextSummer = now + 1.0
             if UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
+        elseif S.currentTab == 6 and now >= nextSummer then
+            nextSummer = now + 1.0
+            if UI.refreshEventsTelemetry then pcall(UI.refreshEventsTelemetry) end
+        elseif S.currentTab == 8 and now >= nextSummer then
+            nextSummer = now + 1.0
+            if UI.refreshExtrasTelemetry then pcall(UI.refreshExtrasTelemetry) end
         end
         task.wait(0.08)
     end
@@ -10480,6 +13145,9 @@ local function cleanup()
     if AutoMain then pcall(AutoMain.Stop) end
     if AutoSummer then pcall(AutoSummer.Stop) end
     if AutoWebhook then pcall(AutoWebhook.Stop) end
+    if AutoMisc then pcall(AutoMisc.Stop) end
+    if AutoEvents then pcall(AutoEvents.Stop) end
+    if AutoExtras then pcall(AutoExtras.Stop) end
     if S.bgThread then pcall(task.cancel, S.bgThread) end
     if S.slotThread then pcall(task.cancel, S.slotThread) end
     for _, conn in ipairs(connections) do pcall(function() conn:Disconnect() end) end
@@ -10498,9 +13166,21 @@ end
 ENV._AP_UI_CLEANUP = cleanup
 addConnection(root.Destroying, cleanup)
 
-refreshCatalog()
-refreshHeader()
-setVisible(true)
+local inMatch = AutoMain and type(AutoMain.IsLobby) == "function" and (not AutoMain.IsLobby()) or false
+local startVisible = not (metaCfg.AutoHideMenu == true and inMatch)
+if startVisible then
+    setVisible(true)
+    if tonumber(metaCfg.UiScale) and metaCfg.UiScale ~= 100 then
+        task.delay(0.36, function()
+            if not S.disposed and S.visible then
+                windowScale.Scale = math.clamp(metaCfg.UiScale / 100, 0.7, 1.3)
+            end
+        end)
+    end
+else
+    main.Visible = false
+    UI.pill.Visible = true
+end
 task.spawn(function()
     local uri = resolveBrandLogo()
     if uri and not S.disposed then brandLogo.Image = uri end
@@ -10520,6 +13200,16 @@ else
     showMessage("Hub ready")
 end
 
+task.spawn(function()
+    local okRef, errRef = xpcall(function()
+        refreshCatalog()
+        refreshHeader()
+    end, debug.traceback)
+    if not okRef then
+        warn("[AP UI] startup refresh error:", errRef)
+    end
+end)
+
 -- Auto-resume active toggles automatically on load (XT-style)
 if metaCfg.AutoResume ~= false then
     task.delay(0.45, function()
@@ -10534,6 +13224,9 @@ ENV._AP_ENGINE = assert(loadstring(SRC_PLACE, "@AutoPlacement.luau"))()
 ENV._AM_ENGINE = assert(loadstring(SRC_MAIN, "@AutoMain.luau"))()
 ENV._AS_ENGINE = assert(loadstring(SRC_SUMMER, "@AutoSummer.luau"))()
 ENV._AW_ENGINE = assert(loadstring(SRC_WEBHOOK, "@AutoWebhook.luau"))()
+ENV._AMISC_ENGINE = assert(loadstring(SRC_MISC, "@AutoMisc.luau"))()
+ENV._AEV_ENGINE = assert(loadstring(SRC_EVENTS, "@AutoEvents.luau"))()
+ENV._AEX_ENGINE = assert(loadstring(SRC_EXTRAS, "@AutoExtras.luau"))()
 
 if isTeleportAutoloadEnabled() then
     pcall(queueReloadNow)

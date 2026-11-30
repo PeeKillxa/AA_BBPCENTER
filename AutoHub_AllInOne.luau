@@ -5840,6 +5840,7 @@ local state = {
     blackGui = nil,
     lowGfxApplied = false,
     mapDeleted = false,
+    summonStopped = false,
 }
 
 local function deepCopy(v)
@@ -6274,30 +6275,91 @@ local function stepGoldShop(cfg, remotes)
 end
 
 local function stepSummon(cfg, remotes)
-    if not cfg.AutoSummon or os.clock() < state.nextSummonAt then return end
+    if not cfg.AutoSummon then
+        state.summonStopped = false
+        return
+    end
+    if state.summonStopped or os.clock() < state.nextSummonAt then return end
     state.nextSummonAt = os.clock() + 1.4
+
+    local data = loadGameData()
     local sess = getSession()
     local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
     local gems = tonumber(st and readValue(st, "gem_amount", 0)) or 0
-    local tickets = (sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items and tonumber(sess.profile_data.inventory.normal_items.summon_ticket)) or 0
+    local normItems = (sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items) or {}
+    local tickets = tonumber(normItems.summon_ticket) or 0
 
     local banner = tostring(cfg.SummonBanner or "Legacy")
-    local mode = (cfg.SummonPer == "x1") and "gems" or "gems10"
-    if cfg.UseTicketsFirst and tickets > 0 then
-        mode = (cfg.SummonPer == "x1" or tickets < 10) and "ticket" or "ticket10"
-    elseif mode == "gems10" and gems < 500 then
-        if gems >= 50 then mode = "gems" else return end
-    elseif mode == "gems" and gems < 50 then
-        return
+    local bannerDef = type(data.Banners) == "table" and data.Banners[banner] or nil
+    local allowsTicket = not (type(bannerDef) == "table" and bannerDef._no_summon_ticket == true)
+
+    local cost1 = 50
+    local balance = gems
+    if type(bannerDef) == "table" and type(bannerDef.resource_cost) == "table" then
+        local resId = tostring(bannerDef.resource_cost.id or "")
+        cost1 = tonumber(bannerDef.resource_cost.amount) or 50
+        local resAmt = tonumber(st and readValue(st, "_resource" .. resId, 0)) or 0
+        if bannerDef._hide_gems == true then
+            balance = resAmt
+        else
+            balance = resAmt + gems
+        end
+    elseif type(bannerDef) == "table" and type(bannerDef.item_cost) == "table" then
+        local itemId = tostring(bannerDef.item_cost.item_id or "")
+        cost1 = tonumber(bannerDef.item_cost.amount) or 50
+        balance = tonumber(normItems[itemId]) or 0
+    else
+        cost1 = tonumber(type(bannerDef) == "table" and bannerDef.gem_cost) or 50
+        balance = gems
+    end
+    local cost10 = cost1 * 10
+
+    local want10 = (cfg.SummonPer ~= "x1")
+    local mode = want10 and "gems10" or "gems"
+    if allowsTicket and cfg.UseTicketsFirst and tickets > 0 then
+        mode = (not want10 or tickets < 10) and "ticket" or "ticket10"
+    else
+        if cfg.OnlyWithPityGems then
+            local pityPulls = tonumber(type(bannerDef) == "table" and (bannerDef._show_mythic_pity or bannerDef._show_featured_pity)) or 400
+            if balance < pityPulls * cost1 then
+                return
+            end
+        end
+        if mode == "gems10" and balance < cost10 then
+            if balance >= cost1 then mode = "gems" else return end
+        elseif mode == "gems" and balance < cost1 then
+            return
+        end
     end
 
-    if cfg.OnlyWithPityGems and gems < 25000 and tickets == 0 then
-        return
+    local ownedBefore = nil
+    local col = sess and sess.collection and sess.collection.collection_profile_data
+    if cfg.StopOnMythic and col and type(col.owned_units) == "table" then
+        ownedBefore = {}
+        for uuid in pairs(col.owned_units) do ownedBefore[uuid] = true end
     end
 
     state.status = "Summon: " .. banner .. " (" .. mode .. ")"
     if not cfg.DryRun then
         invokeRemote(remotes.BuyFromBanner, banner, mode)
+        if ownedBefore and col and type(col.owned_units) == "table" then
+            task.wait(0.15)
+            local wanted = type(cfg.UnitsWanted) == "table" and cfg.UnitsWanted or {}
+            local hasWanted = next(wanted) ~= nil
+            for uuid, u in pairs(col.owned_units) do
+                if not ownedBefore[uuid] and type(u) == "table" and u.unit_id then
+                    local def = data.Units[u.unit_id]
+                    local rar = type(def) == "table" and tostring(def.rarity or "") or ""
+                    local hit = (hasWanted and wanted[u.unit_id] == true)
+                        or (not hasWanted and (rar == "Mythic" or rar == "Secret"))
+                    if hit then
+                        state.summonStopped = true
+                        state.status = "Summon: Hit " .. tostring((type(def) == "table" and def.name) or u.unit_id)
+                        break
+                    end
+                end
+            end
+        end
     end
 end
 
@@ -6351,6 +6413,7 @@ end
 function AutoMisc.Start(userCfg)
     AutoMisc.Stop()
     state.cfg = mergeConfig(userCfg)
+    state.summonStopped = false
     state.running = true
     state.status = "Misc Active"
     state.thread = task.spawn(function()

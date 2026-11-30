@@ -5801,6 +5801,7 @@ local DEFAULT_CONFIG = {
     SummonPer = "x10", -- x1 | x10
     UseTicketsFirst = true,
     StopOnMythic = true,
+    HideSummonPopup = false,
     UnitsWanted = {}, -- set of unit ids -> true
     OnlyWithPityGems = false,
 
@@ -5841,6 +5842,8 @@ local state = {
     lowGfxApplied = false,
     mapDeleted = false,
     summonStopped = false,
+    summonBaselineOwned = nil,
+    summonHooksInstalled = false,
 }
 
 local function deepCopy(v)
@@ -6274,9 +6277,144 @@ local function stepGoldShop(cfg, remotes)
     end
 end
 
+local function checkUnitStopMatch(unitOrId)
+    local cfg = state.cfg
+    if not cfg or not cfg.AutoSummon or not cfg.StopOnMythic or state.summonStopped then
+        return false
+    end
+    local unitId = nil
+    if type(unitOrId) == "table" then
+        unitId = unitOrId.unit_id or unitOrId.id
+    elseif type(unitOrId) == "string" then
+        unitId = unitOrId
+    end
+    if not unitId or unitId == "" then return false end
+
+    local data = loadGameData()
+    local def = data.Units[unitId]
+    if type(def) ~= "table" then return false end
+    local rar = tostring(def.rarity or "")
+    local wanted = type(cfg.UnitsWanted) == "table" and cfg.UnitsWanted or {}
+    local hasWanted = next(wanted) ~= nil
+    local hit = (hasWanted and wanted[unitId] == true)
+        or (not hasWanted and (rar == "Mythic" or rar == "Secret"))
+    if hit then
+        local name = tostring(def.name or unitId)
+        state.summonStopped = true
+        state.status = "Summon: Hit " .. name .. " (" .. rar .. ")"
+        if type(AutoMisc.OnSummonStopped) == "function" then
+            task.spawn(AutoMisc.OnSummonStopped, name, rar, unitId)
+        end
+        return true
+    end
+    return false
+end
+
+local function checkUuidListForStop(ssc, uuidList)
+    if type(uuidList) ~= "table" then return false end
+    local sess = (ssc and ssc.session) or getSession()
+    local col = sess and sess.collection
+    local owned = col and col.collection_profile_data and col.collection_profile_data.owned_units
+    for _, v in pairs(uuidList) do
+        local u = nil
+        if type(v) == "table" then
+            u = v
+        elseif type(v) == "string" then
+            if col and type(col.get_unit_by_uuid) == "function" then
+                local okU, got = pcall(col.get_unit_by_uuid, col, v)
+                if okU and type(got) == "table" then u = got end
+            end
+            if not u and type(owned) == "table" then u = owned[v] end
+        end
+        if u and checkUnitStopMatch(u) then
+            return true
+        end
+    end
+    return false
+end
+
+local function installSummonHooks()
+    local data = loadGameData()
+    local ssc = data.SummonServiceClient
+    if type(ssc) ~= "table" then return end
+
+    local orig = ENV._AMISC_ORIG_SUMMON
+    if type(orig) ~= "table" or orig.target ~= ssc then
+        orig = {
+            target = ssc,
+            on_show_hatch_effect = ssc.on_show_hatch_effect,
+            on_show_item_hatch_effect = ssc.on_show_item_hatch_effect,
+            show_unit_and_item_rewards = ssc.show_unit_and_item_rewards,
+            on_units_hatched_through_banner = ssc.on_units_hatched_through_banner,
+        }
+        ENV._AMISC_ORIG_SUMMON = orig
+    end
+
+    if state.summonHooksInstalled then return end
+    state.summonHooksInstalled = true
+
+    if type(orig.on_show_hatch_effect) == "function" then
+        ssc.on_show_hatch_effect = function(a1, a2, a3, a4, a5)
+            pcall(checkUnitStopMatch, a3)
+            pcall(checkUnitStopMatch, a1)
+            if state.cfg and state.cfg.HideSummonPopup == true then
+                return
+            end
+            return orig.on_show_hatch_effect(a1, a2, a3, a4, a5)
+        end
+    end
+
+    if type(orig.on_show_item_hatch_effect) == "function" then
+        ssc.on_show_item_hatch_effect = function(a1, a2, a3, a4, a5)
+            if state.cfg and state.cfg.HideSummonPopup == true then
+                return
+            end
+            return orig.on_show_item_hatch_effect(a1, a2, a3, a4, a5)
+        end
+    end
+
+    if type(orig.show_unit_and_item_rewards) == "function" then
+        ssc.show_unit_and_item_rewards = function(a1, a2, a3, a4, a5, a6)
+            pcall(checkUuidListForStop, ssc, a2)
+            if state.cfg and state.cfg.HideSummonPopup == true then
+                if type(a6) == "table" and a6._hatched_through_banner and type(a2) == "table" and #a2 > 0 then
+                    if type(orig.on_units_hatched_through_banner) == "function" then
+                        pcall(orig.on_units_hatched_through_banner, a2, a6.celestial_compass_unit)
+                    end
+                end
+                return
+            end
+            return orig.show_unit_and_item_rewards(a1, a2, a3, a4, a5, a6)
+        end
+    end
+
+    if type(orig.on_units_hatched_through_banner) == "function" then
+        ssc.on_units_hatched_through_banner = function(a1, a2)
+            pcall(checkUuidListForStop, ssc, a1)
+            return orig.on_units_hatched_through_banner(a1, a2)
+        end
+    end
+end
+
+local function removeSummonHooks()
+    state.summonHooksInstalled = false
+    local orig = ENV._AMISC_ORIG_SUMMON
+    if type(orig) == "table" and type(orig.target) == "table" then
+        local ssc = orig.target
+        if orig.on_show_hatch_effect then ssc.on_show_hatch_effect = orig.on_show_hatch_effect end
+        if orig.on_show_item_hatch_effect then ssc.on_show_item_hatch_effect = orig.on_show_item_hatch_effect end
+        if orig.show_unit_and_item_rewards then ssc.show_unit_and_item_rewards = orig.show_unit_and_item_rewards end
+        if orig.on_units_hatched_through_banner then ssc.on_units_hatched_through_banner = orig.on_units_hatched_through_banner end
+    end
+end
+
 local function stepSummon(cfg, remotes)
+    if cfg.AutoSummon or cfg.HideSummonPopup then
+        installSummonHooks()
+    end
     if not cfg.AutoSummon then
         state.summonStopped = false
+        state.summonBaselineOwned = nil
         return
     end
     if state.summonStopped or os.clock() < state.nextSummonAt then return end
@@ -6284,6 +6422,27 @@ local function stepSummon(cfg, remotes)
 
     local data = loadGameData()
     local sess = getSession()
+    local col = sess and sess.collection and sess.collection.collection_profile_data
+    local ownedUnits = col and type(col.owned_units) == "table" and col.owned_units or nil
+
+    -- Snapshot baseline on first AutoSummon tick, and check any newly arrived units before pulling again
+    if ownedUnits then
+        if not state.summonBaselineOwned then
+            state.summonBaselineOwned = {}
+            for uuid in pairs(ownedUnits) do state.summonBaselineOwned[uuid] = true end
+        elseif cfg.StopOnMythic then
+            for uuid, u in pairs(ownedUnits) do
+                if not state.summonBaselineOwned[uuid] then
+                    state.summonBaselineOwned[uuid] = true
+                    if checkUnitStopMatch(u) then
+                        return
+                    end
+                end
+            end
+        end
+    end
+    if state.summonStopped then return end
+
     local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
     local gems = tonumber(st and readValue(st, "gem_amount", 0)) or 0
     local normItems = (sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items) or {}
@@ -6332,29 +6491,15 @@ local function stepSummon(cfg, remotes)
         end
     end
 
-    local ownedBefore = nil
-    local col = sess and sess.collection and sess.collection.collection_profile_data
-    if cfg.StopOnMythic and col and type(col.owned_units) == "table" then
-        ownedBefore = {}
-        for uuid in pairs(col.owned_units) do ownedBefore[uuid] = true end
-    end
-
     state.status = "Summon: " .. banner .. " (" .. mode .. ")"
     if not cfg.DryRun then
         invokeRemote(remotes.BuyFromBanner, banner, mode)
-        if ownedBefore and col and type(col.owned_units) == "table" then
-            task.wait(0.15)
-            local wanted = type(cfg.UnitsWanted) == "table" and cfg.UnitsWanted or {}
-            local hasWanted = next(wanted) ~= nil
-            for uuid, u in pairs(col.owned_units) do
-                if not ownedBefore[uuid] and type(u) == "table" and u.unit_id then
-                    local def = data.Units[u.unit_id]
-                    local rar = type(def) == "table" and tostring(def.rarity or "") or ""
-                    local hit = (hasWanted and wanted[u.unit_id] == true)
-                        or (not hasWanted and (rar == "Mythic" or rar == "Secret"))
-                    if hit then
-                        state.summonStopped = true
-                        state.status = "Summon: Hit " .. tostring((type(def) == "table" and def.name) or u.unit_id)
+        if cfg.StopOnMythic and ownedUnits and state.summonBaselineOwned then
+            task.wait(0.25)
+            for uuid, u in pairs(ownedUnits) do
+                if not state.summonBaselineOwned[uuid] then
+                    state.summonBaselineOwned[uuid] = true
+                    if checkUnitStopMatch(u) then
                         break
                     end
                 end
@@ -6405,7 +6550,18 @@ function AutoMisc.Step(userCfg)
 end
 
 function AutoMisc.SetConfig(userCfg)
+    local prevAutoSummon = state.cfg and state.cfg.AutoSummon == true
     state.cfg = mergeConfig(userCfg)
+    if state.cfg.AutoSummon and not prevAutoSummon then
+        state.summonStopped = false
+        state.summonBaselineOwned = nil
+    elseif not state.cfg.AutoSummon then
+        state.summonStopped = false
+        state.summonBaselineOwned = nil
+    end
+    if state.cfg.AutoSummon or state.cfg.HideSummonPopup then
+        installSummonHooks()
+    end
     AutoMisc.ApplyVisuals(state.cfg)
     return state.cfg
 end
@@ -6414,6 +6570,10 @@ function AutoMisc.Start(userCfg)
     AutoMisc.Stop()
     state.cfg = mergeConfig(userCfg)
     state.summonStopped = false
+    state.summonBaselineOwned = nil
+    if state.cfg.AutoSummon or state.cfg.HideSummonPopup then
+        installSummonHooks()
+    end
     state.running = true
     state.status = "Misc Active"
     state.thread = task.spawn(function()
@@ -6433,6 +6593,9 @@ end
 function AutoMisc.Stop()
     state.running = false
     state.status = "Idle"
+    state.summonStopped = false
+    state.summonBaselineOwned = nil
+    removeSummonHooks()
     ensureBlackScreen(false)
     if state.thread then
         pcall(task.cancel, state.thread)
@@ -7758,6 +7921,7 @@ local function makeDefaultMiscCfg()
         SummonPer = "x10",
         UseTicketsFirst = true,
         StopOnMythic = true,
+        HideSummonPopup = false,
         UnitsWanted = {},
         OnlyWithPityGems = false,
         AutoSellUnits = false,
@@ -9379,6 +9543,7 @@ local function shouldMiscEngineRun()
         or miscCfg.AutoRedeemAllCodes == true
         or miscCfg.AutoBuyGoldShop == true
         or miscCfg.AutoSummon == true
+        or miscCfg.HideSummonPopup == true
         or miscCfg.AutoSellUnits == true
         or miscCfg.AntiAFK == true
         or miscCfg.AutoReconnect == true
@@ -13174,8 +13339,21 @@ local function buildMiscTab()
         function(val) miscCfg.SummonPer = val end,
         compact)
     miscToggle(sumGrp, "Use Tickets First", "Uses Summon Tickets before Gems", "UseTicketsFirst")
-    miscToggle(sumGrp, "Stop On Mythic / Wanted", "Stops when wanted Mythic/Secret drops", "StopOnMythic")
-    miscToggle(sumGrp, "Only With Pity Gems", "Requires >= 25,000 gems (or tickets) to summon", "OnlyWithPityGems")
+    miscToggle(sumGrp, "Stop On Mythic / Wanted", "Stops Auto Summon automatically when Mythic/Secret/Wanted drops", "StopOnMythic")
+    miscToggle(sumGrp, "Hide Summon Popup", "Skips the 3D star/capsule reveal popup when summoning", "HideSummonPopup", C.cyan)
+    miscToggle(sumGrp, "Only With Pity Gems", "Requires full pity currency before summoning", "OnlyWithPityGems")
+    if AutoMisc then
+        AutoMisc.OnSummonStopped = function(unitName, rarity)
+            enqueueUiTask(function()
+                if miscCfg.AutoSummon then
+                    miscCfg.AutoSummon = false
+                    onConfigCommit()
+                    repaintAll()
+                end
+                showMessage("Summon stopped: Got " .. tostring(unitName) .. " (" .. tostring(rarity) .. ")")
+            end)
+        end
+    end
     makeMultiDropdownCard(sumGrp, "Units Wanted", nil, function()
         local out = {}
         for _, u in ipairs((S.miscCatalog and S.miscCatalog.WantedUnits) or {}) do

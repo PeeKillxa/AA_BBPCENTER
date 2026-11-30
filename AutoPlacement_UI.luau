@@ -295,6 +295,7 @@ local function makeDefaultMiscCfg()
         SummonPer = "x10",
         UseTicketsFirst = true,
         StopOnMythic = true,
+        HideSummonPopup = false,
         UnitsWanted = {},
         OnlyWithPityGems = false,
         AutoSellUnits = false,
@@ -1916,6 +1917,7 @@ local function shouldMiscEngineRun()
         or miscCfg.AutoRedeemAllCodes == true
         or miscCfg.AutoBuyGoldShop == true
         or miscCfg.AutoSummon == true
+        or miscCfg.HideSummonPopup == true
         or miscCfg.AutoSellUnits == true
         or miscCfg.AntiAFK == true
         or miscCfg.AutoReconnect == true
@@ -5711,8 +5713,21 @@ local function buildMiscTab()
         function(val) miscCfg.SummonPer = val end,
         compact)
     miscToggle(sumGrp, "Use Tickets First", "Uses Summon Tickets before Gems", "UseTicketsFirst")
-    miscToggle(sumGrp, "Stop On Mythic / Wanted", "Stops when wanted Mythic/Secret drops", "StopOnMythic")
-    miscToggle(sumGrp, "Only With Pity Gems", "Requires >= 25,000 gems (or tickets) to summon", "OnlyWithPityGems")
+    miscToggle(sumGrp, "Stop On Mythic / Wanted", "Stops Auto Summon automatically when Mythic/Secret/Wanted drops", "StopOnMythic")
+    miscToggle(sumGrp, "Hide Summon Popup", "Skips the 3D star/capsule reveal popup when summoning", "HideSummonPopup", C.cyan)
+    miscToggle(sumGrp, "Only With Pity Gems", "Requires full pity currency before summoning", "OnlyWithPityGems")
+    if AutoMisc then
+        AutoMisc.OnSummonStopped = function(unitName, rarity)
+            enqueueUiTask(function()
+                if miscCfg.AutoSummon then
+                    miscCfg.AutoSummon = false
+                    onConfigCommit()
+                    repaintAll()
+                end
+                showMessage("Summon stopped: Got " .. tostring(unitName) .. " (" .. tostring(rarity) .. ")")
+            end)
+        end
+    end
     makeMultiDropdownCard(sumGrp, "Units Wanted", nil, function()
         local out = {}
         for _, u in ipairs((S.miscCatalog and S.miscCatalog.WantedUnits) or {}) do

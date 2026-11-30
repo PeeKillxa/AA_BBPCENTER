@@ -8660,32 +8660,97 @@ end
 
 local makeUnitPortraitThumb
 do
-    local cachedGuiService = false
+    local cachedGuiService = nil
+    local cachedUnitServiceCore = nil
 
-    local function getGuiService()
-        if cachedGuiService ~= false then
-            return cachedGuiService
+    local function getServices()
+        if cachedGuiService and cachedUnitServiceCore then
+            return cachedGuiService, cachedUnitServiceCore
         end
-        cachedGuiService = nil
         local src = ReplicatedStorage:FindFirstChild("src")
         local loaderMod = src and src:FindFirstChild("Loader")
         if loaderMod then
             local okL, Loader = pcall(require, loaderMod)
-            if okL and type(Loader) == "table" and type(Loader.load_client_service) == "function" then
-                local okG, svc = pcall(Loader.load_client_service, nil, "GUIService")
-                if okG and type(svc) == "table" and type(svc.make_unit_gui_model) == "function" then
-                    cachedGuiService = svc
-                    return svc
+            if okL and type(Loader) == "table" then
+                if not cachedGuiService and type(Loader.load_client_service) == "function" then
+                    local okG, svc = pcall(Loader.load_client_service, nil, "GUIService")
+                    if okG and type(svc) == "table" and type(svc.make_unit_gui_model) == "function" then
+                        cachedGuiService = svc
+                    end
+                end
+                if not cachedUnitServiceCore and type(Loader.load_core_service) == "function" then
+                    local okU, usc = pcall(Loader.load_core_service, nil, "UnitServiceCore")
+                    if okU and type(usc) == "table" then
+                        cachedUnitServiceCore = usc
+                    end
                 end
             end
         end
-        return nil
+        return cachedGuiService, cachedUnitServiceCore
     end
 
-    makeUnitPortraitThumb = function(parent, unitId, modelRef, pos, sizePx, zIndex)
+    local function hasStreamedUnitModel(usc, unitId)
+        if not usc or type(usc.unit_chars) ~= "table" or type(unitId) ~= "string" or unitId == "" then
+            return false
+        end
+        if usc.unit_chars[unitId] ~= nil then
+            return true
+        end
+        if type(usc.get_pet_model_name) == "function" then
+            local okN, mName = pcall(usc.get_pet_model_name, unitId, false, nil, false, {})
+            if okN and type(mName) == "string" and mName ~= "" and usc.unit_chars[mName] ~= nil then
+                return true
+            end
+        end
+        return false
+    end
+
+    local function rarityPalette(rarity)
+        local r = tostring(rarity or ""):lower()
+        if r == "secret" then
+            return Color3.fromRGB(56, 22, 42), Color3.fromRGB(255, 118, 158), Color3.fromRGB(255, 192, 212)
+        elseif r == "mythic" then
+            return Color3.fromRGB(44, 34, 72), Color3.fromRGB(190, 162, 255), Color3.fromRGB(234, 222, 255)
+        elseif r == "legendary" then
+            return Color3.fromRGB(62, 48, 22), Color3.fromRGB(251, 210, 126), Color3.fromRGB(255, 232, 178)
+        end
+        return C.raised, C.border, C.text
+    end
+
+    local function makeInitials(displayName)
+        local clean = tostring(displayName or ""):gsub("%b()", ""):match("^%s*(.-)%s*$") or ""
+        local words = {}
+        for w in clean:gmatch("[%w%?]+") do
+            table.insert(words, w)
+        end
+        if #words >= 2 then
+            return (words[1]:sub(1, 1) .. words[2]:sub(1, 1)):upper()
+        elseif #words == 1 then
+            return words[1]:sub(1, 2):upper()
+        end
+        return "?"
+    end
+
+    local function makeUnitBadge(parent, displayName, rarity, pos, sizePx, zIndex)
+        local bg, borderCol, txtCol = rarityPalette(rarity)
+        local badge = new("Frame", {
+            BackgroundColor3 = bg,
+            BorderSizePixel = 0,
+            Position = pos,
+            Size = UDim2.fromOffset(sizePx, sizePx),
+            ZIndex = zIndex or 104,
+        }, parent)
+        corner(badge, 6)
+        stroke(badge, borderCol, 1, 0.35)
+        local lbl = label(badge, makeInitials(displayName), { 0, 0, 1, 0, 1, 0 }, 10, txtCol, BOLD, Enum.TextXAlignment.Center)
+        lbl.ZIndex = (zIndex or 104) + 1
+        return badge
+    end
+
+    makeUnitPortraitThumb = function(parent, unitId, modelRef, pos, sizePx, zIndex, displayName, rarity)
         local modelClone = nil
-        local guiSvc = getGuiService()
-        if guiSvc and type(unitId) == "string" and unitId ~= "" then
+        local guiSvc, usc = getServices()
+        if guiSvc and hasStreamedUnitModel(usc, unitId) then
             local okM, mdl = pcall(guiSvc.make_unit_gui_model, unitId, nil, 0, -1.7, -2.5, { render_stand = false })
             if okM and typeof(mdl) == "Instance" then
                 modelClone = mdl
@@ -8694,19 +8759,23 @@ do
         if not modelClone and typeof(modelRef) == "Instance" then
             modelClone = modelRef:Clone()
         end
-        if not modelClone then return nil end
+        if not modelClone then
+            return makeUnitBadge(parent, displayName or unitId, rarity, pos, sizePx, zIndex)
+        end
 
+        local bg, borderCol = rarityPalette(rarity)
         local vp = new("ViewportFrame", {
-            BackgroundColor3 = C.header,
+            BackgroundColor3 = bg,
             BorderSizePixel = 0,
             Position = pos,
             Size = UDim2.fromOffset(sizePx, sizePx),
-            Ambient = Color3.fromRGB(235, 235, 235),
+            Ambient = Color3.fromRGB(240, 240, 240),
             LightColor = Color3.fromRGB(255, 255, 255),
-            LightDirection = Vector3.new(-0.4, -0.5, -1),
+            LightDirection = Vector3.new(-0.35, -0.45, -1),
             ZIndex = zIndex or 104,
         }, parent)
         corner(vp, 6)
+        stroke(vp, borderCol, 1, 0.4)
 
         local ok = pcall(function()
             local wm = Instance.new("WorldModel")
@@ -8726,11 +8795,12 @@ do
             local cam = Instance.new("Camera")
             local head = modelClone:FindFirstChild("Head", true)
             if head and head:IsA("BasePart") then
-                cam.FieldOfView = 32
-                local dist = math.max(head.Size.X, head.Size.Y, head.Size.Z, 1.0) * 2.05
+                cam.FieldOfView = 34
+                local dist = math.max(head.Size.X, head.Size.Y, head.Size.Z, 0.5) * 1.85
+                local target = head.Position + Vector3.new(0, head.Size.Y * 0.05, 0)
                 cam.CFrame = CFrame.lookAt(
-                    head.Position + head.CFrame.LookVector * dist + Vector3.new(0, head.Size.Y * 0.06, 0),
-                    head.Position
+                    head.Position + head.CFrame.LookVector * dist + Vector3.new(0, head.Size.Y * 0.1, 0),
+                    target
                 )
             else
                 local cf, sz
@@ -8752,7 +8822,7 @@ do
         if not ok then
             pcall(function() modelClone:Destroy() end)
             vp:Destroy()
-            return nil
+            return makeUnitBadge(parent, displayName or unitId, rarity, pos, sizePx, zIndex)
         end
         return vp
     end
@@ -8923,6 +8993,8 @@ local function openDropdown(config)
                     slot = slot,
                     unitId = item.unitId,
                     unitModel = item.unitModel,
+                    displayName = tostring(item.label or item.value or ""),
+                    rarity = tostring(item.meta or ""),
                     top = (idx - 1) * rowStep,
                     bottom = idx * rowStep,
                     vp = nil,
@@ -8988,20 +9060,17 @@ local function openDropdown(config)
                 local viewBottom = dropdownList.CanvasPosition.Y + viewH + rowStep * 2
                 for _, entry in ipairs(lazyThumbs) do
                     local inView = entry.bottom >= viewTop and entry.top <= viewBottom and entry.slot.Parent ~= nil
-                    entry.wanted = inView
-                    if inView and not entry.vp and not entry.loading and not entry.failed then
-                        entry.loading = true
-                        task.spawn(function()
-                            local vp = makeUnitPortraitThumb(entry.slot, entry.unitId, entry.unitModel, UDim2.fromOffset(0, 0), 26, 104)
-                            entry.loading = false
-                            if not vp then
-                                entry.failed = true
-                            elseif entry.wanted and entry.slot.Parent then
-                                entry.vp = vp
-                            else
-                                vp:Destroy()
-                            end
-                        end)
+                    if inView and not entry.vp then
+                        entry.vp = makeUnitPortraitThumb(
+                            entry.slot,
+                            entry.unitId,
+                            entry.unitModel,
+                            UDim2.fromOffset(0, 0),
+                            26,
+                            104,
+                            entry.displayName,
+                            entry.rarity
+                        )
                     elseif not inView and entry.vp then
                         entry.vp:Destroy()
                         entry.vp = nil

@@ -1260,91 +1260,41 @@ end
 
 local makeUnitPortraitThumb
 do
-    local cachedUnitsData, cachedUnitModelIndex
+    local cachedGuiService = false
 
-    local function getUnitsDataTable()
-        if cachedUnitsData ~= nil then
-            return cachedUnitsData or nil
+    local function getGuiService()
+        if cachedGuiService ~= false then
+            return cachedGuiService
         end
-        cachedUnitsData = false
+        cachedGuiService = nil
         local src = ReplicatedStorage:FindFirstChild("src")
         local loaderMod = src and src:FindFirstChild("Loader")
         if loaderMod then
             local okL, Loader = pcall(require, loaderMod)
-            if okL and type(Loader) == "table" and type(Loader.load_data) == "function" then
-                local okU, ud = pcall(Loader.load_data, nil, "Units")
-                if okU and type(ud) == "table" then
-                    cachedUnitsData = ud
-                    return ud
+            if okL and type(Loader) == "table" and type(Loader.load_client_service) == "function" then
+                local okG, svc = pcall(Loader.load_client_service, nil, "GUIService")
+                if okG and type(svc) == "table" and type(svc.make_unit_gui_model) == "function" then
+                    cachedGuiService = svc
+                    return svc
                 end
-            end
-        end
-        local dataFolder = src and src:FindFirstChild("Data")
-        local unitsMod = dataFolder and dataFolder:FindFirstChild("Units")
-        if unitsMod then
-            local okU, ud = pcall(require, unitsMod)
-            if okU and type(ud) == "table" then
-                cachedUnitsData = ud
-                return ud
-            end
-        end
-        return nil
-    end
-
-    local function getUnitModelIndex()
-        if cachedUnitModelIndex then return cachedUnitModelIndex end
-        local idx = {}
-        local function scanFolder(folder)
-            if not folder then return end
-            for _, ch in ipairs(folder:GetChildren()) do
-                if ch:IsA("Model") or ch:IsA("BasePart") then
-                    if not idx[ch.Name] then idx[ch.Name] = ch end
-                    local low = ch.Name:lower()
-                    if not idx[low] then idx[low] = ch end
-                end
-            end
-        end
-        local pkgs = ReplicatedStorage:FindFirstChild("packages")
-        local assets = pkgs and pkgs:FindFirstChild("assets")
-        if assets then
-            for _, folderName in ipairs({ "UnitModels", "Units", "Models", "Characters", "unit_models" }) do
-                scanFolder(assets:FindFirstChild(folderName))
-            end
-        end
-        for _, rootName in ipairs({ "_UNITS", "_MODELS", "Units" }) do
-            scanFolder(ReplicatedStorage:FindFirstChild(rootName))
-        end
-        cachedUnitModelIndex = idx
-        return idx
-    end
-
-    local function resolveUnitModel(unitId, modelRef)
-        if typeof(modelRef) == "Instance" then
-            return modelRef
-        end
-        local ud = getUnitsDataTable()
-        local def = ud and unitId and ud[unitId]
-        if type(def) == "table" then
-            if typeof(def.model) == "Instance" then
-                return def.model
-            end
-            if not modelRef and type(def.model) == "string" then
-                modelRef = def.model
-            end
-        end
-        local idx = getUnitModelIndex()
-        for _, key in ipairs({ modelRef, unitId }) do
-            if type(key) == "string" and key ~= "" then
-                local hit = idx[key] or idx[key:lower()]
-                if hit then return hit end
             end
         end
         return nil
     end
 
     makeUnitPortraitThumb = function(parent, unitId, modelRef, pos, sizePx, zIndex)
-        local srcModel = resolveUnitModel(unitId, modelRef)
-        if not srcModel then return nil end
+        local modelClone = nil
+        local guiSvc = getGuiService()
+        if guiSvc and type(unitId) == "string" and unitId ~= "" then
+            local okM, mdl = pcall(guiSvc.make_unit_gui_model, unitId, nil, 0, -1.7, -2.5, { render_stand = false })
+            if okM and typeof(mdl) == "Instance" then
+                modelClone = mdl
+            end
+        end
+        if not modelClone and typeof(modelRef) == "Instance" then
+            modelClone = modelRef:Clone()
+        end
+        if not modelClone then return nil end
 
         local vp = new("ViewportFrame", {
             BackgroundColor3 = C.header,
@@ -1361,8 +1311,7 @@ do
         local ok = pcall(function()
             local wm = Instance.new("WorldModel")
             wm.Parent = vp
-            local clone = srcModel:Clone()
-            for _, d in ipairs(clone:GetDescendants()) do
+            for _, d in ipairs(modelClone:GetDescendants()) do
                 if d:IsA("Script") or d:IsA("LocalScript") or d:IsA("ModuleScript") or d:IsA("Sound")
                     or d:IsA("ParticleEmitter") or d:IsA("Beam") or d:IsA("Trail") or d:IsA("Light")
                     or d:IsA("Highlight") or d:IsA("BillboardGui") or d:IsA("SurfaceGui") then
@@ -1372,23 +1321,23 @@ do
                     d.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
                 end
             end
-            clone.Parent = wm
+            modelClone.Parent = wm
 
             local cam = Instance.new("Camera")
-            local head = clone:FindFirstChild("Head", true)
+            local head = modelClone:FindFirstChild("Head", true)
             if head and head:IsA("BasePart") then
                 cam.FieldOfView = 32
-                local dist = math.max(head.Size.X, head.Size.Y, head.Size.Z, 1.0) * 1.95
+                local dist = math.max(head.Size.X, head.Size.Y, head.Size.Z, 1.0) * 2.05
                 cam.CFrame = CFrame.lookAt(
-                    head.Position + head.CFrame.LookVector * dist + Vector3.new(0, head.Size.Y * 0.08, 0),
+                    head.Position + head.CFrame.LookVector * dist + Vector3.new(0, head.Size.Y * 0.06, 0),
                     head.Position
                 )
             else
                 local cf, sz
-                if clone:IsA("Model") then
-                    cf, sz = clone:GetBoundingBox()
-                elseif clone:IsA("BasePart") then
-                    cf, sz = clone.CFrame, clone.Size
+                if modelClone:IsA("Model") then
+                    cf, sz = modelClone:GetBoundingBox()
+                elseif modelClone:IsA("BasePart") then
+                    cf, sz = modelClone.CFrame, modelClone.Size
                 end
                 if cf and sz then
                     cam.FieldOfView = 34
@@ -1401,6 +1350,7 @@ do
             vp.CurrentCamera = cam
         end)
         if not ok then
+            pcall(function() modelClone:Destroy() end)
             vp:Destroy()
             return nil
         end
@@ -1637,9 +1587,21 @@ local function openDropdown(config)
                 local viewH = dropdownList.AbsoluteSize.Y > 0 and dropdownList.AbsoluteSize.Y or maxMenuH
                 local viewBottom = dropdownList.CanvasPosition.Y + viewH + rowStep * 2
                 for _, entry in ipairs(lazyThumbs) do
-                    local inView = entry.bottom >= viewTop and entry.top <= viewBottom
-                    if inView and not entry.vp and entry.slot.Parent then
-                        entry.vp = makeUnitPortraitThumb(entry.slot, entry.unitId, entry.unitModel, UDim2.fromOffset(0, 0), 26, 104)
+                    local inView = entry.bottom >= viewTop and entry.top <= viewBottom and entry.slot.Parent ~= nil
+                    entry.wanted = inView
+                    if inView and not entry.vp and not entry.loading and not entry.failed then
+                        entry.loading = true
+                        task.spawn(function()
+                            local vp = makeUnitPortraitThumb(entry.slot, entry.unitId, entry.unitModel, UDim2.fromOffset(0, 0), 26, 104)
+                            entry.loading = false
+                            if not vp then
+                                entry.failed = true
+                            elseif entry.wanted and entry.slot.Parent then
+                                entry.vp = vp
+                            else
+                                vp:Destroy()
+                            end
+                        end)
                     elseif not inView and entry.vp then
                         entry.vp:Destroy()
                         entry.vp = nil

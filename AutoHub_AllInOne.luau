@@ -5265,6 +5265,11 @@ local state = {
     cachedSession = nil,
     finishConn = nil,
     dropConn = nil,
+    watchThread = nil,
+    sentThisMatch = false,
+    wasFinished = false,
+    lastWave = 0,
+    gameFinAt = nil,
     bufferedDrops = {},
 }
 
@@ -5309,6 +5314,15 @@ local function readValue(parent, name, fallback)
 end
 
 local function getRequestFn()
+    for _, src in ipairs({ _G, ENV }) do
+        if type(src) == "table" then
+            if type(src.request) == "function" then return src.request end
+            if type(src.http_request) == "function" then return src.http_request end
+            if type(src.syn) == "table" and type(src.syn.request) == "function" then return src.syn.request end
+            if type(src.fluxus) == "table" and type(src.fluxus.request) == "function" then return src.fluxus.request end
+            if type(src.http) == "table" and type(src.http.request) == "function" then return src.http.request end
+        end
+    end
     if type(request) == "function" then return request end
     if type(http_request) == "function" then return http_request end
     if type(syn) == "table" and type(syn.request) == "function" then return syn.request end
@@ -5407,8 +5421,7 @@ local function isValidWebhookUrl(url)
     if type(url) ~= "string" then return false end
     local trimmed = url:match("^%s*(.-)%s*$") or ""
     if trimmed == "" then return false end
-    return trimmed:match("^https://[%w%.]*discord%.com/api/webhooks/%d+/.+") ~= nil
-        or trimmed:match("^https://[%w%.]*discordapp%.com/api/webhooks/%d+/.+") ~= nil
+    return trimmed:match("^https?://[^/%s]+/.+") ~= nil
 end
 
 local function collectPlayerHeader(cfg)
@@ -5617,9 +5630,10 @@ local function collectRewardsAndRare(resultData, extraDrops, isTest)
             table.insert(lines, "+" .. formatCommas(trophyTotal) .. " Trophies")
         end
         if type(resultData.resource_reward) == "table" then
+            local lpStats = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
             for resId, amt in pairs(resultData.resource_reward) do
                 if tonumber(amt) and amt > 0 then
-                    local owned = tonumber(norm[resId]) or (resId == "SummerPearls" and tonumber(readValue(LocalPlayer:FindFirstChild("_stats"), "_resourceSummerPearls", 0)) or nil)
+                    local owned = tonumber(norm[resId]) or (resId == "SummerPearls" and tonumber(readValue(lpStats, "_resourceSummerPearls", 0)) or nil)
                     if owned then
                         table.insert(lines, string.format("+%s %s [%s]", formatCommas(amt), tostring(resId), formatCommas(owned)))
                     else
@@ -5713,10 +5727,15 @@ local function collectMatchResult(resultData, isTest)
 
     local stats = type(resultData) == "table" and type(resultData.stats) == "table" and resultData.stats or {}
     local dur = formatDuration(stats.time_taken or 0)
-    local waves = tonumber(stats.waves_completed) or 0
+    local waves = tonumber(stats.waves_completed) or tonumber(readValue(workspace, "_wave_num", 0)) or 0
 
     local ld = data.Loader and data.Loader.LevelData
-    local title = (type(resultData) == "table" and resultData.title) or (type(ld) == "table" and ld.name) or "Match"
+    local dataFolder = workspace:FindFirstChild("_DATA")
+    local title = (type(resultData) == "table" and resultData.title)
+        or (type(ld) == "table" and ld.name)
+        or readValue(dataFolder, "Level", nil)
+        or readValue(dataFolder, "MapName", nil)
+        or "Match"
     local suffix = ""
     if type(ld) == "table" then
         if ld._weather and type(data.Weather[ld._weather]) == "table" then
@@ -5736,27 +5755,33 @@ local function collectMatchResult(resultData, isTest)
     }, "\n"), color
 end
 
-function AutoWebhook.BuildPayload(userCfg, resultData, isTest)
+function AutoWebhook.BuildPayload(userCfg, resultData, isTest, dropsOverride)
     local cfg = mergeConfig(userCfg or state.cfg)
     local emojiMap = parseCustomEmojis(cfg.CustomEmojis)
     local userTag, lvl, xp = collectPlayerHeader(cfg)
     local statsText = collectStatsColumn(emojiMap)
-    local rewardsText, rareDrops = collectRewardsAndRare(resultData, state.bufferedDrops, isTest)
+    local rewardsText, rareDrops = collectRewardsAndRare(resultData, dropsOverride or state.bufferedDrops, isTest)
     local portalsText = cfg.ShowPortals and collectPortalsColumn(emojiMap) or nil
     local unitsText = cfg.ShowUnits and collectUnitsSection() or nil
     local matchText, embedColor = collectMatchResult(resultData, isTest)
 
+    local function clampField(txt, maxLen)
+        local s = tostring(txt or "")
+        if #s <= maxLen then return s end
+        return s:sub(1, maxLen - 3) .. "..."
+    end
+
     local fields = {
-        { name = "Player Stats", value = statsText, inline = true },
-        { name = "Rewards", value = rewardsText, inline = true },
+        { name = "Player Stats", value = clampField(statsText, 1000), inline = true },
+        { name = "Rewards", value = clampField(rewardsText, 1000), inline = true },
     }
     if portalsText then
-        table.insert(fields, { name = "Portals", value = portalsText, inline = true })
+        table.insert(fields, { name = "Portals", value = clampField(portalsText, 1000), inline = true })
     end
     if unitsText then
-        table.insert(fields, { name = "Units", value = unitsText, inline = false })
+        table.insert(fields, { name = "Units", value = clampField(unitsText, 1000), inline = false })
     end
-    table.insert(fields, { name = "Match Result", value = matchText, inline = false })
+    table.insert(fields, { name = "Match Result", value = clampField(matchText, 1000), inline = false })
 
     local content = ""
     local pingId = tostring(cfg.PingUserId or ""):match("(%d+)")
@@ -5772,7 +5797,7 @@ function AutoWebhook.BuildPayload(userCfg, resultData, isTest)
         embeds = {
             {
                 title = "Anime Adventures",
-                description = string.format("**User:** %s\n**Level:** %d [%s XP]", userTag, lvl, formatCommas(xp)),
+                description = clampField(string.format("**User:** %s\n**Level:** %d [%s XP]", userTag, lvl, formatCommas(xp)), 4000),
                 color = embedColor,
                 thumbnail = { url = BBP_LOGO_URL },
                 fields = fields,
@@ -5794,7 +5819,12 @@ local function postPayload(url, payload)
     if not reqFn then
         return false, "Executor HTTP request() unavailable"
     end
-    local body = HttpService:JSONEncode(payload)
+    local okJson, body = pcall(function()
+        return HttpService:JSONEncode(payload)
+    end)
+    if not okJson then
+        return false, "JSON encode err: " .. tostring(body)
+    end
     local ok, res = pcall(reqFn, {
         Url = url:match("^%s*(.-)%s*$"),
         Method = "POST",
@@ -5804,11 +5834,15 @@ local function postPayload(url, payload)
     if not ok then
         return false, tostring(res)
     end
-    local code = type(res) == "table" and tonumber(res.StatusCode or res.Status) or 0
-    if code >= 200 and code < 300 then
-        return true, "Sent (" .. tostring(code) .. ")"
+    if res == true then
+        return true, "Sent (200)"
     end
-    return false, "HTTP " .. tostring(code)
+    local code = type(res) == "table" and tonumber(res.StatusCode or res.Status) or 0
+    if (type(res) == "table" and res.Success == true) or (code >= 200 and code < 300) then
+        return true, "Sent (" .. tostring(code > 0 and code or 200) .. ")"
+    end
+    local errBody = type(res) == "table" and type(res.Body) == "string" and res.Body ~= "" and (": " .. res.Body:sub(1, 120)) or ""
+    return false, "HTTP " .. tostring(code) .. errBody
 end
 
 function AutoWebhook.SendTest(userCfg)
@@ -5827,20 +5861,67 @@ function AutoWebhook.SetConfig(userCfg)
     return state.cfg
 end
 
-function AutoWebhook.Start(userCfg)
-    AutoWebhook.Stop()
-    state.cfg = mergeConfig(userCfg)
-    state.running = true
-    state.status = "Listening"
-    state.lastError = nil
+local function dispatchMatchWebhook(resultData)
+    if not state.running then return end
+    local activeCfg = state.cfg or DEFAULT_CONFIG
+    if not activeCfg.Enabled then return end
+    if not isValidWebhookUrl(activeCfg.WebhookUrl) then
+        state.status = "Invalid Webhook URL"
+        state.lastError = "Invalid Discord webhook URL"
+        return
+    end
+    if state.sentThisMatch then return end
+    if os.clock() - state.lastSentAt < 4 then return end
+
+    if type(resultData) == "table" and resultData.victory ~= true and not activeCfg.SendOnDefeat then
+        state.sentThisMatch = true
+        state.status = "Skipped Defeat"
+        return
+    end
+
+    state.sentThisMatch = true
+    state.lastSentAt = os.clock()
+    local dropsSnap = state.bufferedDrops
     state.bufferedDrops = {}
 
+    -- Snapshot units immediately before AutoReplay clears _UNITS; short delay gives ResultsUI data time to settle
+    local gsc = loadGameData().GUIService
+    task.spawn(function()
+        local okBuild, payload = xpcall(function()
+            local dataTbl = type(resultData) == "table" and resultData
+                or (gsc and gsc.results_ui and gsc.results_ui.settings)
+                or nil
+            if type(dataTbl) == "table" and dataTbl.victory ~= true and not activeCfg.SendOnDefeat then
+                return "SKIP_DEFEAT"
+            end
+            return AutoWebhook.BuildPayload(activeCfg, dataTbl, false, dropsSnap)
+        end, debug.traceback)
+        if not okBuild then
+            state.status = "Build err"
+            state.lastError = tostring(payload)
+            warn("[AutoWebhook]", payload)
+            return
+        end
+        if payload == "SKIP_DEFEAT" then
+            state.status = "Skipped Defeat"
+            return
+        end
+        local ok, msg = postPayload(activeCfg.WebhookUrl, payload)
+        state.status = msg
+        if not ok then
+            state.lastError = msg
+            warn("[AutoWebhook]", msg)
+        end
+    end)
+end
+
+local function attachRemotes()
     local ep = ReplicatedStorage:FindFirstChild("endpoints")
     local s2c = ep and ep:FindFirstChild("server_to_client")
-    local finRemote = s2c and s2c:FindFirstChild("game_finished")
     local dropRemote = s2c and s2c:FindFirstChild("show_unit_and_item_rewards")
+    local finRemote = s2c and s2c:FindFirstChild("game_finished")
 
-    if dropRemote and dropRemote:IsA("RemoteEvent") then
+    if not state.dropConn and dropRemote and dropRemote:IsA("RemoteEvent") then
         state.dropConn = dropRemote.OnClientEvent:Connect(function(itemsTbl, unitsTbl)
             local data = loadGameData()
             if type(itemsTbl) == "table" then
@@ -5864,29 +5945,78 @@ function AutoWebhook.Start(userCfg)
         end)
     end
 
-    if finRemote and finRemote:IsA("RemoteEvent") then
+    if not state.finishConn and finRemote and finRemote:IsA("RemoteEvent") then
         state.finishConn = finRemote.OnClientEvent:Connect(function(resultData)
-            if not state.running then return end
-            local activeCfg = state.cfg or DEFAULT_CONFIG
-            if not activeCfg.Enabled or not isValidWebhookUrl(activeCfg.WebhookUrl) then return end
-            if type(resultData) == "table" and resultData.victory ~= true and not activeCfg.SendOnDefeat then
-                state.status = "Skipped Defeat"
-                return
-            end
-            if os.clock() - state.lastSentAt < 4 then return end
-            state.lastSentAt = os.clock()
-            task.delay(0.6, function()
-                if not state.running then return end
-                local payload = AutoWebhook.BuildPayload(activeCfg, resultData, false)
-                local ok, msg = postPayload(activeCfg.WebhookUrl, payload)
-                state.status = msg
-                if not ok then
-                    state.lastError = msg
-                    warn("[AutoWebhook]", msg)
-                end
+            state.remoteFiredAt = os.clock()
+            task.delay(0.4, function()
+                dispatchMatchWebhook(resultData)
             end)
         end)
     end
+end
+
+function AutoWebhook.Start(userCfg)
+    AutoWebhook.Stop()
+    state.cfg = mergeConfig(userCfg)
+    state.running = true
+    state.status = "Listening"
+    state.lastError = nil
+    state.sentThisMatch = false
+    state.remoteFiredAt = nil
+    state.wasFinished = false
+    state.lastWave = 0
+    state.gameFinAt = nil
+    state.bufferedDrops = {}
+
+    attachRemotes()
+
+    state.watchThread = task.spawn(function()
+        while state.running do
+            attachRemotes()
+            local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+            local resultsGui = pgui and pgui:FindFirstChild("ResultsUI")
+            local resultsOpen = false
+            if resultsGui then
+                if resultsGui:IsA("LayerCollector") then
+                    resultsOpen = resultsGui.Enabled == true
+                elseif resultsGui:IsA("GuiObject") then
+                    resultsOpen = resultsGui.Visible == true
+                end
+            end
+            local dataFolder = workspace:FindFirstChild("_DATA")
+            local gameFin = dataFolder and readValue(dataFolder, "GameFinished", false) == true
+            local matchEnded = resultsOpen or gameFin
+            local wave = tonumber(readValue(workspace, "_wave_num", 0)) or 0
+            local now = os.clock()
+
+            if (state.wasFinished and not matchEnded) or (wave <= 1 and (state.lastWave or 0) >= 1 and wave < (state.lastWave or 0)) then
+                state.sentThisMatch = false
+                state.remoteFiredAt = nil
+                state.bufferedDrops = {}
+                state.gameFinAt = nil
+                state.status = "Listening"
+            end
+            state.lastWave = wave
+
+            if matchEnded then
+                state.wasFinished = true
+                if gameFin and not state.gameFinAt then
+                    state.gameFinAt = now
+                end
+                -- Fallback if server didn't emit game_finished OnClientEvent or UI started late
+                local remotePending = state.remoteFiredAt and (now - state.remoteFiredAt) < 1.5
+                if not state.sentThisMatch and not remotePending and (resultsOpen or (state.gameFinAt and (now - state.gameFinAt) >= 1.5)) then
+                    local gsc = loadGameData().GUIService
+                    local fallbackData = gsc and gsc.results_ui and gsc.results_ui.settings or nil
+                    dispatchMatchWebhook(fallbackData)
+                end
+            else
+                state.wasFinished = false
+                state.gameFinAt = nil
+            end
+            task.wait(0.45)
+        end
+    end)
 
     return AutoWebhook
 end
@@ -5894,6 +6024,10 @@ end
 function AutoWebhook.Stop()
     state.running = false
     state.status = "Idle"
+    if state.watchThread then
+        pcall(task.cancel, state.watchThread)
+        state.watchThread = nil
+    end
     if state.finishConn then
         pcall(function() state.finishConn:Disconnect() end)
         state.finishConn = nil
@@ -12559,9 +12693,6 @@ local function applyXTConfig(parsed)
     metaCfg.UiScale = 100
     metaCfg.AutoHideMenu = false
 
-    webhookCfg.SendOnDefeat = false
-    webhookCfg.PingOnRareDrop = false
-
     summerCfg.JoinWith = "Find Match"
     summerCfg.AutoJoinSummerHunt = false
     summerCfg.SkipMaps = {}
@@ -12716,8 +12847,6 @@ local function applyXTConfig(parsed)
 
         auto_load = { metaCfg, "AutoLoadTeleport" },
         auto_hide_menu = { metaCfg, "AutoHideMenu" },
-        webhook_match_end = { webhookCfg, "SendOnDefeat" },
-        webhook_ping_secret = { webhookCfg, "PingOnRareDrop" },
 
         auto_summer = { summerCfg, "AutoJoinSummerHunt" },
         summer_board = { summerCfg, "AutoClaimMapBoard" },
@@ -13114,6 +13243,12 @@ local function applyXTConfig(parsed)
                     processMap(entry.cfg)
                 end
                 matched = true
+            elseif k == "webhook_match_end" and type(v) == "boolean" then
+                if v then webhookCfg.Enabled = true end
+                matched = true
+            elseif k == "webhook_ping_secret" and type(v) == "boolean" then
+                if v then webhookCfg.PingOnRareDrop = true end
+                matched = true
             elseif k == "story_world" or k == "legend_stage" or k == "raid_world" or k == "artifact_stage"
                 or k == "story_act" or k == "legend_act" or k == "raid_act"
                 or k == "story_join" or k == "legend_join" or k == "raid_join" or k == "challenge_join" or k == "mansion_join" or k == "artifact_join"
@@ -13412,13 +13547,23 @@ local function buildConfigTab()
     local whCore = makeGroup(whLeft, "DiscordWebhookGroup", "Discord Webhook", "bolt")
     local whNotif = makeGroup(whRight, "WebhookNotifyGroup", "Notifications & Test", "sliders")
 
-    makeTextInputCard(whCore, "Webhook URL", "https://discord.com/api/webhooks/...",
+    local _, whUrlBox = makeTextInputCard(whCore, "Webhook URL", "https://discord.com/api/webhooks/...",
         function() return webhookCfg.WebhookUrl end,
         function(v) webhookCfg.WebhookUrl = v end,
         { compact = true })
+    local function syncWebhookInputs()
+        if whUrlBox then
+            local cleanedUrl = tostring(whUrlBox.Text or ""):match("^%s*(.-)%s*$") or ""
+            whUrlBox.Text = cleanedUrl
+            webhookCfg.WebhookUrl = cleanedUrl
+        end
+    end
     makeToggle(whCore, "Enable Match Webhook", "Sends 3-column Discord report when a match ends",
         function() return webhookCfg.Enabled end,
-        function(v) webhookCfg.Enabled = v end,
+        function(v)
+            syncWebhookInputs()
+            webhookCfg.Enabled = v
+        end,
         { compact = true, accent = C.green })
     makeToggle(whCore, "Hide Username (Spoiler)", "Wraps Name (@user) in Discord ||spoilers||",
         function() return webhookCfg.HideUsername end,
@@ -13433,7 +13578,7 @@ local function buildConfigTab()
         function(v) webhookCfg.ShowUnits = v end,
         { compact = true })
 
-    makeTextInputCard(whNotif, "Discord User ID (Ping)", "Optional numeric ID e.g. 123456789012345678",
+    local _, whPingBox = makeTextInputCard(whNotif, "Discord User ID (Ping)", "Optional numeric ID e.g. 123456789012345678",
         function() return webhookCfg.PingUserId end,
         function(v) webhookCfg.PingUserId = v:gsub("%D", "") end,
         { compact = true })
@@ -13452,6 +13597,13 @@ local function buildConfigTab()
     addButtonFeedback(testWhBtn)
     local whStatusLbl = label(whNotif, "Paste a Discord webhook URL and press Test Webhook", { 4, 0, 1, -8, 0, 20 }, 11, C.muted)
     addConnection(testWhBtn.Activated, function()
+        syncWebhookInputs()
+        if whPingBox then
+            local cleanedPing = tostring(whPingBox.Text or ""):gsub("%D", "")
+            whPingBox.Text = cleanedPing
+            webhookCfg.PingUserId = cleanedPing
+        end
+        onConfigCommit()
         if not AutoWebhook or type(AutoWebhook.SendTest) ~= "function" then
             whStatusLbl.Text = "AutoWebhook engine missing"
             whStatusLbl.TextColor3 = C.red

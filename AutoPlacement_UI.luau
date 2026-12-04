@@ -4654,9 +4654,6 @@ local function applyXTConfig(parsed)
     metaCfg.UiScale = 100
     metaCfg.AutoHideMenu = false
 
-    webhookCfg.SendOnDefeat = false
-    webhookCfg.PingOnRareDrop = false
-
     summerCfg.JoinWith = "Find Match"
     summerCfg.AutoJoinSummerHunt = false
     summerCfg.SkipMaps = {}
@@ -4811,8 +4808,6 @@ local function applyXTConfig(parsed)
 
         auto_load = { metaCfg, "AutoLoadTeleport" },
         auto_hide_menu = { metaCfg, "AutoHideMenu" },
-        webhook_match_end = { webhookCfg, "SendOnDefeat" },
-        webhook_ping_secret = { webhookCfg, "PingOnRareDrop" },
 
         auto_summer = { summerCfg, "AutoJoinSummerHunt" },
         summer_board = { summerCfg, "AutoClaimMapBoard" },
@@ -5209,6 +5204,12 @@ local function applyXTConfig(parsed)
                     processMap(entry.cfg)
                 end
                 matched = true
+            elseif k == "webhook_match_end" and type(v) == "boolean" then
+                if v then webhookCfg.Enabled = true end
+                matched = true
+            elseif k == "webhook_ping_secret" and type(v) == "boolean" then
+                if v then webhookCfg.PingOnRareDrop = true end
+                matched = true
             elseif k == "story_world" or k == "legend_stage" or k == "raid_world" or k == "artifact_stage"
                 or k == "story_act" or k == "legend_act" or k == "raid_act"
                 or k == "story_join" or k == "legend_join" or k == "raid_join" or k == "challenge_join" or k == "mansion_join" or k == "artifact_join"
@@ -5507,13 +5508,23 @@ local function buildConfigTab()
     local whCore = makeGroup(whLeft, "DiscordWebhookGroup", "Discord Webhook", "bolt")
     local whNotif = makeGroup(whRight, "WebhookNotifyGroup", "Notifications & Test", "sliders")
 
-    makeTextInputCard(whCore, "Webhook URL", "https://discord.com/api/webhooks/...",
+    local _, whUrlBox = makeTextInputCard(whCore, "Webhook URL", "https://discord.com/api/webhooks/...",
         function() return webhookCfg.WebhookUrl end,
         function(v) webhookCfg.WebhookUrl = v end,
         { compact = true })
+    local function syncWebhookInputs()
+        if whUrlBox then
+            local cleanedUrl = tostring(whUrlBox.Text or ""):match("^%s*(.-)%s*$") or ""
+            whUrlBox.Text = cleanedUrl
+            webhookCfg.WebhookUrl = cleanedUrl
+        end
+    end
     makeToggle(whCore, "Enable Match Webhook", "Sends 3-column Discord report when a match ends",
         function() return webhookCfg.Enabled end,
-        function(v) webhookCfg.Enabled = v end,
+        function(v)
+            syncWebhookInputs()
+            webhookCfg.Enabled = v
+        end,
         { compact = true, accent = C.green })
     makeToggle(whCore, "Hide Username (Spoiler)", "Wraps Name (@user) in Discord ||spoilers||",
         function() return webhookCfg.HideUsername end,
@@ -5528,7 +5539,7 @@ local function buildConfigTab()
         function(v) webhookCfg.ShowUnits = v end,
         { compact = true })
 
-    makeTextInputCard(whNotif, "Discord User ID (Ping)", "Optional numeric ID e.g. 123456789012345678",
+    local _, whPingBox = makeTextInputCard(whNotif, "Discord User ID (Ping)", "Optional numeric ID e.g. 123456789012345678",
         function() return webhookCfg.PingUserId end,
         function(v) webhookCfg.PingUserId = v:gsub("%D", "") end,
         { compact = true })
@@ -5547,6 +5558,13 @@ local function buildConfigTab()
     addButtonFeedback(testWhBtn)
     local whStatusLbl = label(whNotif, "Paste a Discord webhook URL and press Test Webhook", { 4, 0, 1, -8, 0, 20 }, 11, C.muted)
     addConnection(testWhBtn.Activated, function()
+        syncWebhookInputs()
+        if whPingBox then
+            local cleanedPing = tostring(whPingBox.Text or ""):gsub("%D", "")
+            whPingBox.Text = cleanedPing
+            webhookCfg.PingUserId = cleanedPing
+        end
+        onConfigCommit()
         if not AutoWebhook or type(AutoWebhook.SendTest) ~= "function" then
             whStatusLbl.Text = "AutoWebhook engine missing"
             whStatusLbl.TextColor3 = C.red

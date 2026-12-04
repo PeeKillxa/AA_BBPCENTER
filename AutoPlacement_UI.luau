@@ -4391,12 +4391,23 @@ local function applyXTConfig(parsed)
     local applied, skipped = 0, 0
     local function markApplied() applied += 1 end
 
+    -- XT omits keys matching their default (default-false toggles disappear when OFF)
+    placeCfg.UpgradeFarmsFirst = false
+    placeCfg.SmartFarmUpgrade = false
+    for s = 1, 6 do
+        placeCfg.SlotEnabled[s] = true
+    end
+    miscCfg.UnitsWanted = {}
+    summerCfg.JoinWith = "Own Room"
+    summerCfg.SkipMaps = {}
+    summerCfg.WeatherWanted = {}
+
     for k, v in pairs(parsed) do
         local matched = false
-        if k == 62 and type(v) == "boolean" then
+        if k == 134 and type(v) == "boolean" then
             placeCfg.UpgradeFarmsFirst = v
             matched = true
-        elseif k == 63 and type(v) == "boolean" then
+        elseif k == 186 and type(v) == "boolean" then
             placeCfg.SmartFarmUpgrade = v
             matched = true
         elseif k == 66 and type(v) == "number" then

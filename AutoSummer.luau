@@ -1369,6 +1369,10 @@ local function stepLobbyJoin(cfg, remotes)
         ENV._AS_PRIORITY_JOIN = false
         return
     end
+    if ENV._AMISC_QUESTS_PENDING == true then
+        state.status = "Waiting for Quests & Rewards"
+        return
+    end
     local isWanted = w and isInSet(cfg.WeatherWanted, w.currentName, w.currentId)
     local isSkippedWeather = w and isInSet(cfg.SkipWeather, w.currentName, w.currentId)
     local isSkippedMap = w and isInSet(cfg.SkipMaps, w.mapName, w.mapId)

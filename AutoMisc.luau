@@ -102,6 +102,8 @@ local state = {
     summonStopped = false,
     summonBaselineOwned = nil,
     summonHooksInstalled = false,
+    lobbyQuestsDone = false,
+    questWaitSince = 0,
 }
 
 local function deepCopy(v)
@@ -171,6 +173,7 @@ local function loadGameData()
         Units = {},
         Banners = {},
         WorldLevelOrder = {},
+        Missions = {},
         Codes = {},
         QuestClassesCore = nil,
         GoldShopServiceClient = nil,
@@ -203,6 +206,7 @@ local function loadGameData()
     out.Units = fetchData("Units") or {}
     out.Banners = fetchData("Banners") or {}
     out.WorldLevelOrder = fetchData("WorldLevelOrder") or {}
+    out.Missions = fetchData("Missions") or {}
     out.Codes = fetchData("Codes") or {}
 
     if out.Loader then
@@ -464,13 +468,74 @@ local function stepUtility(cfg)
     end
 end
 
+local QUEST_CFG_KEYS = {
+    "AutoTakeMissions",
+    "AutoTakeNpcDaily",
+    "AutoClaimQuests",
+    "AutoClaimBattlepass",
+    "AutoClaimDailyReward",
+    "AutoClaimLevelRewards",
+}
+
+local function hasAnyQuestTask(cfg)
+    if type(cfg) ~= "table" then return false end
+    for _, k in ipairs(QUEST_CFG_KEYS) do
+        if cfg[k] == true then return true end
+    end
+    return false
+end
+
+local function updateQuestGateFlag(cfg)
+    local pending = AutoMisc.IsLobby() and hasAnyQuestTask(cfg) and (not state.lobbyQuestsDone)
+    ENV._AMISC_QUESTS_PENDING = pending
+    return pending
+end
+
 local function stepQuests(cfg, remotes)
-    if os.clock() < state.nextQuestAt then return end
-    state.nextQuestAt = os.clock() + 5.0
+    if not hasAnyQuestTask(cfg) then
+        ENV._AMISC_QUESTS_PENDING = false
+        return
+    end
+    if state.lobbyQuestsDone then
+        ENV._AMISC_QUESTS_PENDING = false
+        return
+    end
+
+    ENV._AMISC_QUESTS_PENDING = true
     local data = loadGameData()
     local sess = getSession()
-    if not sess or not sess.quest_handler or not sess.quest_handler.quest_profile_data then return end
-    local quests = sess.quest_handler.quest_profile_data.quests or {}
+    local qpd = sess and sess.quest_handler and sess.quest_handler.quest_profile_data
+    if not qpd then
+        if state.questWaitSince == 0 then
+            state.questWaitSince = os.clock()
+        end
+        if os.clock() - state.questWaitSince < 8.0 then
+            state.status = "Waiting for Quest Data..."
+            return
+        end
+    end
+
+    local quests = (qpd and type(qpd.quests) == "table") and qpd.quests or {}
+
+    if cfg.AutoTakeMissions and not cfg.DryRun then
+        state.status = "Claim/Take Missions"
+        if remotes.ClaimDailyMission then
+            invokeRemote(remotes.ClaimDailyMission)
+            task.wait(0.2)
+        end
+        if remotes.ClaimMission then
+            local profMissions = sess and sess.profile_data and (sess.profile_data.missions or sess.profile_data.mission_data)
+            if type(profMissions) == "table" then
+                for mid in pairs(profMissions) do
+                    invokeRemote(remotes.ClaimMission, mid)
+                    task.wait(0.15)
+                end
+            else
+                invokeRemote(remotes.ClaimMission)
+                task.wait(0.15)
+            end
+        end
+    end
 
     if cfg.AutoTakeNpcDaily then
         local activeById = {}
@@ -482,6 +547,7 @@ local function stepQuests(cfg, remotes)
         if type(dailyEv) == "table" then
             for qid, en in pairs(dailyEv) do
                 if en and not activeById[qid] and not cfg.DryRun then
+                    state.status = "Accept NPC Quest: " .. tostring(qid)
                     invokeRemote(remotes.AcceptNpcQuest, qid)
                     task.wait(0.2)
                 end
@@ -489,26 +555,38 @@ local function stepQuests(cfg, remotes)
         end
     end
 
-    if cfg.AutoClaimQuests and data.QuestClassesCore and type(data.QuestClassesCore.is_quest_complete) == "function" then
+    if cfg.AutoClaimQuests and sess and data.QuestClassesCore and type(data.QuestClassesCore.is_quest_complete) == "function" then
         for uuid, q in pairs(quests) do
             local okComp, comp = pcall(data.QuestClassesCore.is_quest_complete, sess, q)
             if okComp and comp == true and not cfg.DryRun then
                 state.status = "Claim Quest"
                 invokeRemote(remotes.RedeemQuest, uuid)
-                task.wait(0.18)
+                task.wait(0.2)
             end
         end
     end
 
     if cfg.AutoClaimDailyReward and not cfg.DryRun then
+        state.status = "Claim Daily Reward"
         invokeRemote(remotes.ClaimDailyReward)
+        task.wait(0.2)
     end
     if cfg.AutoClaimBattlepass and not cfg.DryRun then
+        state.status = "Claim Battlepass"
         invokeRemote(remotes.ClaimBattlepass)
+        task.wait(0.2)
     end
     if cfg.AutoClaimLevelRewards and not cfg.DryRun then
+        state.status = "Claim Level Rewards"
         invokeRemote(remotes.ClaimLevelRewards)
+        task.wait(0.2)
     end
+
+    task.wait(0.35)
+    state.lobbyQuestsDone = true
+    state.questWaitSince = 0
+    ENV._AMISC_QUESTS_PENDING = false
+    state.status = "Quests Done (Ready to Farm)"
 end
 
 local function stepGoldShop(cfg, remotes)
@@ -804,11 +882,20 @@ function AutoMisc.Step(userCfg)
         stepGoldShop(cfg, remotes)
         stepSummon(cfg, remotes)
         stepSellUnits(cfg, remotes)
+    else
+        state.lobbyQuestsDone = false
+        state.questWaitSince = 0
+        ENV._AMISC_QUESTS_PENDING = false
     end
 end
 
+function AutoMisc.AreLobbyQuestsPending()
+    return ENV._AMISC_QUESTS_PENDING == true
+end
+
 function AutoMisc.SetConfig(userCfg)
-    local prevAutoSummon = state.cfg and state.cfg.AutoSummon == true
+    local prevCfg = state.cfg
+    local prevAutoSummon = prevCfg and prevCfg.AutoSummon == true
     state.cfg = mergeConfig(userCfg)
     if state.cfg.AutoSummon and not prevAutoSummon then
         state.summonStopped = false
@@ -817,6 +904,17 @@ function AutoMisc.SetConfig(userCfg)
         state.summonStopped = false
         state.summonBaselineOwned = nil
     end
+    -- Re-run 1-shot lobby sweep only if a quest/reward toggle was newly enabled
+    if prevCfg then
+        for _, k in ipairs(QUEST_CFG_KEYS) do
+            if state.cfg[k] == true and prevCfg[k] ~= true then
+                state.lobbyQuestsDone = false
+                state.questWaitSince = 0
+                break
+            end
+        end
+    end
+    updateQuestGateFlag(state.cfg)
     if state.cfg.AutoSummon or state.cfg.HideSummonPopup then
         installSummonHooks()
     end
@@ -829,6 +927,9 @@ function AutoMisc.Start(userCfg)
     state.cfg = mergeConfig(userCfg)
     state.summonStopped = false
     state.summonBaselineOwned = nil
+    state.lobbyQuestsDone = false
+    state.questWaitSince = 0
+    updateQuestGateFlag(state.cfg)
     if state.cfg.AutoSummon or state.cfg.HideSummonPopup then
         installSummonHooks()
     end
@@ -853,6 +954,8 @@ function AutoMisc.Stop()
     state.status = "Idle"
     state.summonStopped = false
     state.summonBaselineOwned = nil
+    state.questWaitSince = 0
+    ENV._AMISC_QUESTS_PENDING = false
     removeSummonHooks()
     ensureBlackScreen(false)
     if state.thread then

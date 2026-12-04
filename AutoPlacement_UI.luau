@@ -1973,6 +1973,21 @@ local function matchAvailable()
 end
 
 local function syncEnginesLive()
+    local function syncExtraEngine(eng, want, runningKey, cfgObj, label)
+        if not eng then return end
+        if type(eng.SetConfig) == "function" then pcall(eng.SetConfig, cfgObj) end
+        if want and not S[runningKey] then
+            local ok, err = pcall(eng.Start, cfgObj)
+            if ok then S[runningKey] = true else warn("[AP UI] " .. label .. ":", err) end
+        elseif not want and S[runningKey] then
+            pcall(eng.Stop)
+            S[runningKey] = false
+        end
+    end
+
+    -- Sync AutoMisc FIRST so Lobby Quests & Rewards pre-farm gate arms before any AutoJoin starts
+    syncExtraEngine(AutoMisc, shouldMiscEngineRun(), "miscRunning", miscCfg, "AutoMisc")
+
     -- Sync AutoMain automatically from Main / End-Match / Wave toggles
     local wantMain = shouldMainEngineRun()
     if AutoMain then
@@ -2087,18 +2102,6 @@ local function syncEnginesLive()
         end
     end
 
-    local function syncExtraEngine(eng, want, runningKey, cfgObj, label)
-        if not eng then return end
-        if type(eng.SetConfig) == "function" then pcall(eng.SetConfig, cfgObj) end
-        if want and not S[runningKey] then
-            local ok, err = pcall(eng.Start, cfgObj)
-            if ok then S[runningKey] = true else warn("[AP UI] " .. label .. ":", err) end
-        elseif not want and S[runningKey] then
-            pcall(eng.Stop)
-            S[runningKey] = false
-        end
-    end
-    syncExtraEngine(AutoMisc, shouldMiscEngineRun(), "miscRunning", miscCfg, "AutoMisc")
     syncExtraEngine(AutoEvents, shouldEventsEngineRun(), "eventsRunning", eventsCfg, "AutoEvents")
     syncExtraEngine(AutoExtras, shouldExtrasEngineRun(), "extrasRunning", extrasCfg, "AutoExtras")
 end

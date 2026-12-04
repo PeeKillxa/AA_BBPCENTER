@@ -464,6 +464,10 @@ function AutoEvents.Step(userCfg)
     local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
     local remotes = getRemotes()
     if AutoEvents.IsLobby() then
+        if ENV._AMISC_QUESTS_PENDING == true then
+            state.status = "Waiting for Quests & Rewards"
+            return
+        end
         stepMistyLobby(cfg, remotes)
         stepDungeon(cfg, remotes)
         stepCursedWomb(cfg, remotes)

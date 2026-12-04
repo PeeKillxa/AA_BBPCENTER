@@ -778,6 +778,18 @@ local function stepLobbyPortals(cfg, remotes)
 end
 
 local function stepLobbyJoin(cfg, remotes)
+    do
+        local envTbl = _G
+        if type(getgenv) == "function" then
+            local okG, g = pcall(getgenv)
+            if okG and type(g) == "table" then envTbl = g end
+        end
+        if envTbl._AMISC_QUESTS_PENDING == true then
+            state.status = "Waiting for Quests & Rewards"
+            return
+        end
+    end
+
     if cfg.AutoClaimClearRewards and not state.matchFlags.claimedClear then
         local lvlId = tostring(cfg.ArtifactRewardLevelId or "")
         if lvlId ~= "" and type(cfg.ArtifactRewardIds) == "table" and #cfg.ArtifactRewardIds > 0 then

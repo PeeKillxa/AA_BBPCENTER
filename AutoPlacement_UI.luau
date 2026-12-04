@@ -510,6 +510,43 @@ UI.applyXtGradient = function(obj, enabled)
         }, obj)
     end
     grad.Enabled = enabled ~= false
+    if obj:IsA("TextButton") then
+        local lbl = obj:FindFirstChild("XtBtnLabel")
+        if not lbl then
+            lbl = new("TextLabel", {
+                Name = "XtBtnLabel",
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Size = UDim2.fromScale(1, 1),
+                Text = obj.Text,
+                TextColor3 = obj.TextColor3,
+                TextSize = obj.TextSize,
+                Font = obj.Font,
+                TextXAlignment = obj.TextXAlignment,
+                TextYAlignment = obj.TextYAlignment,
+                TextTruncate = obj.TextTruncate,
+                ZIndex = obj.ZIndex + 1,
+            }, obj)
+            obj.TextTransparency = 1
+            local function syncLbl()
+                if not lbl.Parent then return end
+                lbl.Text = obj.Text
+                lbl.TextColor3 = obj.TextColor3
+                lbl.TextSize = obj.TextSize
+                lbl.Font = obj.Font
+                lbl.TextXAlignment = obj.TextXAlignment
+            end
+            addConnection(obj:GetPropertyChangedSignal("Text"), syncLbl)
+            addConnection(obj:GetPropertyChangedSignal("TextColor3"), syncLbl)
+            addConnection(obj:GetPropertyChangedSignal("Font"), syncLbl)
+            addConnection(obj:GetPropertyChangedSignal("TextSize"), syncLbl)
+        else
+            lbl.Text = obj.Text
+            lbl.TextColor3 = obj.TextColor3
+            lbl.TextSize = obj.TextSize
+            lbl.Font = obj.Font
+        end
+    end
     return grad
 end
 
@@ -4356,11 +4393,22 @@ local function applyXTConfig(parsed)
 
     for k, v in pairs(parsed) do
         local matched = false
-        if k == 66 and type(v) == "number" then
+        if k == 62 and type(v) == "boolean" then
+            placeCfg.UpgradeFarmsFirst = v
+            matched = true
+        elseif k == 63 and type(v) == "boolean" then
+            placeCfg.SmartFarmUpgrade = v
+            matched = true
+        elseif k == 66 and type(v) == "number" then
             placeCfg.TargetPathPos = math.clamp(v / 100, 0, 1)
             matched = true
         elseif k == "place_area_r" and type(v) == "number" then
             placeCfg.AreaRadius = math.clamp(math.floor(v + 0.5), 10, 30)
+            matched = true
+        elseif k == "summon_pool" and type(v) == "table" then
+            local set = {}
+            for _, uid in ipairs(v) do set[tostring(uid)] = true end
+            miscCfg.UnitsWanted = set
             matched = true
         elseif type(k) == "number" and k >= 71 and k <= 76 and type(v) == "boolean" then
             placeCfg.SlotEnabled[k - 70] = v
@@ -4455,6 +4503,10 @@ local function exportBBPCode()
         main = copyShallowDeep(mainCfg),
         meta = copyShallowDeep(metaCfg),
         summer = copyShallowDeep(summerCfg),
+        webhook = copyShallowDeep(webhookCfg),
+        misc = copyShallowDeep(miscCfg),
+        events = copyShallowDeep(eventsCfg),
+        extras = copyShallowDeep(extrasCfg),
     }
     return "BBP1;" .. HttpService:JSONEncode(payload)
 end

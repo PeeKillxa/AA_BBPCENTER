@@ -8148,27 +8148,28 @@ local DIFFS = { "Normal", "Hard", "Nightmare" }
 local TARGETS = { "Default", "First", "Last", "Strongest", "Closest", "Boss" }
 
 local C = {
-    base = Color3.fromRGB(15, 19, 27),
-    card = Color3.fromRGB(24, 30, 41),
-    header = Color3.fromRGB(19, 24, 34),
-    raised = Color3.fromRGB(35, 44, 60),
-    surfaceHover = Color3.fromRGB(44, 55, 74),
-    border = Color3.fromRGB(51, 63, 80),
-    purple = Color3.fromRGB(175, 176, 255),
-    focus = Color3.fromRGB(192, 193, 255),
-    accentSurface = Color3.fromRGB(47, 48, 78),
-    onAccent = Color3.fromRGB(20, 22, 47),
-    cyan = Color3.fromRGB(132, 221, 230),
-    text = Color3.fromRGB(242, 245, 253),
-    muted = Color3.fromRGB(180, 193, 213),
-    dim = Color3.fromRGB(151, 165, 188),
-    green = Color3.fromRGB(124, 227, 175),
-    red = Color3.fromRGB(255, 152, 162),
-    gold = Color3.fromRGB(251, 210, 126),
+    base = Color3.fromRGB(11, 11, 17),
+    card = Color3.fromRGB(19, 19, 29),
+    header = Color3.fromRGB(14, 14, 22),
+    raised = Color3.fromRGB(27, 27, 40),
+    surfaceHover = Color3.fromRGB(36, 36, 52),
+    border = Color3.fromRGB(38, 38, 56),
+    pink = Color3.fromRGB(242, 102, 165),
+    purple = Color3.fromRGB(156, 104, 250),
+    focus = Color3.fromRGB(255, 160, 206),
+    accentSurface = Color3.fromRGB(42, 22, 42),
+    onAccent = Color3.fromRGB(255, 255, 255),
+    cyan = Color3.fromRGB(124, 214, 236),
+    text = Color3.fromRGB(240, 242, 248),
+    muted = Color3.fromRGB(154, 158, 178),
+    dim = Color3.fromRGB(106, 110, 130),
+    green = Color3.fromRGB(110, 226, 168),
+    red = Color3.fromRGB(227, 90, 104),
+    gold = Color3.fromRGB(251, 205, 116),
 }
 local FONT = Enum.Font.GothamMedium
 local BOLD = Enum.Font.GothamBold
-local WIDTH, HEIGHT = 860, 600
+local WIDTH, HEIGHT = 880, 560
 
 local S = {
     disposed = false,
@@ -8249,20 +8250,39 @@ local function label(parent, text, rect, size, color, font, align)
     }, parent)
 end
 
+UI.applyXtGradient = function(obj, enabled)
+    local grad = obj:FindFirstChildOfClass("UIGradient")
+    if not grad then
+        grad = new("UIGradient", {
+            Color = ColorSequence.new(Color3.fromRGB(244, 106, 168), Color3.fromRGB(142, 106, 252)),
+            Rotation = 0,
+        }, obj)
+    end
+    grad.Enabled = enabled ~= false
+    return grad
+end
+
 local function button(parent, text, position, size, bg, textColor, textSize)
+    local useXtGrad = (bg == C.accentSurface or bg == C.purple)
+    local isDanger = (textColor == C.red)
+    local finalBg = useXtGrad and Color3.new(1, 1, 1) or (isDanger and C.red or (bg or C.raised))
+    local finalTxt = (useXtGrad or isDanger) and Color3.new(1, 1, 1) or (textColor or C.text)
     local b = new("TextButton", {
         AutoButtonColor = true,
-        BackgroundColor3 = bg or C.raised,
+        BackgroundColor3 = finalBg,
         BorderSizePixel = 0,
         Position = position,
         Size = size,
         Text = text,
-        TextColor3 = textColor or C.text,
+        TextColor3 = finalTxt,
         TextSize = textSize or 12,
         Font = BOLD,
         TextTruncate = Enum.TextTruncate.AtEnd,
     }, parent)
     corner(b, 8)
+    if useXtGrad then
+        UI.applyXtGradient(b, true)
+    end
     return b
 end
 
@@ -8649,96 +8669,99 @@ local main = new("Frame", {
     ClipsDescendants = true,
     Visible = false,
 }, root)
-corner(main, 16)
+corner(main, 12)
 stroke(main, C.border)
 local windowScale = new("UIScale", { Name = "WindowScale" }, main)
 
 local header = new("Frame", {
     Name = "TitleBar", BackgroundColor3 = C.header,
-    BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 68), Active = true,
+    BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 52), Active = true,
 }, main)
-corner(header, 16)
-new("Frame", {
-    BackgroundColor3 = C.header, BorderSizePixel = 0,
-    Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromScale(1, 0.5),
-}, header)
-local monogram = label(header, "BBP", { 15, 11, 0, 46, 0, 46 }, 14, C.onAccent, BOLD, Enum.TextXAlignment.Center)
+local monogram = label(header, "BBP", { 14, 9, 0, 34, 0, 34 }, 11, Color3.new(1, 1, 1), BOLD, Enum.TextXAlignment.Center)
 monogram.BackgroundTransparency = 0
-monogram.BackgroundColor3 = C.cyan
-corner(monogram, 23)
+monogram.BackgroundColor3 = Color3.new(1, 1, 1)
+UI.applyXtGradient(monogram, true)
+corner(monogram, 9)
 local brandLogo = new("ImageLabel", {
     Name = "BBPCenterLogo", BackgroundTransparency = 1, BorderSizePixel = 0,
     Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Fit,
 }, monogram)
-corner(brandLogo, 23)
-label(header, "BBP Center", { 72, 10, 0, 142, 0, 28 }, 22, C.text, BOLD)
-label(header, "Anime Adventures", { 73, 38, 0, 133, 0, 16 }, 11, C.muted, FONT)
+corner(brandLogo, 9)
+label(header, "Anime Adventures", { 58, 7, 0, 148, 0, 22 }, 15, C.text, BOLD)
+UI.breadcrumbLabel = label(header, "/  Main", { 206, 8, 0, 180, 0, 20 }, 13, C.muted, FONT)
+label(header, "BBP Center", { 58, 29, 0, 140, 0, 15 }, 10, C.dim, FONT)
 new("Frame", {
     BackgroundColor3 = C.border, BorderSizePixel = 0,
     Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1),
 }, header)
 
-UI.statusBadge = new("Frame", {
-    Name = "EngineStatus", BackgroundColor3 = C.raised, BorderSizePixel = 0,
-    Size = UDim2.fromOffset(126, 36),
-}, header)
-corner(UI.statusBadge, 9)
-UI.statusDot = new("Frame", {
-    BackgroundColor3 = C.dim, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(10, 14), Size = UDim2.fromOffset(8, 8),
-}, UI.statusBadge)
-corner(UI.statusDot, 4)
-UI.statusLabel = label(UI.statusBadge, "Idle", { 25, 0, 1, -31, 1, 0 }, 12, C.muted, BOLD)
-
+UI.clockLabel = label(header, "00:00:00", { 0, 8, 0, 175, 0, 18 }, 11, C.muted, FONT, Enum.TextXAlignment.Right)
+UI.clockLabel.Position = UDim2.new(1, -288, 0, 8)
 local yen = new("Frame", { BackgroundTransparency = 1 }, header)
-UI.yenLabel = label(yen, "¥ 0", { 0, 0, 1, 0, 0, 22 }, 15, C.text, BOLD)
-label(yen, "Available yen", { 0, 22, 1, 0, 0, 14 }, 10, C.muted)
-UI.minimizeButton = button(header, "−", UDim2.new(1, -84, 0, 16), UDim2.fromOffset(32, 36), C.raised, C.text, 19)
+UI.yenLabel = label(yen, "¥ 0", { 0, 0, 1, 0, 1, 0 }, 11, C.pink, BOLD, Enum.TextXAlignment.Right)
+
+UI.searchButton = button(header, "Q", UDim2.new(1, -104, 0, 11), UDim2.fromOffset(30, 30), C.raised, C.muted, 13)
+UI.searchButton.Name = "QuickSearch"
+stroke(UI.searchButton, C.border)
+UI.minimizeButton = button(header, "−", UDim2.new(1, -68, 0, 11), UDim2.fromOffset(28, 30), C.raised, C.muted, 17)
 UI.minimizeButton.Name = "Minimize"
-UI.hideButton = button(header, "×", UDim2.new(1, -46, 0, 16), UDim2.fromOffset(32, 36), C.raised, C.text, 19)
+stroke(UI.minimizeButton, C.border)
+UI.hideButton = button(header, "×", UDim2.new(1, -36, 0, 11), UDim2.fromOffset(28, 30), C.raised, C.muted, 17)
 UI.hideButton.Name = "HideHub"
+stroke(UI.hideButton, C.border)
 
 local body = new("Frame", { Name = "Workspace", BackgroundTransparency = 1, BorderSizePixel = 0 }, main)
 local sidebar = new("Frame", {
     Name = "Navigation", BackgroundColor3 = C.header, BorderSizePixel = 0,
 }, body)
-corner(sidebar, 12)
-stroke(sidebar)
+new("Frame", {
+    Name = "SidebarDivider", BackgroundColor3 = C.border, BorderSizePixel = 0,
+    Position = UDim2.new(1, -1, 0, 0), Size = UDim2.new(0, 1, 1, 0),
+}, sidebar)
 local tabScroll = new("ScrollingFrame", {
     Name = "TabScroll",
     BackgroundTransparency = 1, BorderSizePixel = 0,
     Position = UDim2.fromOffset(0, 0),
-    Size = UDim2.new(1, 0, 1, -30),
-    ScrollBarThickness = 3, ScrollBarImageColor3 = C.dim,
+    Size = UDim2.new(1, -1, 1, 0),
+    ScrollBarThickness = 2, ScrollBarImageColor3 = C.dim,
     ScrollingDirection = Enum.ScrollingDirection.Y,
     CanvasSize = UDim2.fromOffset(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
 }, sidebar)
-local keyboardHint = label(sidebar, "Right Ctrl to show or hide", { 14, 0, 1, -24, 0, 20 }, 10, C.dim)
-keyboardHint.AnchorPoint = Vector2.new(0, 1)
-keyboardHint.Position = UDim2.new(0, 14, 1, -10)
+local keyboardHint = label(sidebar, "", { 0, 0, 0, 0, 0, 0 }, 10, C.dim)
+keyboardHint.Visible = false
 
 local pane = new("Frame", {
-    Name = "ContentPane", BackgroundColor3 = C.header, BorderSizePixel = 0,
+    Name = "ContentPane", BackgroundColor3 = C.base, BorderSizePixel = 0,
     ClipsDescendants = true,
 }, body)
-corner(pane, 12)
-stroke(pane)
 
 local footer = new("Frame", {
     Name = "StatusBar", BackgroundColor3 = C.header, BorderSizePixel = 0,
-    AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 12, 1, -12),
+    AnchorPoint = Vector2.new(0, 1), Position = UDim2.new(0, 0, 1, 0),
 }, body)
-corner(footer, 9)
-stroke(footer)
+new("Frame", {
+    BackgroundColor3 = C.border, BorderSizePixel = 0,
+    Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 1),
+}, footer)
 
-UI.footerHint = label(footer, "Ready", { 11, 0, 1, -22, 1, 0 }, 12, C.muted)
+UI.footerHint = label(footer, "Status: Ready  ·  RightControl to hide", { 12, 0, 1, -170, 1, 0 }, 11, C.muted)
 UI.footerHint.Name = "Feedback"
-UI.footerHint.TextWrapped = true
 
-UI.pill = button(root, "Open BBP Center", UDim2.new(0.5, -68, 0, 12), UDim2.fromOffset(136, 40), C.purple, C.onAccent, 12)
+UI.statusBadge = new("Frame", {
+    Name = "EngineStatus", BackgroundTransparency = 1, BorderSizePixel = 0,
+    Position = UDim2.new(1, -156, 0, 3), Size = UDim2.fromOffset(146, 22),
+}, footer)
+UI.statusDot = new("Frame", {
+    BackgroundColor3 = C.dim, BorderSizePixel = 0,
+    Position = UDim2.fromOffset(6, 7), Size = UDim2.fromOffset(7, 7),
+}, UI.statusBadge)
+corner(UI.statusDot, 4)
+UI.statusLabel = label(UI.statusBadge, "Idle", { 18, 0, 1, -22, 1, 0 }, 11, C.muted, BOLD, Enum.TextXAlignment.Right)
+
+UI.pill = button(root, "Open BBP Center", UDim2.new(0.5, -68, 0, 12), UDim2.fromOffset(136, 38), C.purple, C.onAccent, 12)
 UI.pill.Name = "OpenHub"
 UI.pill.Visible = false
-stroke(UI.pill, C.focus)
+stroke(UI.pill, C.pink, 1, 0.35)
 local pillScale = new("UIScale", { Name = "LauncherScale" }, UI.pill)
 
 -- Floating Searchable Dropdown Overlay (rendered on ScreenGui root to avoid clipping)
@@ -9448,19 +9471,21 @@ local function openDropdown(config)
 end
 
 local tabTitles = {
-    "Lobby & Join", "Placement", "Match & Buffs", "Unit Slots",
-    "Summer Events", "Misty & Dungeon", "Progression", "Macro & Setups", "Misc & Visual", "Settings",
+    "Main", "Summer Event", "Misty & Dungeon",
+    "Auto Play", "Match & Skills", "Unit Settings", "Macro & Setups",
+    "Progression",
+    "Misc & Visual", "Settings",
 }
-local compactTitles = { "Lobby", "Place", "Match", "Units", "Summer", "Events", "Prog", "Macro", "Misc", "Config" }
+local compactTitles = { "Main", "Summer", "Events", "Play", "Skills", "Units", "Macro", "Prog", "Misc", "Config" }
 local tabButtons, tabPages = {}, {}
-local pagePosition = UDim2.fromOffset(4, 4)
+local pagePosition = UDim2.fromOffset(6, 4)
 local tabFade = new("Frame", {
-    Name = "TabFade", BackgroundColor3 = C.header, BackgroundTransparency = 1,
-    BorderSizePixel = 0, Position = pagePosition, Size = UDim2.new(1, -8, 1, -8),
+    Name = "TabFade", BackgroundColor3 = C.base, BackgroundTransparency = 1,
+    BorderSizePixel = 0, Position = pagePosition, Size = UDim2.new(1, -12, 1, -8),
     Interactable = false, ZIndex = 3,
 }, pane)
 local tabIndicator = new("Frame", {
-    Name = "SelectedIndicator", BackgroundColor3 = C.purple, BorderSizePixel = 0, ZIndex = 2,
+    Name = "SelectedIndicator", BackgroundColor3 = C.pink, BorderSizePixel = 0, ZIndex = 3,
 }, tabScroll)
 corner(tabIndicator, 2)
 
@@ -9484,24 +9509,66 @@ local function newTabScroll(parent, name, position, size, visible)
     return scroll
 end
 
-local tabIcons = { "lobby", "grid", "bolt", "layers", "sun", "bolt", "layers", "grid", "lobby", "sliders" }
+local tabIcons = { "lobby", "sun", "bolt", "grid", "bolt", "layers", "grid", "layers", "lobby", "sliders" }
 local tabBadgeRefs = {}
-for i, title in ipairs(tabTitles) do
-    local b = button(tabScroll, title, UDim2.fromOffset(0, 0), UDim2.fromOffset(0, 0),
-        i == 1 and C.accentSurface or C.header, i == 1 and C.purple or C.muted, 12)
-    b.Name = "Navigate" .. i
-    b.LayoutOrder = i
-    tabButtons[i] = b
-    new("UIPadding", {}, b)
-    local iconBadge = makeVectorIcon(b, tabIcons[i] or "lobby", i == 1 and C.purple or C.cyan)
-    iconBadge.AnchorPoint = Vector2.new(0, 0.5)
-    iconBadge.Position = UDim2.new(0, -26, 0.5, 0)
-    tabBadgeRefs[i] = iconBadge
+UI.tabSectionHeaders = {}
+UI.tabCountBadges = {}
+UI.tabYPositions = {}
+do
+    local sections = { [1] = "FARM", [4] = "PLAY", [8] = "UPGRADE", [9] = "SYSTEM" }
+    local yCursor = 8
+    for i, title in ipairs(tabTitles) do
+        if sections[i] then
+            if i > 1 then yCursor += 8 end
+            local secLbl = label(tabScroll, sections[i], { 16, yCursor, 1, -24, 0, 16 }, 10, C.dim, BOLD)
+            secLbl.Name = "Section_" .. sections[i]
+            UI.tabSectionHeaders[i] = secLbl
+            yCursor += 20
+        end
+        UI.tabYPositions[i] = yCursor
+        local b = new("TextButton", {
+            Name = "Navigate" .. i,
+            AutoButtonColor = false,
+            BackgroundColor3 = i == 1 and C.accentSurface or C.header,
+            BackgroundTransparency = i == 1 and 0 or 1,
+            BorderSizePixel = 0,
+            Position = UDim2.fromOffset(8, yCursor),
+            Size = UDim2.new(1, -16, 0, 34),
+            Text = title,
+            TextColor3 = i == 1 and C.text or C.muted,
+            TextSize = 12,
+            Font = i == 1 and BOLD or FONT,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, tabScroll)
+        corner(b, 8)
+        tabButtons[i] = b
+        new("UIPadding", { PaddingLeft = UDim.new(0, 34), PaddingRight = UDim.new(0, 30) }, b)
+        local iconBadge = makeVectorIcon(b, tabIcons[i] or "lobby", i == 1 and C.pink or C.muted)
+        iconBadge.Size = UDim2.fromOffset(16, 16)
+        iconBadge.AnchorPoint = Vector2.new(0, 0.5)
+        iconBadge.Position = UDim2.new(0, -24, 0.5, 0)
+        tabBadgeRefs[i] = iconBadge
 
-    tabPages[i] = new("Frame", {
-        Name = "Tab" .. i, BackgroundTransparency = 1, Position = pagePosition,
-        Size = UDim2.new(1, -8, 1, -8), ClipsDescendants = true, Visible = i == 1,
-    }, pane)
+        local cntBg = new("Frame", {
+            Name = "ActiveCount",
+            BackgroundColor3 = Color3.fromRGB(58, 26, 52),
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(1, 0.5),
+            Position = UDim2.new(1, 22, 0.5, 0),
+            Size = UDim2.fromOffset(20, 18),
+            Visible = false,
+        }, b)
+        corner(cntBg, 5)
+        local cntLbl = label(cntBg, "0", { 0, 0, 1, 0, 1, 0 }, 10, C.focus, BOLD, Enum.TextXAlignment.Center)
+        UI.tabCountBadges[i] = { frame = cntBg, label = cntLbl }
+
+        tabPages[i] = new("Frame", {
+            Name = "Tab" .. i, BackgroundTransparency = 1, Position = pagePosition,
+            Size = UDim2.new(1, -12, 1, -8), ClipsDescendants = true, Visible = i == 1,
+        }, pane)
+        yCursor += 37
+    end
 end
 
 local function clampWindowPosition(x, y, width, height)
@@ -9516,12 +9583,13 @@ end
 local function positionTabIndicator(animated)
     local horizontal = S.horizontalTabs
     local index = S.currentTab
+    local yPos = (UI.tabYPositions and UI.tabYPositions[index]) or (8 + (index - 1) * 37)
     local position = horizontal and UDim2.new((index - 0.5) / #tabTitles, 0, 0, 40)
-        or UDim2.fromOffset(14, 15 + (index - 1) * 41)
+        or UDim2.fromOffset(8, yPos + 7)
     tabIndicator.AnchorPoint = horizontal and Vector2.new(0.5, 0) or Vector2.zero
     tabIndicator.Size = horizontal and UDim2.new(0.5 / #tabTitles, -4, 0, 2) or UDim2.fromOffset(3, 20)
     if animated then
-        animate(tabIndicator, { Position = position }, 0.28, nil, Enum.EasingDirection.InOut)
+        animate(tabIndicator, { Position = position }, 0.22, nil, Enum.EasingDirection.InOut)
     else
         cancelAnimation(tabIndicator)
         tabIndicator.Position = position
@@ -9534,8 +9602,8 @@ local function layoutWindow(animated)
     local height = math.max(1, math.min(HEIGHT, viewport.Y - 20))
     local stackMetrics = width < 660
     local horizontalTabs = stackMetrics or height < 420
-    local headerHeight = stackMetrics and 104 or 68
-    local footerHeight = 32
+    local headerHeight = 52
+    local footerHeight = 28
     local windowHeight = S.minimized and headerHeight or height
     local windowSize = UDim2.fromOffset(width, windowHeight)
     local position = UDim2.new(0.5, 0, 0.5, -height / 2)
@@ -9546,7 +9614,7 @@ local function layoutWindow(animated)
     if animated then
         body.Visible = true
         body.Interactable = not S.minimized
-        animate(main, { Size = windowSize, Position = position }, 0.32, function()
+        animate(main, { Size = windowSize, Position = position }, 0.28, function()
             body.Visible = not S.minimized
         end, Enum.EasingDirection.InOut)
     else
@@ -9561,33 +9629,41 @@ local function layoutWindow(animated)
     body.Position = UDim2.fromOffset(0, headerHeight)
     body.Size = UDim2.new(1, 0, 0, math.max(0, height - headerHeight))
 
-    UI.statusBadge.Position = stackMetrics and UDim2.fromOffset(16, 60) or UDim2.new(1, -344, 0, 16)
-    UI.statusBadge.Size = UDim2.fromOffset(126, 36)
-    yen.Position = stackMetrics and UDim2.fromOffset(157, 60) or UDim2.new(1, -190, 0, 16)
-    yen.Size = UDim2.fromOffset(88, 36)
+    UI.clockLabel.Visible = not stackMetrics
+    yen.Position = UDim2.new(1, -288, 0, 27)
+    yen.Size = UDim2.fromOffset(175, 16)
+    yen.Visible = not stackMetrics
 
-    sidebar.Position = UDim2.fromOffset(12, 12)
-    sidebar.Size = horizontalTabs and UDim2.new(1, -24, 0, 48) or UDim2.new(0, 168, 1, -footerHeight - 34)
-    tabScroll.Size = horizontalTabs and UDim2.fromScale(1, 1) or UDim2.new(1, 0, 1, -30)
+    local sideW = 178
+    sidebar.Position = UDim2.fromOffset(0, 0)
+    sidebar.Size = horizontalTabs and UDim2.new(1, 0, 0, 44) or UDim2.new(0, sideW, 1, -footerHeight)
+    tabScroll.Size = horizontalTabs and UDim2.fromScale(1, 1) or UDim2.new(1, -1, 1, 0)
     tabScroll.ScrollingDirection = horizontalTabs and Enum.ScrollingDirection.X or Enum.ScrollingDirection.Y
-    pane.Position = horizontalTabs and UDim2.fromOffset(12, 70) or UDim2.fromOffset(192, 12)
-    pane.Size = horizontalTabs and UDim2.new(1, -24, 1, -footerHeight - 92) or UDim2.new(1, -204, 1, -footerHeight - 34)
-    keyboardHint.Visible = not horizontalTabs and height >= 455
+    pane.Position = horizontalTabs and UDim2.fromOffset(0, 44) or UDim2.fromOffset(sideW, 0)
+    pane.Size = horizontalTabs and UDim2.new(1, 0, 1, -footerHeight - 44) or UDim2.new(1, -sideW, 1, -footerHeight)
+    for _, secLbl in pairs(UI.tabSectionHeaders or {}) do
+        secLbl.Visible = not horizontalTabs
+    end
     for i, b in ipairs(tabButtons) do
         b.Text = stackMetrics and compactTitles[i] or tabTitles[i]
         b.TextSize = stackMetrics and 11 or 12
         b.TextXAlignment = horizontalTabs and Enum.TextXAlignment.Center or Enum.TextXAlignment.Left
-        b.UIPadding.PaddingLeft = UDim.new(0, horizontalTabs and 0 or 38)
+        b.UIPadding.PaddingLeft = UDim.new(0, horizontalTabs and 0 or 34)
+        b.UIPadding.PaddingRight = UDim.new(0, horizontalTabs and 0 or 30)
         if tabBadgeRefs[i] then
             tabBadgeRefs[i].Visible = not horizontalTabs
         end
-        b.Position = horizontalTabs and UDim2.new((i - 1) / #tabButtons, 4, 0, 4)
-            or UDim2.fromOffset(8, 6 + (i - 1) * 41)
-        b.Size = horizontalTabs and UDim2.new(1 / #tabButtons, -8, 0, 40) or UDim2.new(1, -16, 0, 38)
+        if horizontalTabs then
+            b.Position = UDim2.new((i - 1) / #tabButtons, 3, 0, 4)
+            b.Size = UDim2.new(1 / #tabButtons, -6, 0, 36)
+        else
+            b.Position = UDim2.fromOffset(8, UI.tabYPositions[i] or (8 + (i - 1) * 37))
+            b.Size = UDim2.new(1, -16, 0, 34)
+        end
     end
     positionTabIndicator(false)
 
-    footer.Size = UDim2.new(1, -24, 0, footerHeight)
+    footer.Size = UDim2.new(1, 0, 0, footerHeight)
 end
 
 layoutWindow()
@@ -9607,7 +9683,7 @@ end
 
 local function showMessage(s)
     restoreUiCapability()
-    UI.footerHint.Text = tostring(s)
+    UI.footerHint.Text = "Status: " .. tostring(s) .. "  ·  RightControl to hide"
 end
 
 local function shouldPlaceEngineRun()
@@ -9861,8 +9937,37 @@ local function repaintSlotPaths()
     end
 end
 
+UI.refreshTabCounts = function()
+    local function countTrue(tbl, keys)
+        local n = 0
+        if type(tbl) ~= "table" then return 0 end
+        for _, k in ipairs(keys) do
+            if tbl[k] == true then n += 1 end
+        end
+        return n
+    end
+    local counts = {
+        [1] = countTrue(mainCfg, { "AutoJoin", "AutoStartLobby", "AutoJoinOtherPortals", "AutoDeletePortals", "AutoClaimClearRewards", "AutoReplay", "AutoNextStory", "AutoNextRoom", "AutoNextPortal", "AutoLeave" }),
+        [2] = countTrue(summerCfg, { "AutoJoinSummerHunt", "AutoClaimMapBoard", "AutoEventQuests", "LeaveIfLowLevelPlayer", "LeaveIfFewPlayers", "AutoBuyTravelingMerchant", "AutoPickCards", "BestForEventCurrency", "AutoDeleteCharms" }),
+        [3] = countTrue(eventsCfg, { "AutoJoinMistyVillage", "AutoMistyQuests", "AutoJoinEventTower", "AutoNextEventFloor", "AutoBuyDefenses", "AutoPlaceDefenses", "AutoRepairDefenses", "AutoPutScarletOre", "AutoCollectSwords", "AutoUpgradeForge", "AutoUpgradeSwordsmith", "AutoDungeon", "AutoFarmKeys", "AutoCursedWomb" }),
+        [4] = countTrue(placeCfg, { "AutoPlace", "AutoUpgrade", "UpgradeFarmsFirst", "SmartFarmUpgrade", "AttackLeakedEnemies", "PlaceAnywhere", "AutoUseAbilities", "AntiPunishments", "ShowNextPlacement", "ShowPlaceArea" }),
+        [5] = countTrue(placeCfg, { "AutoStart", "AutoSkip", "AutoCommander", "AutoWindsong", "AutoElfy", "AutoSellFarmsAtWave", "AutoSellAllAtWave" }) + countTrue(mainCfg, { "VoteLoseAtWave", "AutoLeaveAtWave" }),
+        [6] = 0,
+        [7] = countTrue(extrasCfg, { "PlayMacro", "WorksOnAnyMap", "AutoEquipMacroUnits" }),
+        [8] = countTrue(extrasCfg, { "AutoRelics", "AutoEvolve", "AutoWorthiness", "BackToLobbyOnDailyReset", "AutoTeamSwap" }),
+        [9] = countTrue(miscCfg, { "AutoTakeMissions", "AutoTakeNpcDaily", "AutoClaimQuests", "AutoClaimBattlepass", "AutoClaimDailyReward", "AutoClaimLevelRewards", "AutoRedeemAllCodes", "AutoBuyGoldShop", "AutoSummon", "HideSummonPopup", "AutoSellUnits", "AntiAFK", "AutoReconnect", "LowGraphics", "HideOtherPlayers", "HideUnitsEffects", "DeleteMap", "BlackScreen" }),
+        [10] = (webhookCfg.Enabled == true and 1 or 0) + (metaCfg.AutoLoadTeleport == true and 1 or 0),
+    }
+    for i, badge in pairs(UI.tabCountBadges or {}) do
+        local c = counts[i] or 0
+        badge.frame.Visible = (c > 0) and (not S.horizontalTabs)
+        badge.label.Text = tostring(c)
+    end
+end
+
 local function onConfigCommit()
     syncEnginesLive()
+    if UI.refreshTabCounts then pcall(UI.refreshTabCounts) end
     scheduleAutoSave()
 end
 
@@ -9870,6 +9975,7 @@ local function repaintAll()
     for _, fn in ipairs(repainters) do
         pcall(fn)
     end
+    if UI.refreshTabCounts then pcall(UI.refreshTabCounts) end
 end
 
 -- Gesture Handling (Window Drag + Sliders)
@@ -10004,46 +10110,42 @@ local function switchIndicator(parent, position, accent)
     local indicator = new("Frame", {
         BackgroundTransparency = 1,
         Position = position,
-        Size = UDim2.fromOffset(80, 24),
+        Size = UDim2.fromOffset(42, 22),
     }, parent)
-    local status = label(indicator, "", { 0, 0, 0, 30, 0, 24 }, 10, C.muted, BOLD)
     local track = new("Frame", {
-        BackgroundColor3 = C.border,
+        BackgroundColor3 = Color3.fromRGB(35, 36, 54),
         BorderSizePixel = 0,
-        Position = UDim2.fromOffset(32, 0),
-        Size = UDim2.fromOffset(48, 24),
+        Position = UDim2.fromOffset(0, 0),
+        Size = UDim2.fromOffset(42, 22),
     }, indicator)
     corner(track, 20)
-    local halo = stroke(track, accent, 1, 1)
+    local grad = UI.applyXtGradient(track, false)
+    local halo = stroke(track, Color3.fromRGB(54, 56, 82), 1, 0)
     local dot = new("Frame", {
-        BackgroundColor3 = C.muted,
+        BackgroundColor3 = Color3.fromRGB(145, 150, 180),
         BorderSizePixel = 0,
         AnchorPoint = Vector2.new(0.5, 0.5),
         Size = UDim2.fromOffset(16, 16),
-        Position = UDim2.fromOffset(12, 12),
+        Position = UDim2.fromOffset(11, 11),
     }, track)
     corner(dot, 10)
     local lastState
     return function(on, animated)
         if lastState == on then return end
         lastState = on
-        status.Text = on and "ON" or "OFF"
-        local textColor = on and accent or C.muted
-        local fillColor = on and accent or C.border
-        local dotColor = on and C.onAccent or C.muted
-        local dotPosition = UDim2.fromOffset(on and 36 or 12, 12)
-        local haloFade = on and 0.6 or 1
+        grad.Enabled = on
+        local fillColor = on and Color3.new(1, 1, 1) or Color3.fromRGB(35, 36, 54)
+        local dotColor = on and Color3.new(1, 1, 1) or Color3.fromRGB(145, 150, 180)
+        local dotPosition = UDim2.fromOffset(on and 31 or 11, 11)
+        local haloFade = on and 1 or 0
         if animated then
-            animate(status, { TextColor3 = textColor }, 0.19)
-            animate(track, { BackgroundColor3 = fillColor }, 0.20)
-            animate(halo, { Transparency = haloFade }, 0.23)
-            animate(dot, { BackgroundColor3 = dotColor, Position = dotPosition }, 0.25)
+            animate(track, { BackgroundColor3 = fillColor }, 0.18)
+            animate(halo, { Transparency = haloFade }, 0.18)
+            animate(dot, { BackgroundColor3 = dotColor, Position = dotPosition }, 0.20)
         else
-            cancelAnimation(status)
             cancelAnimation(track)
             cancelAnimation(halo)
             cancelAnimation(dot)
-            status.TextColor3 = textColor
             track.BackgroundColor3 = fillColor
             halo.Transparency = haloFade
             dot.BackgroundColor3 = dotColor
@@ -10063,36 +10165,46 @@ local function makeToggle(parent, title, description, read, write, opts)
         BackgroundColor3 = C.raised,
         BackgroundTransparency = compact and 1 or 0,
         BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, compact and 42 or 64),
+        Size = UDim2.new(1, -2, 0, compact and 38 or 54),
         Text = title,
         TextTransparency = 1,
     }, parent)
-    corner(row, 10)
+    corner(row, 8)
     local outline = stroke(row, C.border, 1, compact and 1 or 0)
-    local copyX = compact and 6 or 14
-    local copyY = compact and (hasDescription and 5 or 12) or 9
+    if compact then
+        new("Frame", {
+            Name = "Hairline",
+            BackgroundColor3 = Color3.fromRGB(28, 28, 42),
+            BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0, 1),
+            Position = UDim2.new(0, 4, 1, 0),
+            Size = UDim2.new(1, -8, 0, 1),
+        }, row)
+    end
+    local copyX = compact and 6 or 12
+    local copyY = compact and (hasDescription and 5 or 10) or 8
     local copy = new("Frame", {
         AutomaticSize = Enum.AutomaticSize.Y,
         BackgroundTransparency = 1,
         Position = UDim2.fromOffset(copyX, copyY),
-        Size = UDim2.new(1, compact and -100 or -112, 0, 0),
+        Size = UDim2.new(1, compact and -60 or -68, 0, 0),
     }, row)
-    new("UIPadding", { PaddingBottom = UDim.new(0, compact and copyY or 9) }, copy)
-    new("UIListLayout", { Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder }, copy)
-    local heading = label(copy, title, { 0, 0, 1, 0, 0, 18 }, 13, C.text, BOLD)
+    new("UIPadding", { PaddingBottom = UDim.new(0, compact and copyY or 8) }, copy)
+    new("UIListLayout", { Padding = UDim.new(0, 1), SortOrder = Enum.SortOrder.LayoutOrder }, copy)
+    local heading = label(copy, title, { 0, 0, 1, 0, 0, 18 }, 13, C.text, FONT)
     heading.AutomaticSize = Enum.AutomaticSize.Y
     heading.TextWrapped = true
     heading.TextTruncate = Enum.TextTruncate.None
     heading.TextYAlignment = Enum.TextYAlignment.Top
     if hasDescription then
-        local note = label(copy, description, { 0, 0, 1, 0, 0, 15 }, 11, C.muted)
+        local note = label(copy, description, { 0, 0, 1, 0, 0, 14 }, 10, C.dim)
         note.LayoutOrder = 1
         note.AutomaticSize = Enum.AutomaticSize.Y
         note.TextWrapped = true
         note.TextTruncate = Enum.TextTruncate.None
         note.TextYAlignment = Enum.TextYAlignment.Top
     end
-    local paintSwitch = switchIndicator(row, UDim2.new(1, compact and -86 or -94, 0.5, -12), opts.accent or C.purple)
+    local paintSwitch = switchIndicator(row, UDim2.new(1, compact and -48 or -54, 0.5, -11), opts.accent or C.pink)
     local function repaint(animated)
         paintSwitch(read() == true, animated)
     end
@@ -10126,10 +10238,11 @@ local function makeSlider(parent, title, lo, hi, step, read, write, formatValue,
     }, card)
     corner(back, 8)
     local fill = new("Frame", {
-        BackgroundColor3 = opts.accent or C.purple, BorderSizePixel = 0,
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
         Size = UDim2.fromScale(0, 1),
     }, back)
     corner(fill, 8)
+    UI.applyXtGradient(fill, true)
     local thumb = new("Frame", {
         BackgroundColor3 = C.text, BorderSizePixel = 0,
         AnchorPoint = Vector2.new(0.5, 0.5),
@@ -10432,8 +10545,9 @@ local function makeSegmentedCard(parent, title, subtitle, options, getSelected, 
             TextTruncate = Enum.TextTruncate.AtEnd,
         }, rail)
         corner(segBtn, 6)
-        local segStroke = stroke(segBtn, C.purple, 1, 1)
-        segmentButtons[idx] = { value = optValue, button = segBtn, outline = segStroke, hovered = false }
+        local segStroke = stroke(segBtn, C.pink, 1, 1)
+        local segGrad = UI.applyXtGradient(segBtn, false)
+        segmentButtons[idx] = { value = optValue, button = segBtn, outline = segStroke, grad = segGrad, hovered = false }
 
         addConnection(segBtn.MouseEnter, function()
             segmentButtons[idx].hovered = true
@@ -10456,12 +10570,13 @@ local function makeSegmentedCard(parent, title, subtitle, options, getSelected, 
             for _, entry in ipairs(segmentButtons) do
                 local active = entry.value == getSelected()
                 entry.button.Font = active and BOLD or FONT
+                entry.grad.Enabled = active
                 animate(entry.button, {
-                    BackgroundColor3 = active and C.accentSurface or C.raised,
+                    BackgroundColor3 = active and Color3.new(1, 1, 1) or C.raised,
                     BackgroundTransparency = active and 0 or (entry.hovered and 0 or 1),
-                    TextColor3 = active and C.focus or C.muted,
+                    TextColor3 = active and Color3.new(1, 1, 1) or C.muted,
                 }, 0.16)
-                animate(entry.outline, { Transparency = active and 0.45 or 1 }, 0.16)
+                animate(entry.outline, { Transparency = 1 }, 0.16)
             end
         end)
     end
@@ -10471,10 +10586,11 @@ local function makeSegmentedCard(parent, title, subtitle, options, getSelected, 
         for _, entry in ipairs(segmentButtons) do
             local active = entry.value == current
             entry.button.Font = active and BOLD or FONT
-            entry.button.BackgroundColor3 = active and C.accentSurface or C.raised
+            entry.grad.Enabled = active
+            entry.button.BackgroundColor3 = active and Color3.new(1, 1, 1) or C.raised
             entry.button.BackgroundTransparency = active and 0 or (entry.hovered and 0 or 1)
-            entry.button.TextColor3 = active and C.focus or C.muted
-            entry.outline.Transparency = active and 0.45 or 1
+            entry.button.TextColor3 = active and Color3.new(1, 1, 1) or C.muted
+            entry.outline.Transparency = 1
         end
     end
     paint()
@@ -10717,23 +10833,36 @@ end
 local function makeSectionPages(parent, names)
     local bar = new("Frame", {
         Name = "SectionNavigation", BackgroundColor3 = C.card, BorderSizePixel = 0,
-        Position = UDim2.fromOffset(8, 7), Size = UDim2.new(1, -16, 0, 44),
+        Position = UDim2.fromOffset(6, 6), Size = UDim2.new(1, -12, 0, 38),
     }, parent)
     corner(bar, 10)
     stroke(bar)
 
-    local position = UDim2.fromOffset(0, 54)
-    local buttons, pages = {}, {}
+    local position = UDim2.fromOffset(0, 48)
+    local buttons, grads, pages = {}, {}, {}
     local current = 1
 
     for i, name in ipairs(names) do
         local selected = i == current
-        local tab = button(bar, name, UDim2.new((i - 1) / #names, 4, 0, 4), UDim2.new(1 / #names, -8, 1, -8),
-            selected and C.accentSurface or C.card, selected and C.purple or C.muted, 13)
-        tab.Name = name .. "Tab"
+        local tab = new("TextButton", {
+            Name = name .. "Tab",
+            AutoButtonColor = false,
+            BackgroundColor3 = selected and Color3.new(1, 1, 1) or C.card,
+            BackgroundTransparency = selected and 0 or 1,
+            BorderSizePixel = 0,
+            Position = UDim2.new((i - 1) / #names, 3, 0, 3),
+            Size = UDim2.new(1 / #names, -6, 1, -6),
+            Text = name,
+            TextColor3 = selected and Color3.new(1, 1, 1) or C.muted,
+            TextSize = 12,
+            Font = selected and BOLD or FONT,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, bar)
+        corner(tab, 8)
+        grads[i] = UI.applyXtGradient(tab, selected)
         addButtonFeedback(tab)
         buttons[i] = tab
-        pages[i] = newTabScroll(parent, name, position, UDim2.new(1, 0, 1, -54), selected)
+        pages[i] = newTabScroll(parent, name, position, UDim2.new(1, 0, 1, -48), selected)
 
         addConnection(tab.Activated, function()
             if current == i then return end
@@ -10745,11 +10874,15 @@ local function makeSectionPages(parent, names)
             outgoing.Visible = false
             cancelAnimation(outgoing)
             outgoing.Position = position
-            incoming.Position = position + UDim2.fromOffset(i > previous and 15 or -15, 0)
+            incoming.Position = position + UDim2.fromOffset(i > previous and 12 or -12, 0)
             incoming.Visible = true
-            animate(incoming, { Position = position }, 0.22)
-            animate(buttons[previous], { BackgroundColor3 = C.card, TextColor3 = C.muted }, 0.20)
-            animate(tab, { BackgroundColor3 = C.accentSurface, TextColor3 = C.purple }, 0.20)
+            animate(incoming, { Position = position }, 0.18)
+            grads[previous].Enabled = false
+            buttons[previous].Font = FONT
+            animate(buttons[previous], { BackgroundColor3 = C.card, BackgroundTransparency = 1, TextColor3 = C.muted }, 0.16)
+            grads[i].Enabled = true
+            tab.Font = BOLD
+            animate(tab, { BackgroundColor3 = Color3.new(1, 1, 1), BackgroundTransparency = 0, TextColor3 = Color3.new(1, 1, 1) }, 0.16)
         end)
     end
 
@@ -10763,24 +10896,24 @@ local function makeSectionPages(parent, names)
         local railRows = math.ceil(#names / railColumns)
         local scrollSize
         if sideRail then
-            bar.Size = UDim2.new(0, 92, 1, -14)
-            position = UDim2.fromOffset(104, 0)
-            scrollSize = UDim2.new(1, -104, 1, 0)
+            bar.Size = UDim2.new(0, 92, 1, -12)
+            position = UDim2.fromOffset(102, 0)
+            scrollSize = UDim2.new(1, -102, 1, 0)
         else
-            bar.Size = UDim2.new(1, -16, 0, 44)
-            position = UDim2.fromOffset(0, 54)
-            scrollSize = UDim2.new(1, 0, 1, -54)
+            bar.Size = UDim2.new(1, -12, 0, 38)
+            position = UDim2.fromOffset(0, 48)
+            scrollSize = UDim2.new(1, 0, 1, -48)
         end
         for i, tab in ipairs(buttons) do
             local fraction = (i - 1) / #names
             if sideRail then
                 local column = (i - 1) % railColumns
                 local row = math.floor((i - 1) / railColumns)
-                tab.Position = UDim2.new(column / railColumns, 4, row / railRows, 4)
-                tab.Size = UDim2.new(1 / railColumns, -8, 1 / railRows, -8)
+                tab.Position = UDim2.new(column / railColumns, 3, row / railRows, 3)
+                tab.Size = UDim2.new(1 / railColumns, -6, 1 / railRows, -6)
             else
-                tab.Position = UDim2.new(fraction, 4, 0, 4)
-                tab.Size = UDim2.new(1 / #names, -8, 1, -8)
+                tab.Position = UDim2.new(fraction, 3, 0, 3)
+                tab.Size = UDim2.new(1 / #names, -6, 1, -6)
             end
             local scroll = pages[i]
             cancelAnimation(scroll)
@@ -10858,7 +10991,7 @@ local function makeGroup(parent, name, title, iconKind)
     local headerRow = new("Frame", {
         Name = "GroupHeader", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 23), LayoutOrder = -2,
     }, group)
-    local badge = makeVectorIcon(headerRow, iconKind or inferGroupIcon(name, title), C.purple)
+    local badge = makeVectorIcon(headerRow, iconKind or inferGroupIcon(name, title), C.pink)
     badge.Size = UDim2.fromOffset(18, 18)
     badge.Position = UDim2.fromOffset(0, 2)
     local heading = label(headerRow, title, { 25, 0, 1, -25, 1, 0 }, 14, C.text, BOLD)
@@ -11152,7 +11285,7 @@ end
 -- TAB 2: PLACEMENT
 -- ============================================================================
 local function buildPlacementTab()
-    local layout, rules, spotsPage = makeSectionPages(tabPages[2], { "Layout", "Rules", "Lanes & Spots" })
+    local layout, rules, spotsPage = makeSectionPages(tabPages[4], { "Auto Play", "Rules", "Lanes & Spots" })
     local layoutLeft, layoutRight = makeColumns(layout)
     local area = makeGroup(layoutLeft, "PlacementArea", "Placement area")
     local visuals = makeGroup(layoutLeft, "PlacementVisuals", "Visuals")
@@ -11464,7 +11597,7 @@ end
 -- TAB 3: MATCH, BUFFS & UPGRADE
 -- ============================================================================
 local function buildMatchTab()
-    local waves, upgrades, buffs = makeSectionPages(tabPages[3], { "Waves", "Upgrades", "Buffs" })
+    local waves, upgrades, buffs = makeSectionPages(tabPages[5], { "Waves", "Upgrades", "Unit Skills" })
 
     local function placeToggle(parent, title, detail, key, accent)
         makeToggle(parent, title, detail,
@@ -11656,7 +11789,7 @@ local function readEquipped()
 end
 
 local function buildSlotsTab()
-    local pages = { makeSectionPages(tabPages[4], { "1", "2", "3", "4", "5", "6" }) }
+    local pages = { makeSectionPages(tabPages[6], { "1", "2", "3", "4", "5", "6" }) }
 
     for slot, page in ipairs(pages) do
         local loadoutStatus = new("Frame", {
@@ -12361,7 +12494,7 @@ end
 -- TAB 5: SUMMER EVENTS
 -- ============================================================================
 local function buildSummerTab()
-    local huntPage, leaveShopPage, cardsPage, charmsPage = makeSectionPages(tabPages[5], {
+    local huntPage, leaveShopPage, cardsPage, charmsPage = makeSectionPages(tabPages[2], {
         "Summer Hunt", "Leave & Shop", "Cards", "Charms",
     })
     local compact = { compact = true }
@@ -12779,7 +12912,7 @@ end
 -- TAB 6: MISTY & DUNGEON (EVENTS)
 -- ============================================================================
 local function buildEventsTab()
-    local mistyPage, dungeonPage, wombPage = makeSectionPages(tabPages[6], {
+    local mistyPage, dungeonPage, wombPage = makeSectionPages(tabPages[3], {
         "Misty Village", "Dungeon", "Cursed Womb",
     })
     local compact = { compact = true }
@@ -12964,7 +13097,7 @@ end
 -- TAB 7: PROGRESSION (RELICS, EVOLVE, WORTHINESS, PRIORITY & TEAMS)
 -- ============================================================================
 local function buildProgressionTab()
-    local relicPage, worthPage, prioPage = makeSectionPages(tabPages[7], {
+    local relicPage, worthPage, prioPage = makeSectionPages(tabPages[8], {
         "Relics & Evolve", "Worthiness", "Priority & Teams",
     })
     local compact = { compact = true }
@@ -13153,7 +13286,7 @@ end
 -- TAB 8: MACRO & SETUPS
 -- ============================================================================
 local function buildMacroTab()
-    local macroPage, setupsPage = makeSectionPages(tabPages[8], { "Macro", "Setups" })
+    local macroPage, setupsPage = makeSectionPages(tabPages[7], { "Macro", "Setups" })
 
     local function exToggle(parent, title, description, key, accent)
         return makeToggle(parent, title, description,
@@ -13534,34 +13667,75 @@ local function selectTab(which)
     closeDropdown(true)
     local previous = S.currentTab
     S.currentTab = which
+    if UI.breadcrumbLabel then
+        UI.breadcrumbLabel.Text = "/  " .. tostring(tabTitles[which] or "")
+    end
     if previous ~= which then
         local outgoing, incoming = tabPages[previous], tabPages[which]
         outgoing.Visible = false
         cancelAnimation(outgoing)
         outgoing.Position = pagePosition
 
-        local offset = which > previous and 26 or -26
+        local offset = which > previous and 18 or -18
         incoming.Position = pagePosition + UDim2.fromOffset(offset, 0)
         incoming.Visible = true
-        animate(incoming, { Position = pagePosition }, 0.28)
+        animate(incoming, { Position = pagePosition }, 0.22)
         cancelAnimation(tabFade)
-        tabFade.BackgroundTransparency = 0.66
-        animate(tabFade, { BackgroundTransparency = 1 }, 0.24)
+        tabFade.BackgroundTransparency = 0.72
+        animate(tabFade, { BackgroundTransparency = 1 }, 0.20)
         positionTabIndicator(true)
 
-        animate(tabButtons[previous], { BackgroundColor3 = C.header, TextColor3 = C.muted }, 0.23)
-        animate(tabButtons[which], { BackgroundColor3 = C.accentSurface, TextColor3 = C.purple }, 0.23)
+        tabButtons[previous].Font = FONT
+        animate(tabButtons[previous], { BackgroundColor3 = C.header, BackgroundTransparency = 1, TextColor3 = C.muted }, 0.18)
+        tabButtons[which].Font = BOLD
+        animate(tabButtons[which], { BackgroundColor3 = C.accentSurface, BackgroundTransparency = 0, TextColor3 = C.text }, 0.18)
+
+        if tabBadgeRefs[previous] then
+            for _, d in ipairs(tabBadgeRefs[previous]:GetDescendants()) do
+                if d:IsA("Frame") and d.BackgroundTransparency < 1 then d.BackgroundColor3 = C.muted
+                elseif d:IsA("UIStroke") then d.Color = C.muted end
+            end
+        end
+        if tabBadgeRefs[which] then
+            for _, d in ipairs(tabBadgeRefs[which]:GetDescendants()) do
+                if d:IsA("Frame") and d.BackgroundTransparency < 1 then d.BackgroundColor3 = C.pink
+                elseif d:IsA("UIStroke") then d.Color = C.pink end
+            end
+        end
     end
-    if which == 1 or which == 5 or which == 6 or which == 7 or which == 8 or which == 9 then refreshCatalog() end
-    if which == 4 then refreshSlots() end
-    if which == 5 and UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
-    if which == 6 and UI.refreshEventsTelemetry then pcall(UI.refreshEventsTelemetry) end
-    if which == 8 and UI.refreshExtrasTelemetry then pcall(UI.refreshExtrasTelemetry) end
+    if which == 1 or which == 2 or which == 3 or which == 7 or which == 8 or which == 9 then refreshCatalog() end
+    if which == 6 then refreshSlots() end
+    if which == 2 and UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
+    if which == 3 and UI.refreshEventsTelemetry then pcall(UI.refreshEventsTelemetry) end
+    if which == 7 and UI.refreshExtrasTelemetry then pcall(UI.refreshExtrasTelemetry) end
 end
 
 for i, btn in ipairs(tabButtons) do
     addButtonFeedback(btn)
     addConnection(btn.Activated, function() selectTab(i) end)
+end
+
+if UI.searchButton then
+    addButtonFeedback(UI.searchButton)
+    addConnection(UI.searchButton.Activated, function()
+        local jumpItems = {}
+        for i, title in ipairs(tabTitles) do
+            table.insert(jumpItems, { value = i, label = title, meta = i <= 3 and "FARM" or (i <= 7 and "PLAY" or (i == 8 and "UPGRADE" or "SYSTEM")) })
+        end
+        openDropdown({
+            anchor = UI.searchButton,
+            items = jumpItems,
+            selectedValue = S.currentTab,
+            searchable = true,
+            searchPlaceholder = "Jump to tab…",
+            minWidth = 220,
+            onSelect = function(opt)
+                if opt and tonumber(opt.value) then
+                    selectTab(tonumber(opt.value))
+                end
+            end,
+        })
+    end)
 end
 
 -- ============================================================================
@@ -13667,28 +13841,34 @@ end
 
 local function refreshHeader()
     if S.disposed then return end
+    if UI.clockLabel then
+        UI.clockLabel.Text = os.date("%H:%M:%S  ·  %d/%m/%Y")
+    end
     local stats = LocalPlayer:FindFirstChild("_stats")
     local res = stats and stats:FindFirstChild("resource")
     UI.yenLabel.Text = "¥ " .. prettyNumber(res and res.Value or 0)
 
-    local active = S.placeRunning or S.mainRunning or S.summerRunning
+    local active = S.placeRunning or S.mainRunning or S.summerRunning or S.eventsRunning or S.miscRunning or S.extrasRunning
     local wave = active and readWave() or nil
     if S.placeRunning and wave then
         UI.statusLabel.Text = "Wave " .. tostring(wave)
     elseif S.placeRunning then
-        UI.statusLabel.Text = "Placement on"
+        UI.statusLabel.Text = "Auto Play on"
     elseif S.summerRunning then
         UI.statusLabel.Text = "Summer on"
+    elseif S.eventsRunning then
+        UI.statusLabel.Text = "Events on"
     elseif S.mainRunning then
-        UI.statusLabel.Text = "Lobby on"
+        UI.statusLabel.Text = "Main on"
+    elseif S.miscRunning or S.extrasRunning then
+        UI.statusLabel.Text = "Active"
     else
         UI.statusLabel.Text = "Idle"
     end
 
     if S.lastBadgeActive ~= active then
         S.lastBadgeActive = active
-        animate(UI.statusBadge, { BackgroundColor3 = active and C.accentSurface or C.raised })
-        animate(UI.statusDot, { BackgroundColor3 = active and C.green or C.dim })
+        animate(UI.statusDot, { BackgroundColor3 = active and C.pink or C.dim })
         animate(UI.statusLabel, { TextColor3 = active and C.text or C.muted })
     end
 end
@@ -13713,24 +13893,24 @@ S.bgThread = task.spawn(function()
         end
         local now = os.clock()
         if now >= nextHeader then
-            nextHeader = now + 0.35
+            nextHeader = now + 0.5
             refreshHeader()
         end
         if S.currentTab == 1 and now >= nextMain then
             nextMain = now + 2.5
             if UI.refreshMainBanner then pcall(UI.refreshMainBanner) end
         end
-        if S.currentTab == 4 and now >= nextSlots then
+        if S.currentTab == 6 and now >= nextSlots then
             nextSlots = now + 7
             refreshSlots()
         end
-        if S.currentTab == 5 and now >= nextSummer then
+        if S.currentTab == 2 and now >= nextSummer then
             nextSummer = now + 1.0
             if UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
-        elseif S.currentTab == 6 and now >= nextSummer then
+        elseif S.currentTab == 3 and now >= nextSummer then
             nextSummer = now + 1.0
             if UI.refreshEventsTelemetry then pcall(UI.refreshEventsTelemetry) end
-        elseif S.currentTab == 8 and now >= nextSummer then
+        elseif S.currentTab == 7 and now >= nextSummer then
             nextSummer = now + 1.0
             if UI.refreshExtrasTelemetry then pcall(UI.refreshExtrasTelemetry) end
         end

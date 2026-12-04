@@ -111,6 +111,11 @@ local state = {
     core = nil,
     spots = nil,
     mapBases = nil,
+    mapTerrain = nil,
+    mapGround = nil,
+    mapHill = nil,
+    wasFinished = false,
+    lastWave = 0,
     matchStartedAt = 0,
     pending = {}, -- { pos = Vector3, expires = number, radius = number, uuid = string, id = string }
     pendingLeakSpawns = {}, -- { pos = Vector3, lane = number, expires = number }
@@ -593,6 +598,9 @@ function AutoPlace.ScanMap(cfg)
         groundCount = groundCount,
         hillCount = hillCount,
     }
+    if #list == 0 then
+        return nil
+    end
     state.spots = ss
     return ss
 end
@@ -928,14 +936,11 @@ local function handleMatchVotes(core, cfg)
             invokeRemote(core.VoteStartRF)
         end
     end
-    if cfg.AutoSkip and core.VoteSkipRF and (now - (state.lastVoteSkip or 0)) >= 1.5 then
+    if cfg.AutoSkip and core.VoteSkipRF and (now - (state.lastVoteSkip or 0)) >= 2.0 then
         local skipGui = pgui:FindFirstChild("VoteSkip")
         if skipGui and skipGui.Enabled then
             state.lastVoteSkip = now
-            local ok, res = invokeRemote(core.VoteSkipRF)
-            if ok and res then
-                skipGui.Enabled = false
-            end
+            invokeRemote(core.VoteSkipRF)
         end
     end
 end
@@ -1942,43 +1947,94 @@ end
 --[[
     Single non-blocking Auto-Placement iteration; can also be called manually to step once.
 ]]
+local function resetMatchState(bases, terrain, ground, hill, clearSpots)
+    state.mapBases = bases
+    state.mapTerrain = terrain
+    state.mapGround = ground
+    state.mapHill = hill
+    state.matchStartedAt = os.clock()
+    state.soldFarms = false
+    state.soldAll = false
+    state.pending = {}
+    state.failStreak = {}
+    state.blockedUntil = {}
+    state.lastPlaceAt = {}
+    state.lastVoteStart = 0
+    state.lastVoteSkip = 0
+    state.lastGroupBuffAt = {}
+    state.leakDeployed = {}
+    state.pendingLeakSpawns = {}
+    state.lastFarmAction = "place"
+    state.lastAreaRenderAt = 0
+    state.nextPreviewSig = nil
+    state.core = nil
+    if clearSpots then
+        state.spots = nil
+    end
+end
+
 function AutoPlace.Step(cfg)
     cfg = cfg or state.cfg or DEFAULT_CONFIG
     local core = resolveCore()
     local bases = workspace:FindFirstChild("_BASES")
     if not bases then return nil end
 
-    if state.mapBases ~= bases or not state.spots then
-        local isNewMap = (state.mapBases ~= bases)
-        state.mapBases = bases
-        state.core = nil
-        core = resolveCore()
-        state.spots = nil
-        if isNewMap then
-            state.matchStartedAt = os.clock()
-            state.soldFarms = false
-            state.soldAll = false
-            state.lastGroupBuffAt = {}
-            state.leakDeployed = {}
-            state.pendingLeakSpawns = {}
-            state.lastFarmAction = "place"
-            state.lastAreaRenderAt = 0
-        end
-        local ss = AutoPlace.ScanMap(cfg)
-        if ss then
-            print(("[AutoPlace] Ready: %d spots (%d ground, %d hill)"):format(#ss.list, ss.groundCount, ss.hillCount))
-        end
-    end
-
-    handleMatchVotes(core, cfg)
-
+    local terrain = workspace:FindFirstChild("_terrain")
+    local ground, hill = getTerrainFolders(core)
     local dataFolder = workspace:FindFirstChild("_DATA")
     local gameFinished = dataFolder and dataFolder:FindFirstChild("GameFinished")
-    if gameFinished and gameFinished.Value then
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local resultsGui = pgui and pgui:FindFirstChild("ResultsUI")
+    local resultsOpen = resultsGui and resultsGui:IsA("LayerCollector") and resultsGui.Enabled == true
+    local isFinished = (gameFinished and gameFinished.Value == true) or resultsOpen
+    local wave = AutoPlace.GetWave()
+
+    -- Detect new match OR in-server Replay (_BASES stays the same instance across Replay!)
+    local mapChanged = (state.mapBases ~= bases)
+        or (state.mapTerrain ~= terrain)
+        or (state.mapGround ~= ground)
+        or (state.mapHill ~= hill)
+    local replayTriggered = (state.wasFinished and not isFinished) or (wave <= 1 and (state.lastWave or 0) >= 1 and wave < (state.lastWave or 0))
+    local staleSpots = state.spots ~= nil and (
+        #state.spots.list == 0
+        or (state.spots.list[1] and (not state.spots.list[1].inst or not state.spots.list[1].inst.Parent))
+    )
+
+    state.lastWave = wave
+    if isFinished then
+        state.wasFinished = true
         AutoPlace.ClearVisuals()
         state.lastAction = "Game Finished"
         return nil
     end
+
+    if staleSpots then
+        state.spots = nil
+    end
+    if mapChanged or replayTriggered or not state.spots then
+        if mapChanged or replayTriggered then
+            resetMatchState(bases, terrain, ground, hill, mapChanged)
+            core = resolveCore()
+        end
+        if not state.spots then
+            state.mapBases = bases
+            state.mapTerrain = terrain
+            state.mapGround = ground
+            state.mapHill = hill
+            local ss = AutoPlace.ScanMap(cfg)
+            if ss then
+                print(("[AutoPlace] Ready: %d spots (%d ground, %d hill)"):format(#ss.list, ss.groundCount, ss.hillCount))
+            end
+        end
+    end
+    state.wasFinished = false
+
+    if core.PlacementCore and core.PlacementCore._initialized == false then
+        state.core = nil
+        return nil
+    end
+
+    handleMatchVotes(core, cfg)
 
     stepAntiPunishments(cfg)
 
@@ -2200,7 +2256,15 @@ function AutoPlace.Start(userCfg)
     state.running = true
     state.spots = nil
     state.mapBases = nil
+    state.mapTerrain = nil
+    state.mapGround = nil
+    state.mapHill = nil
+    state.wasFinished = false
+    state.lastWave = 0
     state.pending = {}
+    state.lastPlaceAt = {}
+    state.lastVoteStart = 0
+    state.lastVoteSkip = 0
     state.failStreak = {}
     state.blockedUntil = {}
     state.soldFarms = false

@@ -940,12 +940,30 @@ end
 
 local function stepInMatch(cfg, remotes)
     local bases = workspace:FindFirstChild("_BASES")
-    if bases ~= state.mapMarker then
+    local wave = AutoMain.GetWave()
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local resultsGui = pgui and pgui:FindFirstChild("ResultsUI")
+    local resultsOpen = false
+    if resultsGui then
+        if resultsGui:IsA("LayerCollector") then
+            resultsOpen = resultsGui.Enabled == true
+        elseif resultsGui:IsA("GuiObject") then
+            resultsOpen = resultsGui.Visible == true
+        end
+    end
+    local dataFolder = workspace:FindFirstChild("_DATA")
+    local gameFin = dataFolder and readValue(dataFolder, "GameFinished", false) == true
+    local matchEnded = resultsOpen or gameFin
+
+    -- Reset per-match flags on map change OR Replay in the same server (_BASES persists across Replay!)
+    local waveReset = wave <= 1 and (state.matchFlags.lastWave or 0) >= 1 and wave < (state.matchFlags.lastWave or 0)
+    local replayStarted = state.matchFlags.wasFinished == true and not matchEnded
+    if bases ~= state.mapMarker or replayStarted or waveReset then
         state.mapMarker = bases
         state.matchFlags = {}
     end
+    state.matchFlags.lastWave = wave
 
-    local wave = AutoMain.GetWave()
     if cfg.VoteLoseAtWave and wave > 0 and wave >= (tonumber(cfg.VoteLoseWave) or 15) and not state.matchFlags.votedLose then
         state.matchFlags.votedLose = true
         act(cfg, "Vote Lose @ W" .. tostring(wave), remotes.VoteLose, true)
@@ -957,27 +975,45 @@ local function stepInMatch(cfg, remotes)
         return
     end
 
-    -- Detect Match Finished via ResultsUI or workspace._DATA.GameFinished
-    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-    local resultsGui = pgui and pgui:FindFirstChild("ResultsUI")
-    local resultsOpen = resultsGui and resultsGui:IsA("LayerCollector") and resultsGui.Enabled == true
-    local dataFolder = workspace:FindFirstChild("_DATA")
-    local gameFin = dataFolder and readValue(dataFolder, "GameFinished", false) == true
+    if not matchEnded then
+        state.matchFlags.gameFinAt = nil
+        return
+    end
 
-    if (resultsOpen or gameFin) and not state.matchFlags.resultsDone then
-        if type(getgenv) == "function" then
-            local okG, g = pcall(getgenv)
-            if okG and type(g) == "table" and g._AS_WANT_RETURN_LOBBY == true then
-                state.matchFlags.resultsDone = true
+    state.matchFlags.wasFinished = true
+    local now = os.clock()
+    if gameFin and not state.matchFlags.gameFinAt then
+        state.matchFlags.gameFinAt = now
+    end
+
+    -- Wait until ResultsUI opens (or 1.8s after GameFinished) so votes aren't dropped during end-of-match cutscene,
+    -- and retry on a cooldown while the end screen stays open instead of locking out after one attempt.
+    local readyForVote = resultsOpen or (gameFin and (now - (state.matchFlags.gameFinAt or now)) >= 1.8)
+    if not readyForVote then
+        return
+    end
+
+    if type(getgenv) == "function" then
+        local okG, g = pcall(getgenv)
+        if okG and type(g) == "table" and g._AS_WANT_RETURN_LOBBY == true then
+            if (now - (state.matchFlags.lastVoteAt or 0)) >= 4.0 then
+                state.matchFlags.lastVoteAt = now
                 returnToLobby(cfg, remotes, "Summer Weather -> Lobby")
-                return
             end
+            return
         end
-        if cfg.AutoNextStory then
-            state.matchFlags.resultsDone = true
+    end
+
+    local leaveDelay = 4.0
+    local voteDelay = 2.0
+    if cfg.AutoNextStory then
+        if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
+            state.matchFlags.lastVoteAt = now
             act(cfg, "Vote Next Story", remotes.FinishedVote, "next_story")
-        elseif cfg.AutoNextRoom then
-            state.matchFlags.resultsDone = true
+        end
+    elseif cfg.AutoNextRoom then
+        if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
+            state.matchFlags.lastVoteAt = now
             local data = loadGameData()
             local itc = data.InfiniteTowerServiceCore
             local lvlData = data.Loader and data.Loader.LevelData
@@ -989,23 +1025,29 @@ local function stepInMatch(cfg, remotes)
                 end
             end
             act(cfg, "Next Mansion Room", remotes.MansionNext)
-        elseif cfg.AutoNextPortal then
-            local portal = pickOwnedPortal(cfg)
-            if portal then
-                state.matchFlags.resultsDone = true
+        end
+    elseif cfg.AutoNextPortal then
+        local portal = pickOwnedPortal(cfg)
+        if portal then
+            if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
+                state.matchFlags.lastVoteAt = now
                 act(cfg, "Next Portal T" .. tostring(portal.tier), remotes.FinishedVote, "replay", { item_uuid = portal.uuid })
-            else
-                state.status = "No next portal found"
-                if cfg.AutoLeave then
-                    state.matchFlags.resultsDone = true
-                    returnToLobby(cfg, remotes, "No Portal -> Lobby")
-                end
             end
-        elseif cfg.AutoReplay then
-            state.matchFlags.resultsDone = true
+        else
+            state.status = "No next portal found"
+            if cfg.AutoLeave and (now - (state.matchFlags.lastVoteAt or 0)) >= leaveDelay then
+                state.matchFlags.lastVoteAt = now
+                returnToLobby(cfg, remotes, "No Portal -> Lobby")
+            end
+        end
+    elseif cfg.AutoReplay then
+        if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
+            state.matchFlags.lastVoteAt = now
             act(cfg, "Vote Replay", remotes.FinishedVote, "replay")
-        elseif cfg.AutoLeave then
-            state.matchFlags.resultsDone = true
+        end
+    elseif cfg.AutoLeave then
+        if (now - (state.matchFlags.lastVoteAt or 0)) >= leaveDelay then
+            state.matchFlags.lastVoteAt = now
             returnToLobby(cfg, remotes, "Return Lobby")
         end
     end

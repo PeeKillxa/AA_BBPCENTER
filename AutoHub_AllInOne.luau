@@ -12101,6 +12101,77 @@ local function parseXTConfig(raw)
     if text:sub(1, 4) ~= "XTC;" or text:sub(-3) ~= ";XT" then
         return nil, "Not an XTC;...;XT code"
     end
+    local idMap = S._xtIdMap
+    if not idMap then
+        idMap = {
+            [1]="anti_afk",[2]="auto_abilities",[3]="auto_challenge",[4]="auto_daily_challenge",[5]="auto_dungeon",
+            [6]="auto_event",[7]="auto_join",[8]="auto_legend",[9]="auto_load",[10]="auto_mansion",
+            [11]="auto_place",[12]="auto_portal",[13]="auto_raid",[14]="auto_rejoin",[15]="auto_sell",
+            [16]="auto_upgrade",[17]="black_screen",[18]="buff_erwin",[19]="buff_wenda",[20]="challenge_rewards",
+            [21]="contract_slot",[22]="dungeon_avoid_curse",[23]="dungeon_buy",[24]="dungeon_buy_items",[25]="dungeon_rooms",
+            [26]="dungeon_shrine",[27]="event_card_avoid",[28]="event_card_take",[29]="event_cards",[30]="event_keep",
+            [31]="event_keep_units",[32]="event_spell_drop",[33]="event_spells",[34]="friends_only",[35]="hide_players",
+            [36]="join_last_act",[37]="join_last_room",[38]="language",[39]="leave_wave",[40]="leave_wave_at",
+            [41]="legend_act",[42]="legend_stage",[43]="low_graphics",[44]="macro_delay",[45]="macro_name",
+            [46]="macro_play",[47]="macro_selected",[48]="mansion_difficulty",[49]="mansion_room",[50]="map_setup",
+            [51]="map_setup_on",[52]="match_contract",[53]="match_daily",[54]="match_event",[55]="match_leave",
+            [56]="match_legend",[57]="match_next_portal",[58]="match_next_room",[59]="match_next_story",[60]="match_raid",
+            [61]="match_replay",[62]="match_skip",[63]="match_start",[64]="match_story",[65]="place_order",
+            [66]="place_path",[67]="plan_fill",[68]="plan_name",[69]="plan_selected",[70]="portal_item",
+            [71]="quest_battlepass",[72]="quest_claim",[73]="quest_daily",[74]="quest_level",[75]="quest_missions",
+            [76]="quest_npc",[77]="raid_act",[78]="raid_world",[79]="sell_keep_shiny",[80]="sell_rarities",
+            [81]="sell_wave",[82]="sell_wave_at",[83]="slot_limit",[84]="slot_limit_1",[85]="slot_limit_2",
+            [86]="slot_limit_3",[87]="slot_limit_4",[88]="slot_limit_5",[89]="slot_limit_6",[90]="slot_order",
+            [91]="slot_target_1",[92]="slot_target_2",[93]="slot_target_3",[94]="slot_target_4",[95]="slot_target_5",
+            [96]="slot_target_6",[97]="slot_target_on",[98]="story_act",[99]="story_difficulty",[100]="story_mode",
+            [101]="story_world",[102]="toggle_key",[103]="ui_scale",[104]="use_plan",[105]="webhook_match_end",
+            [106]="slot_path_1",[107]="slot_path_2",[108]="slot_path_3",[109]="slot_path_4",[110]="slot_path_5",
+            [111]="slot_path_6",[112]="upgrade_order",[113]="slot_uorder",[114]="slot_ulimit_1",[115]="slot_ulimit_2",
+            [116]="slot_ulimit_3",[117]="slot_ulimit_4",[118]="slot_ulimit_5",[119]="slot_ulimit_6",[120]="slot_ability_1",
+            [121]="slot_ability_2",[122]="slot_ability_3",[123]="slot_ability_4",[124]="slot_ability_5",[125]="slot_ability_6",
+            [126]="slot_ability_wave_1",[127]="slot_ability_wave_2",[128]="slot_ability_wave_3",[129]="slot_ability_wave_4",[130]="slot_ability_wave_5",
+            [131]="slot_ability_wave_6",[132]="auto_walk",[133]="dungeon_open_chests",[134]="upgrade_farm_first",[135]="team_swap",
+            [136]="team_story",[137]="team_legend",[138]="team_raid",[139]="team_mansion",[140]="team_challenge",
+            [141]="team_daily",[142]="team_portal",[143]="team_contract",[144]="team_event",[145]="team_dungeon",
+            [146]="mode_order",[147]="mode_runs",[148]="prio_newday",[149]="summon_banner",[150]="summon_amount",
+            [151]="summon_keep",[152]="summon_tickets",[153]="auto_summon",[154]="gold_buy_items",[155]="gold_keep",
+            [156]="auto_gold_shop",[157]="dungeon_shrine_curses",[158]="dungeon_shrine_want",[159]="dungeon_avoid_curses",[160]="webhook_dungeon_chests",
+            [161]="dungeon_auto_leave",[162]="auto_hide_menu",[163]="auto_relics",[164]="relic_pick",[165]="relic_want",
+            [166]="auto_evolve",[167]="evolve_pick",[168]="event_up_dps",[169]="match_mansion_last",[170]="buff_wait_erwin_2",
+            [171]="buff_wait_erwin_3",[172]="buff_wait_erwin_4",[173]="buff_wait_wendy_2",[174]="buff_wait_wendy_3",[175]="buff_wait_wendy_4",
+            [176]="sell_farm_wave",[177]="sell_farm_wave_at",[178]="event_keep_amounts",[179]="event_spell_keep",[180]="event_merge",
+            [181]="event_merge_units",[182]="event_merge_pct",[183]="event_spell_list",[184]="ap_steps_on",[185]="ap_steps",
+            [186]="upgrade_farm_saving",[187]="hide_units_fx",[188]="event_card_cash",[189]="event_merge_times",[190]="dungeon_open_at",
+            [191]="buffed_only",[192]="buff_swap_on",[193]="buff_swap_rules",[194]="event_merge_wave",[195]="match_challenge",
+            [196]="event_merge_slots",[197]="macro_any_map",[198]="world_skip",[199]="event_merge_mode",[200]="event_merge_hill",
+            [201]="event_merge_ground",[202]="event_min_dps",[203]="event_keep_by",[204]="event_min_dps_wave",[205]="gamble_buy_items",
+            [206]="gamble_keep",[207]="auto_gamble_shop",[208]="auto_worthiness",[209]="worth_pick",[210]="worth_mode",
+            [211]="worth_goal_dmg",[212]="worth_goal_spa",[213]="worth_goal_range",[214]="ap_profiles",[215]="ap_profile",
+            [216]="mode_setup",[217]="dungeon_leave_losses",[218]="place_anywhere",[219]="auto_summer",[220]="match_summer",
+            [221]="summer_board",[222]="team_summer",[223]="portal_min_tier",[224]="next_portal_items",[225]="next_portal_min_tier",
+            [226]="next_portal_max_tier",[227]="next_portal_buff",[228]="next_portal_debuff",[229]="next_portal_order",[230]="portal_max_tier",
+            [231]="portal_order",[232]="join_portal",[233]="join_min_tier",[234]="join_max_tier",[235]="join_order",
+            [236]="hybrid_ground",[237]="hybrid_hill",[238]="event_quests",[239]="merchant_buy_items",[240]="merchant_keep",
+            [241]="auto_merchant",[242]="merchant_keep_gems",[243]="artifact_join",[244]="auto_artifact",[245]="artifact_claim",
+            [246]="team_artifact",[247]="ghost_place",[248]="place_area",[249]="event_card_take_order",[250]="event_card_avoid_order",
+            [251]="buff_elfy",[252]="buff_wait_leafa_evolved_2",[253]="buff_wait_leafa_evolved_3",[254]="buff_wait_leafa_evolved_4",[255]="griffin_on",
+            [256]="griffin_type",[257]="griffin_slot",[258]="slot_bar_at_1",[259]="slot_bar_at_2",[260]="slot_bar_at_3",
+            [261]="slot_bar_at_4",[262]="slot_bar_at_5",[263]="slot_bar_at_6",[264]="lane_adv",[265]="lane_path_1",
+            [266]="lane_path_2",[267]="lane_path_3",[268]="lane_path_4",[269]="lane_path_5",[270]="summon_stop_mythic",
+            [271]="griffin_start",[272]="griffin_wave",[273]="portal_delete",[274]="portal_delete_tier",[275]="auto_portal_delete",
+            [276]="event_low_leave",[277]="event_low_level",[278]="event_card_avoid_limits",[279]="event_low_count",[280]="vote_lose_wave",
+            [281]="vote_lose_wave_at",[282]="webhook_ping_secret",[283]="hide_map",[284]="event_few_leave",[285]="event_few_min",
+            [286]="portal_delete_debuff",[287]="anti_leak",[288]="anti_leak_ahead",[289]="buff_rebuff",[290]="charm_delete",
+            [291]="auto_charm_delete",[292]="charm_keep_dmg",[293]="charm_keep_reward",[294]="charm_keep_secret",[295]="charm_keep_final",
+            [296]="anti_leak_units",[297]="portal_delete_debuff_tier",[298]="auto_redeem_codes",[299]="event_card_mode",[300]="event_card_smart_level",
+            [301]="stick_players",[302]="capsule_open_items",[303]="auto_open_capsules",[304]="macro_auto_equip",[305]="ap_auto_equip",
+            [306]="misty_stages",[307]="misty_join",[308]="auto_misty",[309]="team_misty",[310]="smith_put",
+            [311]="smith_sell",[312]="smith_up_forge",[313]="smith_up_sword",[314]="auto_etower",[315]="team_etower",
+            [316]="etower_join",[317]="etower_next",[318]="slot_boss_hp_1",[319]="slot_boss_hp_2",[320]="slot_boss_hp_3",
+            [321]="slot_boss_hp_4",[322]="slot_boss_hp_5",[323]="slot_boss_hp_6",
+        }
+        S._xtIdMap = idMap
+    end
     local bodyText = text:sub(5, #text - 3)
     local parsed = {}
     for token in string.gmatch(bodyText, "([^;]+)") do
@@ -12108,7 +12179,10 @@ local function parseXTConfig(raw)
         if not key then
             local numKey
             numKey, op, val = token:match("^(%d+)([%+%-=#%[%{])(.*)$")
-            if numKey then key = tonumber(numKey) end
+            if numKey then
+                local n = tonumber(numKey)
+                key = (n and idMap[n]) or n
+            end
         end
         if key ~= nil and op then
             if op == "+" then
@@ -12121,13 +12195,16 @@ local function parseXTConfig(raw)
             elseif op == "=" then
                 parsed[key] = val
             elseif op == "[" then
+                local cleanVal = val:gsub("%]$", "")
                 local list = {}
-                for part in string.gmatch(val, "([^|]+)") do
-                    table.insert(list, part)
+                if cleanVal ~= "" then
+                    for part in string.gmatch(cleanVal, "([^|]+)") do
+                        table.insert(list, part)
+                    end
                 end
                 parsed[key] = list
             elseif op == "{" then
-                local okJ, dec = pcall(function() return HttpService:JSONDecode(val) end)
+                local okJ, dec = pcall(function() return HttpService:JSONDecode("{" .. val) end)
                 parsed[key] = okJ and dec or val
             end
         end
@@ -12137,105 +12214,787 @@ end
 
 local function applyXTConfig(parsed)
     if type(parsed) ~= "table" then return 0, 0 end
-    local applied, skipped = 0, 0
-    local function markApplied() applied += 1 end
-
-    -- XT omits keys matching their default (default-false toggles disappear when OFF)
-    placeCfg.UpgradeFarmsFirst = false
-    placeCfg.SmartFarmUpgrade = false
-    for s = 1, 6 do
-        placeCfg.SlotEnabled[s] = true
+    if not (S.catalog and S.summerCatalog and S.miscCatalog and S.eventsCatalog and S.extrasCatalog) then
+        pcall(refreshCatalog)
     end
-    miscCfg.UnitsWanted = {}
-    summerCfg.JoinWith = "Own Room"
-    summerCfg.SkipMaps = {}
-    summerCfg.WeatherWanted = {}
 
-    for k, v in pairs(parsed) do
-        local matched = false
-        if k == 134 and type(v) == "boolean" then
-            placeCfg.UpgradeFarmsFirst = v
-            matched = true
-        elseif k == 186 and type(v) == "boolean" then
-            placeCfg.SmartFarmUpgrade = v
-            matched = true
-        elseif k == 66 and type(v) == "number" then
-            placeCfg.TargetPathPos = math.clamp(v / 100, 0, 1)
-            matched = true
-        elseif k == "place_area_r" and type(v) == "number" then
-            placeCfg.AreaRadius = math.clamp(math.floor(v + 0.5), 10, 30)
-            matched = true
-        elseif k == "summon_pool" and type(v) == "table" then
-            local set = {}
-            for _, uid in ipairs(v) do set[tostring(uid)] = true end
-            miscCfg.UnitsWanted = set
-            matched = true
-        elseif type(k) == "number" and k >= 71 and k <= 76 and type(v) == "boolean" then
-            placeCfg.SlotEnabled[k - 70] = v
-            matched = true
-        elseif type(k) == "number" and k >= 84 and k <= 89 and type(v) == "number" then
-            placeCfg.SlotLimit[k - 83] = math.clamp(math.floor(v + 0.5), 1, 6)
-            matched = true
-        elseif k == 90 and type(v) == "table" then
-            local seen = {}
-            for rank, slotVal in ipairs(v) do
-                local s = tonumber(slotVal)
-                if s and s >= 1 and s <= 6 and not seen[s] then
-                    seen[s] = true
-                    placeCfg.SlotOrder[s] = math.clamp(rank, 1, 6)
+    local function toNum(v)
+        if type(v) == "number" then return v end
+        return tonumber(tostring(v or ""):match("%-?%d+%.?%d*"))
+    end
+    local function toInt(v, minV, maxV)
+        local n = toNum(v)
+        if not n then return nil end
+        n = math.floor(n + 0.5)
+        if minV and n < minV then n = minV end
+        if maxV and n > maxV then n = maxV end
+        return n
+    end
+    local function trim(s)
+        return (tostring(s or ""):match("^%s*(.-)%s*$") or "")
+    end
+    local function normKey(s)
+        return trim(s):gsub("^%[%*%]%s*", ""):lower()
+    end
+    local function resolveCatalogId(catalogList, rawVal)
+        local needle = normKey(rawVal)
+        if needle == "" then return nil end
+        for _, it in ipairs(catalogList or {}) do
+            local id = tostring(type(it) == "table" and (it.id or it.value or it.name) or it)
+            local name = tostring(type(it) == "table" and (it.name or it.label or it.id) or it)
+            if id:lower() == needle or normKey(name) == needle then
+                return id
+            end
+        end
+        return trim(rawVal)
+    end
+    local function resolveSet(rawList, catalogList, normalizeItemFn)
+        local set = {}
+        if type(rawList) == "table" then
+            for k, v in pairs(rawList) do
+                local val = type(k) == "number" and v or (v == true and k or nil)
+                if val ~= nil then
+                    if normalizeItemFn then val = normalizeItemFn(val) end
+                    local resolved = catalogList and resolveCatalogId(catalogList, val) or trim(val)
+                    if resolved and resolved ~= "" then set[resolved] = true end
                 end
             end
-            matched = true
-        elseif k == 190 then
-            local rawRoom = type(v) == "table" and v[1] or v
-            local roomNum = tonumber(tostring(rawRoom or ""):match("(%d+)"))
-            if roomNum then
-                mainCfg.MansionRoom = math.clamp(math.floor(roomNum), 1, 200)
-                matched = true
-            end
-        elseif k == 229 and type(v) == "string" then
-            mainCfg.PortalHighFirst = (v:lower() ~= "lowest tier")
-            matched = true
-        elseif k == "buff_wait2_wendy_2" then
-            local n = tonumber(v)
-            if n then
-                placeCfg.BuffStaggerDelay = math.clamp(n, 0, 30)
-                matched = true
-            end
-        elseif k == "summer_join" and type(v) == "string" then
-            summerCfg.JoinWith = (v == "Find Match") and "Find Match" or "Own Room"
-            matched = true
-        elseif k == "summer_skip_maps" and type(v) == "table" then
-            local set = {}
-            for _, m in ipairs(v) do set[tostring(m)] = true end
-            summerCfg.SkipMaps = set
-            matched = true
-        elseif k == "summer_weather_want" and type(v) == "table" then
-            local set = {}
-            for _, w in ipairs(v) do set[tostring(w)] = true end
-            summerCfg.WeatherWanted = set
-            matched = true
-        elseif k == 28 and type(v) == "table" then
-            local list = {}
-            for _, e in ipairs(v) do table.insert(list, tostring(e)) end
-            if #list > 0 then summerCfg.TakePriority = list end
-            matched = true
-        elseif k == 27 and type(v) == "table" then
-            local list = {}
-            for _, e in ipairs(v) do table.insert(list, tostring(e)) end
-            if #list > 0 then summerCfg.AvoidPriority = list end
-            matched = true
-        elseif k == "event_card_limits" and type(v) == "table" then
-            local limits = {}
-            for effName, limVal in pairs(v) do
-                local n = tonumber(limVal)
-                if n and n > 0 then limits[tostring(effName)] = n end
-            end
-            summerCfg.TakeLimits = limits
-            matched = true
+        elseif type(rawList) == "string" and rawList ~= "" then
+            local val = normalizeItemFn and normalizeItemFn(rawList) or rawList
+            local resolved = catalogList and resolveCatalogId(catalogList, val) or trim(val)
+            if resolved and resolved ~= "" then set[resolved] = true end
         end
-        if matched then markApplied() else skipped += 1 end
+        return set
     end
+    local function normCardAvoid(rawName)
+        local s = trim(rawName)
+        local low = s:lower()
+        if low == "enemy flying chance" or low == "flyers soaring" then return "Flying Chance" end
+        if low == "burst enemy speed" then return "Burst Speed" end
+        return s
+    end
+    local function normCharmId(rawVal)
+        local low = normKey(rawVal)
+        if low:find("charm iv") or low:find("charm 4") or low:find("_t4") or low == "summer_charm_4" then return "summer_charm_4" end
+        if low:find("charm iii") or low:find("charm 3") or low:find("_t3") or low == "summer_charm_3" then return "summer_charm_3" end
+        if low:find("charm ii") or low:find("charm 2") or low:find("_t2") or low == "summer_charm_2" then return "summer_charm_2" end
+        if low:find("charm i") or low:find("charm 1") or low:find("_t1") or low == "summer_charm_1" then return "summer_charm_1" end
+        return trim(rawVal)
+    end
+    local function normMistyStage(rawVal)
+        local low = normKey(rawVal)
+        if low == "day stage" or low == "day" then return "swordsmith_day" end
+        if low == "night stage" or low == "night" then return "swordsmith_night" end
+        if low == "blood moon stage" or low == "blood moon" then return "swordsmith_blood_moon" end
+        return trim(rawVal)
+    end
+    local function normLeaveWhen(rawVal, allowOff)
+        local low = normKey(rawVal)
+        if allowOff and low == "off" then return "Off" end
+        if low == "leave now" then return "Leave Now" end
+        if low == "leave after match" or low == "after match" then return "After Match" end
+        return allowOff and "Off" or "Stay"
+    end
+    local function normBanner(rawVal)
+        local low = normKey(rawVal)
+        if low == "featured" or low == "eventclover" or low == "event clover" or low == "special" then return "EventClover" end
+        if low == "misty village" or low == "mistyvillage" then return "MistyVillage" end
+        if low == "summer" or low == "summer2026" or low == "summer 2026" then return "Summer2026" end
+        return "Legacy"
+    end
+    local function pickWorldId(catalogList, rawWorld)
+        local resolved = resolveCatalogId(catalogList, rawWorld)
+        return resolved and resolved ~= "" and resolved or nil
+    end
+
+    -- Reset all XT-mapped settings to XT Hub factory defaults (XT omits keys matching base default)
+    local scDef = makeDefaultSummerCfg()
+    local exDef = makeDefaultExtrasCfg()
+
+    placeCfg.AutoPlace = false
+    placeCfg.TargetPathPos = 0.20
+    placeCfg.AreaRadius = 18
+    placeCfg.HybridPreferHill = false
+    placeCfg.PlaceAnywhere = false
+    placeCfg.AntiPunishments = false
+    placeCfg.StickToPlayers = false
+    placeCfg.AttackLeakedEnemies = false
+    placeCfg.LeakAheadPct = 0.15
+    placeCfg.LeakAttackers = {}
+    placeCfg.AutoUpgrade = false
+    placeCfg.UpgradeFarmsFirst = false
+    placeCfg.SmartFarmUpgrade = false
+    placeCfg.AutoUseAbilities = false
+    placeCfg.ShowNextPlacement = true
+    placeCfg.ShowPlaceArea = false
+    placeCfg.AutoStart = false
+    placeCfg.AutoSkip = false
+    placeCfg.AutoCommander = false
+    placeCfg.AutoWindsong = false
+    placeCfg.AutoElfy = false
+    placeCfg.AutoSellFarmsAtWave = false
+    placeCfg.SellFarmsWave = 100
+    placeCfg.AutoSellAllAtWave = false
+    placeCfg.SellAllWave = 100
+    placeCfg.LanePaths = {}
+    placeCfg.SlotLane = {}
+    placeCfg.SlotEnabled = { true, true, true, true, true, true }
+    placeCfg.SlotOrder = { 1, 2, 3, 4, 5, 6 }
+    placeCfg.SlotLimit = { 6, 6, 6, 6, 6, 6 }
+    placeCfg.SlotTargetPath = {}
+    placeCfg.SlotTarget = {}
+    placeCfg.SlotMaxUpgrade = {}
+
+    mainCfg.ModeKind = "Story"
+    mainCfg.WorldId = "namek"
+    mainCfg.Act = 1
+    mainCfg.LevelId = ""
+    mainCfg.Difficulty = "Normal"
+    mainCfg.FriendsOnly = false
+    mainCfg.FindMatch = false
+    mainCfg.JoinLastAct = false
+    mainCfg.WorldSkip = false
+    mainCfg.MansionRoom = 1
+    mainCfg.MansionDifficulty = "Hard"
+    mainCfg.JoinLastRoom = false
+    mainCfg.AutoJoin = false
+    mainCfg.PortalHighFirst = true
+    mainCfg.PortalMinTier = 0
+    mainCfg.PortalMaxTier = 0
+    mainCfg.PortalItemFilter = ""
+    mainCfg.AutoJoinOtherPortals = false
+    mainCfg.JoinHighestFirst = true
+    mainCfg.JoinMinTier = 0
+    mainCfg.JoinMaxTier = 0
+    mainCfg.AutoDeletePortals = false
+    mainCfg.PortalDeleteMaxTier = 0
+    mainCfg.PortalDeleteFilter = ""
+    mainCfg.AutoClaimClearRewards = false
+    mainCfg.VoteLoseAtWave = false
+    mainCfg.VoteLoseWave = 30
+    mainCfg.AutoLeaveAtWave = false
+    mainCfg.LeaveWave = 100
+    mainCfg.AutoReplay = false
+    mainCfg.AutoNextStory = false
+    mainCfg.AutoNextRoom = false
+    mainCfg.AutoNextPortal = false
+    mainCfg.AutoLeave = false
+
+    metaCfg.AutoLoadTeleport = true
+    metaCfg.UiScale = 100
+    metaCfg.AutoHideMenu = false
+
+    webhookCfg.SendOnDefeat = false
+    webhookCfg.PingOnRareDrop = false
+
+    summerCfg.JoinWith = "Find Match"
+    summerCfg.AutoJoinSummerHunt = false
+    summerCfg.SkipMaps = {}
+    summerCfg.SkipWeather = {}
+    summerCfg.WeatherWanted = {}
+    summerCfg.WhenItComes = "Off"
+    summerCfg.AutoClaimMapBoard = false
+    summerCfg.AutoEventQuests = false
+    summerCfg.LeaveIfLowLevelPlayer = false
+    summerCfg.LowLevelUnder = 10
+    summerCfg.LeaveWhenFound = 1
+    summerCfg.LeaveIfFewPlayers = false
+    summerCfg.LeaveUnder = 5
+    summerCfg.MerchantItems = {}
+    summerCfg.KeepSummerPearls = 0
+    summerCfg.KeepGems = 0
+    summerCfg.AutoBuyTravelingMerchant = false
+    summerCfg.AutoPickCards = false
+    summerCfg.PickMode = "Smart"
+    summerCfg.SmartLevel = "Balanced"
+    summerCfg.BestForEventCurrency = false
+    summerCfg.TakePriority = scDef.TakePriority
+    summerCfg.AvoidPriority = scDef.AvoidPriority
+    summerCfg.TakeLimits = {}
+    summerCfg.AvoidLimits = {}
+    summerCfg.DeleteCharms = {}
+    summerCfg.AutoDeleteCharms = false
+    summerCfg.KeepDamagePct = 0
+    summerCfg.KeepRewardsPct = 0
+    summerCfg.KeepSecretPct = 0
+    summerCfg.KeepFinalWaveX = 0
+
+    eventsCfg.MistyJoinWith = "Find Match"
+    eventsCfg.MistyStages = {}
+    eventsCfg.AutoJoinMistyVillage = false
+    eventsCfg.AutoMistyQuests = false
+    eventsCfg.AutoJoinEventTower = false
+    eventsCfg.AutoNextEventFloor = false
+    eventsCfg.NightComes = "Stay"
+    eventsCfg.BloodMoonComes = "Stay"
+    eventsCfg.AutoBuyDefenses = false
+    eventsCfg.AutoPlaceDefenses = false
+    eventsCfg.AutoRepairDefenses = false
+    eventsCfg.AutoPutScarletOre = false
+    eventsCfg.AutoCollectSwords = false
+    eventsCfg.AutoUpgradeForge = false
+    eventsCfg.AutoUpgradeSwordsmith = false
+    eventsCfg.AutoDungeon = false
+    eventsCfg.RoomScoreGold = 64
+    eventsCfg.RoomScoreWood = 4
+    eventsCfg.RoomScoreMoney = 2
+    eventsCfg.RoomScoreShop = 1
+    eventsCfg.AvoidCurseRooms = true
+    eventsCfg.CursesToAvoid = {}
+    eventsCfg.AvoidMapRooms = true
+    eventsCfg.MapsToAvoid = {}
+    eventsCfg.StopAfterLosses = 0
+    eventsCfg.AutoLeaveDungeon = false
+    eventsCfg.AutoOpenChests = true
+    eventsCfg.OpenChestsAt = {}
+    eventsCfg.AutoBuyDungeonItems = false
+    eventsCfg.DungeonItemsToBuy = {}
+    eventsCfg.AcceptShrineOffers = false
+    eventsCfg.AutoFarmKeys = false
+    eventsCfg.AutoCursedWomb = false
+    eventsCfg.KeysBeforeCursedWomb = 1
+
+    extrasCfg.AutoRelics = false
+    extrasCfg.RelicsToCraft = {}
+    extrasCfg.CraftUntilHave = 1
+    extrasCfg.AutoEvolve = false
+    extrasCfg.UnitsToEvolve = {}
+    extrasCfg.AutoWorthiness = false
+    extrasCfg.UnitsToReroll = {}
+    extrasCfg.RerollMode = "Reroll All"
+    extrasCfg.DmgGoal = "SSS"
+    extrasCfg.SpaGoal = "SSS"
+    extrasCfg.RangeGoal = "SSS"
+    extrasCfg.JoinPriority = exDef.JoinPriority
+    extrasCfg.BackToLobbyOnDailyReset = false
+    extrasCfg.AutoTeamSwap = false
+    extrasCfg.TeamByMode = {}
+    extrasCfg.PlayMacro = false
+    extrasCfg.WorksOnAnyMap = false
+    extrasCfg.AutoEquipMacroUnits = false
+    extrasCfg.StepDelayMs = 300
+
+    miscCfg.AutoTakeMissions = false
+    miscCfg.AutoTakeNpcDaily = false
+    miscCfg.AutoClaimQuests = false
+    miscCfg.AutoClaimBattlepass = false
+    miscCfg.AutoClaimDailyReward = false
+    miscCfg.AutoClaimLevelRewards = false
+    miscCfg.AutoRedeemAllCodes = false
+    miscCfg.GoldShopItems = {}
+    miscCfg.KeepGold = 0
+    miscCfg.AutoBuyGoldShop = false
+    miscCfg.AutoSummon = false
+    miscCfg.SummonBanner = "EventClover"
+    miscCfg.SummonPer = "x1"
+    miscCfg.UseTicketsFirst = false
+    miscCfg.StopOnMythic = false
+    miscCfg.UnitsWanted = {}
+    miscCfg.OnlyWithPityGems = true
+    miscCfg.AutoSellUnits = false
+    miscCfg.AutoSellRarities = {}
+    miscCfg.KeepShiny = true
+    miscCfg.AntiAFK = true
+    miscCfg.AutoReconnect = false
+    miscCfg.LowGraphics = false
+    miscCfg.HideOtherPlayers = false
+    miscCfg.HideUnitsEffects = false
+    miscCfg.DeleteMap = false
+    miscCfg.BlackScreen = false
+    miscCfg.FpsCap = 0
+
+    local BOOL_MAP = {
+        auto_place = { placeCfg, "AutoPlace" },
+        auto_upgrade = { placeCfg, "AutoUpgrade" },
+        upgrade_farm_first = { placeCfg, "UpgradeFarmsFirst" },
+        upgrade_farm_saving = { placeCfg, "SmartFarmUpgrade" },
+        place_anywhere = { placeCfg, "PlaceAnywhere" },
+        auto_walk = { placeCfg, "AntiPunishments" },
+        stick_players = { placeCfg, "StickToPlayers" },
+        anti_leak = { placeCfg, "AttackLeakedEnemies" },
+        auto_abilities = { placeCfg, "AutoUseAbilities" },
+        ghost_place = { placeCfg, "ShowNextPlacement" },
+        show_place_area = { placeCfg, "ShowPlaceArea" },
+        hybrid_hill = { placeCfg, "HybridPreferHill" },
+        buff_erwin = { placeCfg, "AutoCommander" },
+        buff_wenda = { placeCfg, "AutoWindsong" },
+        buff_elfy = { placeCfg, "AutoElfy" },
+        match_start = { placeCfg, "AutoStart" },
+        match_skip = { placeCfg, "AutoSkip" },
+        sell_farm_wave = { placeCfg, "AutoSellFarmsAtWave" },
+        sell_wave = { placeCfg, "AutoSellAllAtWave" },
+
+        friends_only = { mainCfg, "FriendsOnly" },
+        join_last_act = { mainCfg, "JoinLastAct" },
+        world_skip = { mainCfg, "WorldSkip" },
+        join_last_room = { mainCfg, "JoinLastRoom" },
+        join_portal = { mainCfg, "AutoJoinOtherPortals" },
+        auto_portal_delete = { mainCfg, "AutoDeletePortals" },
+        artifact_claim = { mainCfg, "AutoClaimClearRewards" },
+        vote_lose_wave = { mainCfg, "VoteLoseAtWave" },
+        leave_wave = { mainCfg, "AutoLeaveAtWave" },
+        match_replay = { mainCfg, "AutoReplay" },
+        match_next_story = { mainCfg, "AutoNextStory" },
+        match_next_room = { mainCfg, "AutoNextRoom" },
+        match_next_portal = { mainCfg, "AutoNextPortal" },
+        match_leave = { mainCfg, "AutoLeave" },
+
+        auto_load = { metaCfg, "AutoLoadTeleport" },
+        auto_hide_menu = { metaCfg, "AutoHideMenu" },
+        webhook_match_end = { webhookCfg, "SendOnDefeat" },
+        webhook_ping_secret = { webhookCfg, "PingOnRareDrop" },
+
+        auto_summer = { summerCfg, "AutoJoinSummerHunt" },
+        summer_board = { summerCfg, "AutoClaimMapBoard" },
+        event_quests = { summerCfg, "AutoEventQuests" },
+        event_low_leave = { summerCfg, "LeaveIfLowLevelPlayer" },
+        event_few_leave = { summerCfg, "LeaveIfFewPlayers" },
+        auto_merchant = { summerCfg, "AutoBuyTravelingMerchant" },
+        event_cards = { summerCfg, "AutoPickCards" },
+        event_card_cash = { summerCfg, "BestForEventCurrency" },
+        auto_charm_delete = { summerCfg, "AutoDeleteCharms" },
+
+        auto_misty = { eventsCfg, "AutoJoinMistyVillage" },
+        auto_etower = { eventsCfg, "AutoJoinEventTower" },
+        etower_next = { eventsCfg, "AutoNextEventFloor" },
+        def_place = { eventsCfg, "AutoPlaceDefenses" },
+        def_repair = { eventsCfg, "AutoRepairDefenses" },
+        smith_put = { eventsCfg, "AutoPutScarletOre" },
+        smith_sell = { eventsCfg, "AutoCollectSwords" },
+        smith_up_forge = { eventsCfg, "AutoUpgradeForge" },
+        smith_up_sword = { eventsCfg, "AutoUpgradeSwordsmith" },
+        auto_dungeon = { eventsCfg, "AutoDungeon" },
+        dungeon_avoid_curse = { eventsCfg, "AvoidCurseRooms" },
+        dungeon_avoid_map = { eventsCfg, "AvoidMapRooms" },
+        dungeon_auto_leave = { eventsCfg, "AutoLeaveDungeon" },
+        dungeon_open_chests = { eventsCfg, "AutoOpenChests" },
+        dungeon_buy = { eventsCfg, "AutoBuyDungeonItems" },
+        dungeon_shrine = { eventsCfg, "AcceptShrineOffers" },
+        womb_farm = { eventsCfg, "AutoFarmKeys" },
+        womb_use = { eventsCfg, "AutoCursedWomb" },
+
+        auto_relics = { extrasCfg, "AutoRelics" },
+        auto_evolve = { extrasCfg, "AutoEvolve" },
+        auto_worthiness = { extrasCfg, "AutoWorthiness" },
+        prio_newday = { extrasCfg, "BackToLobbyOnDailyReset" },
+        team_swap = { extrasCfg, "AutoTeamSwap" },
+        macro_play = { extrasCfg, "PlayMacro" },
+        macro_any_map = { extrasCfg, "WorksOnAnyMap" },
+        macro_auto_equip = { extrasCfg, "AutoEquipMacroUnits" },
+
+        quest_missions = { miscCfg, "AutoTakeMissions" },
+        quest_npc = { miscCfg, "AutoTakeNpcDaily" },
+        quest_claim = { miscCfg, "AutoClaimQuests" },
+        quest_battlepass = { miscCfg, "AutoClaimBattlepass" },
+        quest_daily = { miscCfg, "AutoClaimDailyReward" },
+        quest_level = { miscCfg, "AutoClaimLevelRewards" },
+        auto_redeem_codes = { miscCfg, "AutoRedeemAllCodes" },
+        auto_gold_shop = { miscCfg, "AutoBuyGoldShop" },
+        auto_summon = { miscCfg, "AutoSummon" },
+        summon_tickets = { miscCfg, "UseTicketsFirst" },
+        summon_stop_mythic = { miscCfg, "StopOnMythic" },
+        summon_pity = { miscCfg, "OnlyWithPityGems" },
+        auto_sell = { miscCfg, "AutoSellUnits" },
+        sell_keep_shiny = { miscCfg, "KeepShiny" },
+        anti_afk = { miscCfg, "AntiAFK" },
+        auto_rejoin = { miscCfg, "AutoReconnect" },
+        low_graphics = { miscCfg, "LowGraphics" },
+        hide_players = { miscCfg, "HideOtherPlayers" },
+        hide_units_fx = { miscCfg, "HideUnitsEffects" },
+        hide_map = { miscCfg, "DeleteMap" },
+        black_screen = { miscCfg, "BlackScreen" },
+    }
+
+    local NUM_MAP = {
+        place_path = { placeCfg, "TargetPathPos", 0, 1, 0.01, false },
+        place_area_r = { placeCfg, "AreaRadius", 10, 30, 1, true },
+        anti_leak_ahead = { placeCfg, "LeakAheadPct", 0, 0.30, 0.01, false },
+        sell_farm_wave_at = { placeCfg, "SellFarmsWave", 1, 100, 1, true },
+        sell_wave_at = { placeCfg, "SellAllWave", 1, 100, 1, true },
+        mansion_room = { mainCfg, "MansionRoom", 1, 200, 1, true },
+        portal_min_tier = { mainCfg, "PortalMinTier", 0, 25, 1, true },
+        portal_max_tier = { mainCfg, "PortalMaxTier", 0, 25, 1, true },
+        join_min_tier = { mainCfg, "JoinMinTier", 0, 25, 1, true },
+        join_max_tier = { mainCfg, "JoinMaxTier", 0, 25, 1, true },
+        portal_delete_tier = { mainCfg, "PortalDeleteMaxTier", 0, 25, 1, true },
+        vote_lose_wave_at = { mainCfg, "VoteLoseWave", 1, 100, 1, true },
+        leave_wave_at = { mainCfg, "LeaveWave", 1, 100, 1, true },
+        ui_scale = { metaCfg, "UiScale", 50, 150, 1, true },
+        event_low_level = { summerCfg, "LowLevelUnder", 1, 500, 1, true },
+        event_low_count = { summerCfg, "LeaveWhenFound", 1, 5, 1, true },
+        event_few_min = { summerCfg, "LeaveUnder", 2, 6, 1, true },
+        merchant_keep = { summerCfg, "KeepSummerPearls", 0, 1e9, 1, true },
+        merchant_keep_gems = { summerCfg, "KeepGems", 0, 1e9, 1, true },
+        charm_keep_dmg = { summerCfg, "KeepDamagePct", 0, 100, 1, false },
+        charm_keep_reward = { summerCfg, "KeepRewardsPct", 0, 100, 1, false },
+        charm_keep_secret = { summerCfg, "KeepSecretPct", 0, 100, 1, false },
+        charm_keep_final = { summerCfg, "KeepFinalWaveX", 0, 100, 1, false },
+        dungeon_worth_gold = { eventsCfg, "RoomScoreGold", -500, 500, 1, true },
+        dungeon_worth_wood = { eventsCfg, "RoomScoreWood", -500, 500, 1, true },
+        dungeon_worth_money = { eventsCfg, "RoomScoreMoney", -500, 500, 1, true },
+        dungeon_worth_shop = { eventsCfg, "RoomScoreShop", -500, 500, 1, true },
+        dungeon_leave_losses = { eventsCfg, "StopAfterLosses", 0, 100, 1, true },
+        womb_keys = { eventsCfg, "KeysBeforeCursedWomb", 1, 100, 1, true },
+        relic_want = { extrasCfg, "CraftUntilHave", 1, 99, 1, true },
+        macro_delay = { extrasCfg, "StepDelayMs", 50, 5000, 1, true },
+        gold_keep = { miscCfg, "KeepGold", 0, 1e9, 1, true },
+        fps_cap = { miscCfg, "FpsCap", 0, 240, 1, true },
+    }
+
+    local TEAM_KEY_TO_MODE = {
+        team_story = "Story",
+        team_legend = "Legend",
+        team_raid = "Raid",
+        team_challenge = "Challenge",
+        team_summer = "Summer Hunt",
+        team_dungeon = "Dungeon",
+        team_misty = "Misty Village",
+        team_mansion = "Mansion",
+        team_daily = "Daily Challenge",
+        team_portal = "Portal",
+        team_artifact = "Artifact",
+        team_etower = "Event Tower",
+    }
+
+    local PRIO_SLUG_MAP = {
+        daily = "Daily Challenge",
+        challenge = "Challenge",
+        summer = "Summer Hunt",
+        dungeon = "Dungeon",
+        misty = "Misty Village",
+        etower = "Event Tower",
+        raid = "Raid",
+        artifact = "Artifact Stage",
+        legend = "Legend Stages",
+        portal = "Portals",
+        mansion = "Infinity Mansion",
+        relic = "Relics",
+        evolve = "Evolve",
+        worth = "Worthiness",
+        womb = "Cursed Womb",
+        story = "Story",
+    }
+
+    local MODE_FLAG_MAP = {
+        auto_daily_challenge = "DailyChallenge",
+        auto_challenge = "Challenge",
+        auto_raid = "Raid",
+        auto_artifact = "Artifact",
+        auto_legend = "Legend",
+        auto_portal = "Portal",
+        auto_mansion = "Mansion",
+        auto_join = "Story",
+    }
+
+    local modeEnabledFlags = {}
+    local applied, skipped = 0, 0
+
+    local function processMap(tbl)
+        local sc = S.summerCatalog
+        local mc = S.miscCatalog
+        local evc = S.eventsCatalog
+        local exc = S.extrasCatalog
+        local st = S.catalog
+        local unitOpts = (mc and mc.WantedUnits) or (exc and exc.EvolvableUnits)
+
+        for k, v in pairs(tbl) do
+            local matched = false
+            local bSpec = BOOL_MAP[k]
+            local nSpec = NUM_MAP[k]
+
+            if bSpec and type(v) == "boolean" then
+                bSpec[1][bSpec[2]] = v
+                matched = true
+            elseif nSpec then
+                local num = toNum(v)
+                if num then
+                    local scaled = num * nSpec[5]
+                    if nSpec[6] then scaled = math.floor(scaled + 0.5) end
+                    nSpec[1][nSpec[2]] = math.clamp(scaled, nSpec[3], nSpec[4])
+                    matched = true
+                end
+            elseif MODE_FLAG_MAP[k] and type(v) == "boolean" then
+                modeEnabledFlags[MODE_FLAG_MAP[k]] = v
+                matched = true
+            elseif k == "summon_pool" then
+                miscCfg.UnitsWanted = resolveSet(v, unitOpts)
+                matched = true
+            elseif k == "summon_banner" and type(v) == "string" then
+                miscCfg.SummonBanner = normBanner(v)
+                matched = true
+            elseif k == "summon_amount" and type(v) == "string" then
+                miscCfg.SummonPer = (v:lower() == "x10" or v == "10") and "x10" or "x1"
+                matched = true
+            elseif k == "gold_buy_items" then
+                miscCfg.GoldShopItems = resolveSet(v, mc and mc.GoldShopItems)
+                matched = true
+            elseif k == "sell_rarities" then
+                miscCfg.AutoSellRarities = resolveSet(v, { "Common", "Rare", "Epic", "Legendary" })
+                matched = true
+            elseif k == "summer_join" and type(v) == "string" then
+                summerCfg.JoinWith = (v == "Own Room") and "Own Room" or "Find Match"
+                matched = true
+            elseif k == "summer_skip_maps" then
+                summerCfg.SkipMaps = resolveSet(v, sc and sc.Maps, function(m)
+                    local resolved = sc and sc.Maps and resolveCatalogId(sc.Maps, m)
+                    if resolved and sc and sc.Maps then
+                        for _, entry in ipairs(sc.Maps) do
+                            if entry.id == resolved or entry.name:lower() == tostring(m):lower() then return entry.name end
+                        end
+                    end
+                    return trim(m)
+                end)
+                matched = true
+            elseif k == "summer_skip_weather" or k == "summer_weather_skip" then
+                summerCfg.SkipWeather = resolveSet(v)
+                matched = true
+            elseif k == "summer_weather_want" then
+                summerCfg.WeatherWanted = resolveSet(v)
+                matched = true
+            elseif k == "summer_starfall" and type(v) == "string" then
+                summerCfg.WhenItComes = normLeaveWhen(v, true)
+                matched = true
+            elseif k == "event_card_mode" and type(v) == "string" then
+                summerCfg.PickMode = (v == "Manual") and "Manual" or "Smart"
+                matched = true
+            elseif k == "event_card_smart_level" and type(v) == "string" then
+                local low = v:lower()
+                summerCfg.SmartLevel = (low:find("safe") and "Safest") or (low:find("risk") and "Riskiest") or "Balanced"
+                matched = true
+            elseif (k == "event_card_take" or k == "event_card_take_order") and type(v) == "table" then
+                local list = {}
+                for _, e in ipairs(v) do table.insert(list, trim(e)) end
+                if #list > 0 then summerCfg.TakePriority = list end
+                matched = true
+            elseif (k == "event_card_avoid" or k == "event_card_avoid_order") and type(v) == "table" then
+                local list = {}
+                for _, e in ipairs(v) do table.insert(list, normCardAvoid(e)) end
+                if #list > 0 then summerCfg.AvoidPriority = list end
+                matched = true
+            elseif k == "event_card_limits" and type(v) == "table" then
+                local lim = {}
+                for effName, limVal in pairs(v) do
+                    local n = toNum(limVal)
+                    if n and n > 0 then lim[trim(effName)] = n end
+                end
+                summerCfg.TakeLimits = lim
+                matched = true
+            elseif k == "event_card_avoid_limits" and type(v) == "table" then
+                local lim = {}
+                for effName, limVal in pairs(v) do
+                    local n = toNum(limVal)
+                    if n and n > 0 then lim[normCardAvoid(effName)] = n end
+                end
+                summerCfg.AvoidLimits = lim
+                matched = true
+            elseif k == "merchant_buy_items" then
+                summerCfg.MerchantItems = resolveSet(v, sc and sc.MerchantItems)
+                matched = true
+            elseif k == "charm_delete" then
+                summerCfg.DeleteCharms = resolveSet(v, sc and sc.Charms, normCharmId)
+                matched = true
+            elseif k == "misty_join" and type(v) == "string" then
+                eventsCfg.MistyJoinWith = (v == "Own Room") and "Own Room" or "Find Match"
+                matched = true
+            elseif k == "misty_stages" then
+                eventsCfg.MistyStages = resolveSet(v, evc and evc.MistyStages, normMistyStage)
+                matched = true
+            elseif k == "misty_switch_night" and type(v) == "string" then
+                eventsCfg.NightComes = normLeaveWhen(v, false)
+                matched = true
+            elseif k == "misty_switch_blood" and type(v) == "string" then
+                eventsCfg.BloodMoonComes = normLeaveWhen(v, false)
+                matched = true
+            elseif k == "dungeon_avoid_curses" then
+                eventsCfg.CursesToAvoid = resolveSet(v, evc and evc.Curses)
+                matched = true
+            elseif k == "dungeon_avoid_maps" then
+                eventsCfg.MapsToAvoid = resolveSet(v, evc and evc.DungeonMaps)
+                matched = true
+            elseif k == "dungeon_open_at" then
+                eventsCfg.OpenChestsAt = resolveSet(v, nil, function(rm)
+                    local n = toNum(rm)
+                    return n and ("Room " .. tostring(math.floor(n))) or trim(rm)
+                end)
+                matched = true
+            elseif k == "dungeon_buy_items" then
+                eventsCfg.DungeonItemsToBuy = resolveSet(v, evc and evc.DungeonItems)
+                matched = true
+            elseif k == "relic_pick" then
+                extrasCfg.RelicsToCraft = resolveSet(v, exc and exc.Relics)
+                matched = true
+            elseif k == "evolve_pick" then
+                extrasCfg.UnitsToEvolve = resolveSet(v, exc and exc.EvolvableUnits)
+                matched = true
+            elseif k == "worth_pick" then
+                extrasCfg.UnitsToReroll = resolveSet(v, unitOpts)
+                matched = true
+            elseif k == "worth_mode" and type(v) == "string" then
+                extrasCfg.RerollMode = v:lower():find("all") and "Reroll All" or "Lock Target Stats"
+                matched = true
+            elseif k == "worth_goal_dmg" or k == "worth_goal_spa" or k == "worth_goal_range" then
+                local grade = type(v) == "table" and v[1] or v
+                if type(grade) == "string" and grade ~= "" then
+                    local field = k == "worth_goal_dmg" and "DmgGoal" or (k == "worth_goal_spa" and "SpaGoal" or "RangeGoal")
+                    extrasCfg[field] = trim(grade)
+                    matched = true
+                end
+            elseif TEAM_KEY_TO_MODE[k] then
+                local slotN = toInt(v, 1, 6)
+                extrasCfg.TeamByMode[TEAM_KEY_TO_MODE[k]] = slotN
+                matched = true
+            elseif k == "mode_order" and type(v) == "table" then
+                local out, seen = {}, {}
+                for _, slug in ipairs(v) do
+                    local mapped = PRIO_SLUG_MAP[tostring(slug):lower()]
+                    if mapped and not seen[mapped] then
+                        seen[mapped] = true
+                        table.insert(out, mapped)
+                    end
+                end
+                for _, defEntry in ipairs(exDef.JoinPriority) do
+                    if not seen[defEntry] then
+                        seen[defEntry] = true
+                        table.insert(out, defEntry)
+                    end
+                end
+                extrasCfg.JoinPriority = out
+                matched = true
+            elseif k == "anti_leak_units" then
+                placeCfg.LeakAttackers = resolveSet(v, unitOpts, function(u) return trim(u):lower() end)
+                matched = true
+            elseif k == "portal_order" and type(v) == "string" then
+                mainCfg.PortalHighFirst = (v:lower() ~= "lowest tier")
+                matched = true
+            elseif k == "join_order" and type(v) == "string" then
+                mainCfg.JoinHighestFirst = (v:lower() ~= "lowest tier")
+                matched = true
+            elseif k == "portal_item" and type(v) == "string" then
+                mainCfg.PortalItemFilter = trim(v)
+                matched = true
+            elseif k == "portal_delete" then
+                if type(v) == "table" then
+                    local first = v[1]
+                    mainCfg.PortalDeleteFilter = first and trim(first) or ""
+                else
+                    mainCfg.PortalDeleteFilter = trim(v)
+                end
+                matched = true
+            elseif k == "mansion_difficulty" and type(v) == "string" then
+                mainCfg.MansionDifficulty = trim(v)
+                matched = true
+            elseif k == "story_difficulty" and type(v) == "string" then
+                mainCfg.Difficulty = trim(v)
+                matched = true
+            elseif k == "slot_order" and type(v) == "table" then
+                local seen = {}
+                for rank, slotVal in ipairs(v) do
+                    local s = toInt(slotVal, 1, 6)
+                    if s and not seen[s] then
+                        seen[s] = true
+                        placeCfg.SlotOrder[s] = math.clamp(rank, 1, 6)
+                    end
+                end
+                matched = true
+            elseif k == "hybrid_ground" and type(v) == "boolean" then
+                if v then placeCfg.HybridPreferHill = false end
+                matched = true
+            elseif k == "buff_wait_wendy_2" or k == "buff_wait2_wendy_2" or k == "buff_wait_erwin_2" or k == "buff_wait_leafa_evolved_2" then
+                local n = toNum(v)
+                if n then
+                    placeCfg.BuffStaggerDelay = math.clamp(n, 0, 30)
+                    matched = true
+                end
+            elseif type(k) == "string" and k:match("^slot_limit_%d$") then
+                local s = tonumber(k:sub(-1))
+                local n = toInt(v, 1, 6)
+                if s and n then placeCfg.SlotLimit[s] = n; matched = true end
+            elseif type(k) == "string" and k:match("^slot_ulimit_%d$") then
+                local s = tonumber(k:sub(-1))
+                local n = toInt(v, 0, 99)
+                if s and n then placeCfg.SlotMaxUpgrade[s] = n > 0 and n or nil; matched = true end
+            elseif type(k) == "string" and k:match("^slot_path_%d$") then
+                local s = tonumber(k:sub(-1))
+                local n = toNum(v)
+                if s and n then placeCfg.SlotTargetPath[s] = n >= 0 and math.clamp(n / 100, 0, 1) or nil; matched = true end
+            elseif type(k) == "string" and k:match("^slot_target_%d$") and type(v) == "string" then
+                local s = tonumber(k:sub(-1))
+                if s then
+                    local t = trim(v)
+                    placeCfg.SlotTarget[s] = (t == "" or t == "Default") and nil or t
+                    matched = true
+                end
+            elseif type(k) == "string" and k:match("^lane_path_%d$") then
+                local l = tonumber(k:sub(-1))
+                local n = toNum(v)
+                if l and n then placeCfg.LanePaths[l] = n >= 0 and math.clamp(n / 100, 0, 1) or nil; matched = true end
+            elseif type(k) == "string" and k:match("^lane_slot_%d$") then
+                local s = tonumber(k:sub(-1))
+                local l = toInt(v, 0, 5)
+                if s and l then placeCfg.SlotLane[s] = l >= 1 and l or nil; matched = true end
+            elseif k == "ap_profiles" and type(v) == "table" then
+                local idx = tonumber(tbl.ap_profile) or 1
+                local entry = v[idx] or v[tostring(idx)]
+                if type(entry) == "table" and type(entry.cfg) == "table" then
+                    processMap(entry.cfg)
+                end
+                matched = true
+            elseif k == "story_world" or k == "legend_stage" or k == "raid_world" or k == "artifact_stage"
+                or k == "story_act" or k == "legend_act" or k == "raid_act"
+                or k == "story_join" or k == "legend_join" or k == "raid_join" or k == "challenge_join" or k == "mansion_join" or k == "artifact_join"
+                or k == "ap_profile" then
+                matched = true
+            end
+
+            if matched then applied += 1 else skipped += 1 end
+        end
+    end
+
+    processMap(parsed)
+
+    -- Resolve active ModeKind, WorldId, Act, FindMatch coherently
+    local priorityModes = { "DailyChallenge", "Challenge", "Raid", "Artifact", "Legend", "Portal", "Mansion", "Story" }
+    for _, mk in ipairs(priorityModes) do
+        if modeEnabledFlags[mk] == true then
+            mainCfg.ModeKind = mk
+            mainCfg.AutoJoin = true
+            break
+        end
+    end
+
+    local mk = mainCfg.ModeKind
+    local st = S.catalog
+    local function resolveFindMatch(rawJoin)
+        if rawJoin ~= nil then return rawJoin == "Find Match" end
+        return not mainCfg.FriendsOnly
+    end
+    if mk == "Legend" then
+        if parsed.legend_stage then mainCfg.WorldId = pickWorldId(st and st.LegendWorlds, parsed.legend_stage) or mainCfg.WorldId end
+        mainCfg.Act = toInt(parsed.legend_act, 1, 6) or 1
+        mainCfg.FindMatch = resolveFindMatch(parsed.legend_join)
+    elseif mk == "Raid" then
+        if parsed.raid_world and parsed.raid_world ~= "Current Raid" then
+            mainCfg.WorldId = pickWorldId(st and st.RaidWorlds, parsed.raid_world) or mainCfg.WorldId
+        elseif st and st.RaidWorlds and st.RaidWorlds[1] then
+            mainCfg.WorldId = st.RaidWorlds[1].id
+        end
+        mainCfg.Act = toInt(parsed.raid_act, 1, 6) or 1
+        mainCfg.FindMatch = resolveFindMatch(parsed.raid_join)
+    elseif mk == "Artifact" then
+        if parsed.artifact_stage and st and st.ArtifactLevels then
+            mainCfg.LevelId = pickWorldId(st.ArtifactLevels, parsed.artifact_stage) or ""
+        end
+        mainCfg.FindMatch = resolveFindMatch(parsed.artifact_join)
+    elseif mk == "Mansion" then
+        mainCfg.FindMatch = resolveFindMatch(parsed.mansion_join)
+    elseif mk == "Challenge" or mk == "DailyChallenge" then
+        mainCfg.FindMatch = resolveFindMatch(parsed.challenge_join)
+    else
+        if parsed.story_world then mainCfg.WorldId = pickWorldId(st and st.StoryWorlds, parsed.story_world) or mainCfg.WorldId end
+        mainCfg.Act = toInt(parsed.story_act, 1, 6) or 1
+        mainCfg.FindMatch = resolveFindMatch(parsed.story_join)
+    end
+
     return applied, skipped
 end
 

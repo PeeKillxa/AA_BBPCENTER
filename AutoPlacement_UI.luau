@@ -784,7 +784,13 @@ local function applyLoadedPayload(decoded)
     if type(decoded.main) == "table" then
         for k, defVal in pairs(defMain) do
             local v = decoded.main[k]
-            if v ~= nil and type(v) == type(defVal) then
+            if k == "Act" and v ~= nil then
+                if type(v) == "string" and v:lower() == "infinite" then
+                    mainCfg.Act = "Infinite"
+                elseif tonumber(v) then
+                    mainCfg.Act = tonumber(v)
+                end
+            elseif v ~= nil and type(v) == type(defVal) then
                 mainCfg[k] = v
             end
         end
@@ -3398,6 +3404,9 @@ local function buildMainTab()
                 mainCfg.WorldId = list[1].id
                 mainCfg.LevelId = ""
             end
+            if tostring(mainCfg.Act or ""):lower() == "infinite" and not list[1].hasInfinite then
+                mainCfg.Act = 1
+            end
         end
         repaintAll()
         UI.refreshMainBanner()
@@ -3424,6 +3433,10 @@ local function buildMainTab()
         else
             mainCfg.WorldId = opt.value
             mainCfg.LevelId = ""
+            local entry = currentWorldEntry()
+            if tostring(mainCfg.Act or ""):lower() == "infinite" and entry and entry.hasInfinite == false then
+                mainCfg.Act = 1
+            end
         end
         repaintAll()
         UI.refreshMainBanner()
@@ -3436,8 +3449,14 @@ local function buildMainTab()
         for a = 1, maxAct do
             table.insert(out, { value = a, label = "Act " .. tostring(a) })
         end
+        if (item and item.hasInfinite == true) or (not item and mainCfg.ModeKind == "Story") then
+            table.insert(out, { value = "Infinite", label = "Infinite" })
+        end
         return out
     end, function()
+        if tostring(mainCfg.Act or ""):lower() == "infinite" then
+            return "Infinite"
+        end
         return tonumber(mainCfg.Act) or 1
     end, function(opt)
         mainCfg.Act = opt.value
@@ -5242,7 +5261,14 @@ local function applyXTConfig(parsed)
         mainCfg.FindMatch = resolveFindMatch(parsed.challenge_join)
     else
         if parsed.story_world then mainCfg.WorldId = pickWorldId(st and st.StoryWorlds, parsed.story_world) or mainCfg.WorldId end
-        mainCfg.Act = toInt(parsed.story_act, 1, 6) or 1
+        local rawAct = parsed.story_act
+        if tostring(rawAct or ""):lower():find("inf")
+            or tonumber(rawAct) == 7
+            or tostring(parsed.story_mode or ""):lower():find("inf") then
+            mainCfg.Act = "Infinite"
+        else
+            mainCfg.Act = toInt(rawAct, 1, 6) or 1
+        end
         mainCfg.FindMatch = resolveFindMatch(parsed.story_join)
     end
 

@@ -483,22 +483,49 @@ function AutoMain.GetCatalog()
     local story, legend, raid, artifacts = {}, {}, {}, {}
     local seenStory = {}
 
+    local infByWorld = {}
+    for lid, ldef in pairs(data.Levels or {}) do
+        if type(ldef) == "table" and ldef.world then
+            if ldef.is_infinite == true or tostring(lid):lower():match("_infinite$") then
+                infByWorld[tostring(ldef.world)] = tostring(lid)
+            end
+        end
+    end
+
+    local function inspectWorldActs(wid, w)
+        local maxAct = 0
+        local infiniteId = infByWorld[wid]
+        for k, lvl in pairs(w.levels or {}) do
+            if type(lvl) == "table" then
+                if lvl.is_infinite == true
+                    or tostring(k):lower():find("infinite", 1, true)
+                    or tostring(lvl.id or ""):lower():find("infinite", 1, true) then
+                    infiniteId = tostring(lvl.id or infiniteId or (wid .. "_infinite"))
+                elseif not lvl.is_raid then
+                    local n = tonumber(k)
+                    if n and n > maxAct then maxAct = n end
+                end
+            elseif type(lvl) == "string" and (tostring(k):lower():find("infinite", 1, true) or lvl:lower():find("infinite", 1, true)) then
+                infiniteId = lvl
+            end
+        end
+        local isStoryWorld = not w.legend_stage and not w.raid_world and not wid:lower():find("legend", 1, true) and not wid:lower():find("raid", 1, true)
+        local hasInfinite = (infiniteId ~= nil) or (isStoryWorld and wid ~= "event_tower_swordsmith")
+        return maxAct, hasInfinite, infiniteId
+    end
+
     local order = (data.WorldLevelOrder and data.WorldLevelOrder.WORLD_ORDER) or {}
     for _, wid in ipairs(order) do
         local w = data.Worlds[wid]
         if type(w) == "table" and not w.legend_stage and not w.raid_world then
             seenStory[wid] = true
-            local maxAct = 0
-            for k, lvl in pairs(w.levels or {}) do
-                if type(lvl) == "table" and not lvl.is_infinite then
-                    local n = tonumber(k)
-                    if n and n > maxAct then maxAct = n end
-                end
-            end
+            local maxAct, hasInf, infId = inspectWorldActs(wid, w)
             table.insert(story, {
                 id = wid,
                 name = tostring(w.name or wid),
                 acts = maxAct > 0 and maxAct or 6,
+                hasInfinite = hasInf,
+                infiniteId = infId,
                 icon = resolveWorldIcon(wid, w, nil),
             })
         end
@@ -506,24 +533,20 @@ function AutoMain.GetCatalog()
 
     for wid, w in pairs(data.Worlds) do
         if type(w) == "table" then
-            local maxAct = 0
-            for k, lvl in pairs(w.levels or {}) do
-                if type(lvl) == "table" and not lvl.is_infinite then
-                    local n = tonumber(k)
-                    if n and n > maxAct then maxAct = n end
-                end
-            end
+            local maxAct, hasInf, infId = inspectWorldActs(wid, w)
             local rec = {
                 id = wid,
                 name = tostring(w.name or wid),
                 acts = maxAct > 0 and maxAct or 3,
+                hasInfinite = hasInf,
+                infiniteId = infId,
                 icon = resolveWorldIcon(wid, w, nil),
             }
             if w.legend_stage or wid:lower():find("legend", 1, true) then
                 table.insert(legend, rec)
             elseif w.raid_world or wid:lower():find("raid", 1, true) then
                 table.insert(raid, rec)
-            elseif not seenStory[wid] and maxAct > 0 then
+            elseif not seenStory[wid] and (maxAct > 0 or hasInf) then
                 table.insert(story, rec)
             end
         end
@@ -591,6 +614,33 @@ local function resolveLevelId(cfg)
     end
     local data = loadGameData()
     local world = cfg.WorldId and data.Worlds[cfg.WorldId]
+    local isInf = type(cfg.Act) == "string" and cfg.Act:lower() == "infinite"
+    if isInf and cfg.WorldId and cfg.WorldId ~= "" then
+        if type(world) == "table" and type(world.levels) == "table" then
+            local directInf = world.levels.infinite or world.levels.Infinite
+            if type(directInf) == "table" and directInf.id then
+                return tostring(directInf.id), cfg.WorldId, "Infinite"
+            elseif type(directInf) == "string" then
+                return directInf, cfg.WorldId, "Infinite"
+            end
+            for k, lvl in pairs(world.levels) do
+                if type(lvl) == "table" and (lvl.is_infinite == true
+                    or tostring(k):lower():find("infinite", 1, true)
+                    or tostring(lvl.id or ""):lower():find("infinite", 1, true)) then
+                    return tostring(lvl.id or (tostring(cfg.WorldId) .. "_infinite")), cfg.WorldId, "Infinite"
+                elseif type(lvl) == "string" and (tostring(k):lower():find("infinite", 1, true) or lvl:lower():find("infinite", 1, true)) then
+                    return lvl, cfg.WorldId, "Infinite"
+                end
+            end
+        end
+        for lid, ldef in pairs(data.Levels or {}) do
+            if type(ldef) == "table" and tostring(ldef.world) == tostring(cfg.WorldId)
+                and (ldef.is_infinite == true or tostring(lid):lower():match("_infinite$")) then
+                return tostring(lid), cfg.WorldId, "Infinite"
+            end
+        end
+        return tostring(cfg.WorldId) .. "_infinite", cfg.WorldId, "Infinite"
+    end
     if type(world) == "table" and type(world.levels) == "table" then
         local act = tonumber(cfg.Act) or 1
         local entry = world.levels[act] or world.levels[tostring(act)]

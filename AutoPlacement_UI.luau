@@ -348,6 +348,9 @@ local function makeDefaultMiscCfg()
         AutoSellUnits = false,
         AutoSellRarities = { Rare = true, Epic = true },
         KeepShiny = true,
+        AutoSellSkins = false,
+        AutoSellSkinRarities = { Common = true, Rare = true, Epic = true },
+        KeepOneSkin = true,
         AntiAFK = false,
         AutoReconnect = false,
         LowGraphics = false,
@@ -2253,6 +2256,7 @@ local function shouldMiscEngineRun()
         or miscCfg.AutoSummon == true
         or miscCfg.HideSummonPopup == true
         or miscCfg.AutoSellUnits == true
+        or miscCfg.AutoSellSkins == true
         or miscCfg.AntiAFK == true
         or miscCfg.AutoReconnect == true
         or miscCfg.LowGraphics == true
@@ -2464,7 +2468,7 @@ UI.refreshTabCounts = function()
         [6] = 0,
         [7] = countTrue(extrasCfg, { "PlayMacro", "WorksOnAnyMap", "AutoEquipMacroUnits" }),
         [8] = countTrue(extrasCfg, { "AutoRelics", "AutoEvolve", "AutoWorthiness", "BackToLobbyOnDailyReset", "AutoTeamSwap" }),
-        [9] = countTrue(miscCfg, { "AutoTakeMissions", "AutoTakeNpcDaily", "AutoClaimQuests", "AutoClaimBattlepass", "AutoClaimDailyReward", "AutoClaimLevelRewards", "AutoRedeemAllCodes", "AutoBuyGoldShop", "AutoSummon", "HideSummonPopup", "AutoSellUnits", "AntiAFK", "AutoReconnect", "LowGraphics", "HideOtherPlayers", "HideUnitsEffects", "DeleteMap", "BlackScreen" }),
+        [9] = countTrue(miscCfg, { "AutoTakeMissions", "AutoTakeNpcDaily", "AutoClaimQuests", "AutoClaimBattlepass", "AutoClaimDailyReward", "AutoClaimLevelRewards", "AutoRedeemAllCodes", "AutoBuyGoldShop", "AutoSummon", "HideSummonPopup", "AutoSellUnits", "AutoSellSkins", "AntiAFK", "AutoReconnect", "LowGraphics", "HideOtherPlayers", "HideUnitsEffects", "DeleteMap", "BlackScreen" }),
         [10] = (webhookCfg.Enabled == true and 1 or 0) + (metaCfg.AutoLoadTeleport == true and 1 or 0),
     }
     for i, badge in pairs(UI.tabCountBadges or {}) do
@@ -4986,6 +4990,9 @@ local function applyXTConfig(parsed)
     miscCfg.AutoSellUnits = false
     miscCfg.AutoSellRarities = {}
     miscCfg.KeepShiny = true
+    miscCfg.AutoSellSkins = false
+    miscCfg.AutoSellSkinRarities = { Common = true, Rare = true, Epic = true }
+    miscCfg.KeepOneSkin = true
     miscCfg.AntiAFK = true
     miscCfg.AutoReconnect = false
     miscCfg.LowGraphics = false
@@ -7000,6 +7007,16 @@ local function buildMiscTab()
     { compact = true, searchable = false })
     miscToggle(sumGrp, "Keep Shiny Units", "Never auto-sells shiny hatches", "KeepShiny", C.gold)
 
+    miscToggle(sumGrp, "Auto Sell Skins", "Sells/deletes unwanted skins in lobby", "AutoSellSkins", C.red)
+    makeMultiDropdownCard(sumGrp, "Sell Skin Rarities", nil, function()
+        local list = (S.miscCatalog and S.miscCatalog.SellSkinRarities) or { "Common", "Rare", "Epic", "Legendary", "Mythic", "Secret" }
+        local out = {}
+        for _, r in ipairs(list) do table.insert(out, { value = r, label = r }) end
+        return out
+    end, function() return miscCfg.AutoSellSkinRarities end, function(set) miscCfg.AutoSellSkinRarities = set end,
+    { compact = true, searchable = false })
+    miscToggle(sumGrp, "Keep 1 Copy Per Skin", "Always keeps 1 copy of each skin (only sells duplicates)", "KeepOneSkin", C.gold)
+
     -- 3. VISUALS & UTILITY
     local vLeft, vRight = makeColumns(visPage)
     local visGrp = makeGroup(vLeft, "VisualsGroup", "Visuals & FPS Boost", "grid")
@@ -7364,6 +7381,7 @@ local function runWebQuickAction(actionName)
         extrasCfg.AutoEvolve = false
         miscCfg.AutoSummon = false
         miscCfg.AutoSellUnits = false
+        miscCfg.AutoSellSkins = false
         onConfigCommit()
         repaintAll()
         showMessage("Web: stopped all")

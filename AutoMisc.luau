@@ -68,6 +68,11 @@ local DEFAULT_CONFIG = {
     AutoSellRarities = { Rare = true, Epic = true },
     KeepShiny = true,
 
+    -- Auto Sell / Delete Skins (unique_items)
+    AutoSellSkins = false,
+    AutoSellSkinRarities = { Common = true, Rare = true, Epic = true },
+    KeepOneSkin = true,
+
     -- Utility
     AntiAFK = false,
     AutoReconnect = false,
@@ -93,6 +98,7 @@ local state = {
     nextShopAt = 0,
     nextSummonAt = 0,
     nextSellAt = 0,
+    nextSellSkinsAt = 0,
     nextVisualAt = 0,
     antiAfkConn = nil,
     reconnectConn = nil,
@@ -162,6 +168,9 @@ local function getRemotes()
         BuyGoldShop = r("buy_gold_shop_item"),
         BuyFromBanner = r("buy_from_banner"),
         SellUnits = r("sell_units"),
+        SellSkins = r("sell_skins") or r("sell_unique_items"),
+        DeleteUniqueItems = r("delete_unique_items"),
+        DeleteUniqueItem = r("delete_unique_item") or r("sell_unique_item") or r("sell_skin"),
     }
 end
 
@@ -297,6 +306,7 @@ function AutoMisc.GetCatalog()
         Banners = banners,
         WantedUnits = wantedUnits,
         SellRarities = { "Common", "Rare", "Epic", "Legendary" },
+        SellSkinRarities = { "Common", "Rare", "Epic", "Legendary", "Mythic", "Secret" },
     }
 end
 
@@ -872,6 +882,95 @@ local function stepSellUnits(cfg, remotes)
     end
 end
 
+local function stepSellSkins(cfg, remotes)
+    if not cfg.AutoSellSkins or os.clock() < state.nextSellSkinsAt then return end
+    state.nextSellSkinsAt = os.clock() + 4.0
+
+    local data = loadGameData()
+    local sess = getSession()
+    local inv = sess and sess.inventory and sess.inventory.inventory_profile_data
+    local uniqueItems = inv and inv.unique_items
+    if type(uniqueItems) ~= "table" then return end
+
+    local equippedSkinUuids = {}
+    local col = sess and sess.collection and sess.collection.collection_profile_data
+    if type(col) == "table" and type(col.owned_units) == "table" then
+        for _, u in pairs(col.owned_units) do
+            if type(u) == "table" then
+                for _, key in ipairs({ "skin", "skin_uuid", "equipped_skin", "cosmetic" }) do
+                    local v = u[key]
+                    if type(v) == "string" and v ~= "" then
+                        equippedSkinUuids[v] = true
+                    end
+                end
+            end
+        end
+    end
+
+    local rarities = type(cfg.AutoSellSkinRarities) == "table" and cfg.AutoSellSkinRarities or {}
+    local hasRarityFilter = next(rarities) ~= nil
+    local keepOne = cfg.KeepOneSkin ~= false
+
+    local byItemId = {}
+    local protectedByItemId = {}
+    for uuid, item in pairs(uniqueItems) do
+        if type(item) == "table" and item.item_id then
+            local def = data.Items[item.item_id]
+            local grp = type(def) == "table" and tostring(def.item_group or def.group or def.category or ""):lower() or ""
+            local udata = type(item._unique_item_data) == "table" and item._unique_item_data or nil
+            local isSkin = grp == "skins" or grp == "skin"
+                or (type(def) == "table" and (def.is_skin == true or def.skin_unit ~= nil or def.skin_id ~= nil))
+                or (udata ~= nil and udata._unique_skin_data ~= nil)
+            if isSkin then
+                local isProtected = equippedSkinUuids[uuid] == true
+                    or item.locked == true
+                    or item.equipped == true
+                    or (udata ~= nil and (udata._e ~= nil or udata.equipped_on ~= nil or udata.unit_uuid ~= nil or udata.locked == true))
+                if isProtected then
+                    protectedByItemId[item.item_id] = (protectedByItemId[item.item_id] or 0) + 1
+                else
+                    local rar = type(def) == "table" and tostring(def.rarity or "") or ""
+                    local rarMatch = (hasRarityFilter and rarities[rar] == true)
+                        or (not hasRarityFilter and keepOne)
+                    if rarMatch then
+                        local bucket = byItemId[item.item_id]
+                        if not bucket then
+                            bucket = {}
+                            byItemId[item.item_id] = bucket
+                        end
+                        table.insert(bucket, tostring(uuid))
+                    end
+                end
+            end
+        end
+    end
+
+    local toSell = {}
+    for itemId, uuids in pairs(byItemId) do
+        table.sort(uuids)
+        local startIdx = (keepOne and (protectedByItemId[itemId] or 0) == 0) and 2 or 1
+        for i = startIdx, #uuids do
+            table.insert(toSell, uuids[i])
+            if #toSell >= 30 then break end
+        end
+        if #toSell >= 30 then break end
+    end
+
+    if #toSell > 0 and not cfg.DryRun then
+        state.status = "Sell Skins (" .. #toSell .. ")"
+        if remotes.SellSkins then
+            invokeRemote(remotes.SellSkins, toSell)
+        elseif remotes.DeleteUniqueItems then
+            invokeRemote(remotes.DeleteUniqueItems, toSell)
+        elseif remotes.DeleteUniqueItem then
+            for _, uuid in ipairs(toSell) do
+                invokeRemote(remotes.DeleteUniqueItem, uuid)
+                task.wait(0.08)
+            end
+        end
+    end
+end
+
 function AutoMisc.Step(userCfg)
     local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
     local remotes = getRemotes()
@@ -882,6 +981,7 @@ function AutoMisc.Step(userCfg)
         stepGoldShop(cfg, remotes)
         stepSummon(cfg, remotes)
         stepSellUnits(cfg, remotes)
+        stepSellSkins(cfg, remotes)
     else
         state.lobbyQuestsDone = false
         state.questWaitSince = 0

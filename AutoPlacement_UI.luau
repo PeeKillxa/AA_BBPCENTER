@@ -849,6 +849,23 @@ local function applyLoadedPayload(decoded)
         end
     end
     mergeSection(decoded.misc, miscCfg, makeDefaultMiscCfg)
+    if type(miscCfg.UnitsWanted) == "table" then
+        local uwCount = 0
+        for _, v in pairs(miscCfg.UnitsWanted) do
+            if v == true then uwCount += 1 end
+        end
+        -- Clean up legacy XTC import where XT's default 72-unit banner pool cache (`summon_pool`) was saved into UnitsWanted
+        if uwCount == 72
+            and miscCfg.UnitsWanted.leafa == true
+            and miscCfg.UnitsWanted.sato == true
+            and miscCfg.UnitsWanted.bee_girl == true
+            and miscCfg.UnitsWanted.escanor_weak == true
+            and miscCfg.UnitsWanted.usopp_ts == true
+            and miscCfg.UnitsWanted.ishmael == true then
+            miscCfg.UnitsWanted = {}
+            S._cleanedLegacySummonPool = true
+        end
+    end
     mergeSection(decoded.events, eventsCfg, makeDefaultEventsCfg)
     mergeSection(decoded.extras, extrasCfg, makeDefaultExtrasCfg)
     if tonumber(decoded.version) == 2 then
@@ -922,6 +939,10 @@ local function loadConfigFromDisk(profileOverride)
         return false, "Invalid JSON in " .. path
     end
     applyLoadedPayload(decoded)
+    if S._cleanedLegacySummonPool then
+        S._cleanedLegacySummonPool = nil
+        pcall(saveConfigToDisk, profileOverride or metaCfg.Profile)
+    end
     return true, path
 end
 
@@ -1109,6 +1130,32 @@ local dropdownSearch = new("TextBox", {
 corner(dropdownSearch, 8)
 local dropdownSearchStroke = stroke(dropdownSearch, C.border)
 new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, dropdownSearch)
+
+local dropdownMultiBar = new("Frame", {
+    Name = "MultiBar",
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(8, 44),
+    Size = UDim2.new(1, -16, 0, 26),
+    ZIndex = 101,
+    Visible = false,
+}, dropdownMenu)
+local dropdownMultiCount = label(dropdownMultiBar, "0 selected", { 4, 0, 1, -76, 1, 0 }, 11, C.muted, BOLD)
+dropdownMultiCount.ZIndex = 102
+local dropdownClearBtn = new("TextButton", {
+    Name = "ClearAll",
+    BackgroundColor3 = C.header,
+    BorderSizePixel = 0,
+    Position = UDim2.new(1, -66, 0, 2),
+    Size = UDim2.fromOffset(64, 22),
+    Text = "Clear all",
+    TextColor3 = C.red,
+    TextSize = 11,
+    Font = BOLD,
+    AutoButtonColor = false,
+    ZIndex = 102,
+}, dropdownMultiBar)
+corner(dropdownClearBtn, 6)
+stroke(dropdownClearBtn, C.border)
 
 local dropdownList = new("ScrollingFrame", {
     Name = "OptionsList",
@@ -1424,7 +1471,10 @@ do
             end
         end
         if not modelClone and typeof(modelRef) == "Instance" then
-            modelClone = modelRef:Clone()
+            local okC, cloned = pcall(function() return modelRef:Clone() end)
+            if okC and typeof(cloned) == "Instance" then
+                modelClone = cloned
+            end
         end
         if not modelClone then
             return makeUnitBadge(parent, displayName or unitId, rarity, pos, sizePx, zIndex)
@@ -1522,7 +1572,11 @@ local function openDropdown(config)
     dropdownSearch.PlaceholderText = config.searchPlaceholder or "Search…"
     dropdownSearch.Text = ""
     dropdownSearchWrap.Visible = showSearch
-    local searchOffset = showSearch and 46 or 6
+    local showMultiBar = config.multi == true
+    dropdownMultiBar.Visible = showMultiBar
+    dropdownMultiBar.Position = UDim2.fromOffset(8, showSearch and 44 or 6)
+    local multiBarH = showMultiBar and 30 or 0
+    local searchOffset = (showSearch and 46 or 6) + multiBarH
     dropdownList.Position = UDim2.fromOffset(0, searchOffset)
     dropdownList.Size = UDim2.new(1, 0, 1, -(searchOffset + 6))
 
@@ -1549,8 +1603,8 @@ local function openDropdown(config)
     local rowH = hasAnyIcon and 36 or 34
     local rowStep = rowH + 2
     local visibleRows = math.max(1, math.min(#items, maxRows))
-    local searchH = showSearch and 44 or 0
-    local maxMenuH = math.min(searchH + visibleRows * rowStep + 12, 316)
+    local searchH = (showSearch and 44 or 0) + multiBarH
+    local maxMenuH = math.min(searchH + visibleRows * rowStep + 12, 344)
 
     local spaceBelow = vp.Y - (anchorPos.Y + anchorSize.Y + 6)
     local spaceAbove = anchorPos.Y - 6
@@ -1559,7 +1613,7 @@ local function openDropdown(config)
 
     local function applyMenuBounds(rowCount)
         local usedRows = math.max(1, math.min(rowCount, maxRows))
-        local menuH = math.min(searchH + usedRows * rowStep + 12, 316)
+        local menuH = math.min(searchH + usedRows * rowStep + 12, 344)
         local posY = openUpward
             and math.max(8, anchorPos.Y - 6 - menuH)
             or math.min(vp.Y - menuH - 8, anchorPos.Y + anchorSize.Y + 6)
@@ -1568,10 +1622,37 @@ local function openDropdown(config)
     end
     applyMenuBounds(visibleRows)
 
-    local function renderRows(queryText)
+    local function countSelectedMap(map)
+        local n = 0
+        if type(map) == "table" then
+            for _, v in pairs(map) do
+                if v == true then n += 1 end
+            end
+        end
+        return n
+    end
+
+    local function updateMultiBar(map)
+        if not showMultiBar then return end
+        local n = countSelectedMap(map)
+        dropdownMultiCount.Text = n == 0 and "None selected" or (tostring(n) .. " selected")
+        dropdownMultiCount.TextColor3 = n > 0 and C.pink or C.muted
+        dropdownClearBtn.Visible = n > 0
+    end
+
+    local renderLimit = 120
+    local function renderRows(queryText, keepScrollY)
         clearDropdownRows()
         local query = tostring(queryText or ""):lower():match("^%s*(.-)%s*$") or ""
+        local selectedMap = config.multi and (config.getSelectedMap and config.getSelectedMap() or config.selectedSet or {}) or nil
+        if config.multi and type(selectedMap) ~= "table" then
+            selectedMap = {}
+        end
+        updateMultiBar(selectedMap)
+
         local filtered = {}
+        local filteredSelected = {}
+        local filteredOther = {}
         for _, item in ipairs(items) do
             local labelText = tostring(item.label or item.value or "")
             local metaText = tostring(item.meta or "")
@@ -1579,8 +1660,18 @@ local function openDropdown(config)
                 or labelText:lower():find(query, 1, true)
                 or tostring(item.value or ""):lower():find(query, 1, true)
                 or metaText:lower():find(query, 1, true) then
-                table.insert(filtered, item)
+                if config.multi and query == "" and selectedMap[item.value] == true then
+                    table.insert(filteredSelected, item)
+                elseif config.multi and query == "" then
+                    table.insert(filteredOther, item)
+                else
+                    table.insert(filtered, item)
+                end
             end
+        end
+        if config.multi and query == "" then
+            for _, it in ipairs(filteredSelected) do table.insert(filtered, it) end
+            for _, it in ipairs(filteredOther) do table.insert(filtered, it) end
         end
 
         applyMenuBounds(#filtered)
@@ -1593,9 +1684,10 @@ local function openDropdown(config)
         end
 
         local selectedIndex = nil
-        local selectedMap = config.multi and (config.getSelectedMap and config.getSelectedMap() or config.selectedSet or {}) or nil
         local lazyThumbs = {}
-        for idx, item in ipairs(filtered) do
+        local showCount = math.min(#filtered, renderLimit)
+        for idx = 1, showCount do
+            local item = filtered[idx]
             local isSelected = config.multi and (selectedMap[item.value] == true) or (item.value == config.selectedValue)
             if isSelected and not selectedIndex then selectedIndex = idx end
 
@@ -1612,25 +1704,25 @@ local function openDropdown(config)
             }, dropdownList)
             corner(row, 8)
 
-            if isSelected then
-                local bar = new("Frame", {
-                    BackgroundColor3 = C.purple,
-                    BorderSizePixel = 0,
-                    Position = UDim2.fromOffset(4, math.floor((rowH - 18) / 2)),
-                    Size = UDim2.fromOffset(3, 18),
-                    ZIndex = 103,
-                }, row)
-                corner(bar, 2)
-            end
+            local bar = new("Frame", {
+                BackgroundColor3 = C.purple,
+                BorderSizePixel = 0,
+                Position = UDim2.fromOffset(4, math.floor((rowH - 18) / 2)),
+                Size = UDim2.fromOffset(3, 18),
+                Visible = isSelected,
+                ZIndex = 103,
+            }, row)
+            corner(bar, 2)
 
             local iconX = isSelected and 12 or 8
             local hasImg = type(item.icon) == "string" and item.icon ~= ""
             local hasModel = type(item.itemModel) == "string" and item.itemModel ~= ""
             local hasUnit = (type(item.unitId) == "string" and item.unitId ~= "") or item.unitModel ~= nil
             local hasVec = typeof(item.iconColor) == "Color3"
-            local textLeft = isSelected and 14 or 10
+            local iconObj = nil
+            local iconPad = 0
             if hasImg then
-                local thumb = new("ImageLabel", {
+                iconObj = new("ImageLabel", {
                     BackgroundColor3 = C.header,
                     BorderSizePixel = 0,
                     Position = UDim2.fromOffset(iconX, math.floor((rowH - 24) / 2)),
@@ -1639,25 +1731,26 @@ local function openDropdown(config)
                     ScaleType = Enum.ScaleType.Crop,
                     ZIndex = 103,
                 }, row)
-                corner(thumb, 6)
-                textLeft = iconX + 32
+                corner(iconObj, 6)
+                iconPad = 32
             elseif hasModel then
                 local thumb = makeItemModelThumb(row, item.itemModel, UDim2.fromOffset(iconX, math.floor((rowH - 24) / 2)), 24, 103)
                 if thumb then
-                    textLeft = iconX + 32
+                    iconObj = thumb
+                    iconPad = 32
                 end
             elseif hasUnit then
-                local slot = new("Frame", {
+                iconObj = new("Frame", {
                     BackgroundColor3 = C.header,
                     BorderSizePixel = 0,
                     Position = UDim2.fromOffset(iconX, math.floor((rowH - 26) / 2)),
                     Size = UDim2.fromOffset(26, 26),
                     ZIndex = 103,
                 }, row)
-                corner(slot, 6)
-                textLeft = iconX + 34
+                corner(iconObj, 6)
+                iconPad = 34
                 table.insert(lazyThumbs, {
-                    slot = slot,
+                    slot = iconObj,
                     unitId = item.unitId,
                     unitModel = item.unitModel,
                     displayName = tostring(item.label or item.value or ""),
@@ -1667,48 +1760,73 @@ local function openDropdown(config)
                     vp = nil,
                 })
             elseif hasVec then
-                local vec = makeVectorIcon(row, item.iconKind or "sun", item.iconColor, 103)
-                vec.Size = UDim2.fromOffset(22, 22)
-                vec.Position = UDim2.fromOffset(iconX, math.floor((rowH - 22) / 2))
-                textLeft = iconX + 30
+                iconObj = makeVectorIcon(row, item.iconKind or "sun", item.iconColor, 103)
+                iconObj.Size = UDim2.fromOffset(22, 22)
+                iconObj.Position = UDim2.fromOffset(iconX, math.floor((rowH - 22) / 2))
+                iconPad = 30
             end
 
             local hasMeta = item.meta and tostring(item.meta) ~= ""
+            local textLeft = iconObj and (iconX + iconPad) or (isSelected and 14 or 10)
             local rightReserve = (isSelected and 24 or 10) + (hasMeta and 58 or 0)
             local optLbl = label(row, tostring(item.label or item.value), { textLeft, 0, 1, -(rightReserve + textLeft), 1, 0 }, 12,
                 isSelected and C.focus or C.text, isSelected and BOLD or FONT)
             optLbl.TextTruncate = Enum.TextTruncate.AtEnd
             optLbl.ZIndex = 103
 
+            local metaLbl = nil
             if hasMeta then
-                local metaLbl = label(row, tostring(item.meta), { 0, 0, 0, 56, 1, 0 }, 11, C.muted, FONT, Enum.TextXAlignment.Right)
+                metaLbl = label(row, tostring(item.meta), { 0, 0, 0, 56, 1, 0 }, 11, C.muted, FONT, Enum.TextXAlignment.Right)
                 metaLbl.Position = UDim2.new(1, -(isSelected and 78 or 64), 0, 0)
                 metaLbl.ZIndex = 103
             end
 
-            if isSelected then
-                local checkLbl = label(row, "✓", { 0, 0, 0, 20, 1, 0 }, 12, C.purple, BOLD, Enum.TextXAlignment.Center)
-                checkLbl.Position = UDim2.new(1, -24, 0, 0)
-                checkLbl.ZIndex = 103
+            local checkLbl = label(row, "✓", { 0, 0, 0, 20, 1, 0 }, 12, C.purple, BOLD, Enum.TextXAlignment.Center)
+            checkLbl.Position = UDim2.new(1, -24, 0, 0)
+            checkLbl.Visible = isSelected
+            checkLbl.ZIndex = 103
+
+            local rowSelected = isSelected
+            local function paintRowVisual(sel)
+                rowSelected = sel
+                row.BackgroundColor3 = sel and C.accentSurface or C.card
+                row.BackgroundTransparency = sel and 0 or 1
+                bar.Visible = sel
+                checkLbl.Visible = sel
+                local ix = sel and 12 or 8
+                if iconObj then
+                    iconObj.Position = UDim2.fromOffset(ix, iconObj.Position.Y.Offset)
+                end
+                local tl = iconObj and (ix + iconPad) or (sel and 14 or 10)
+                local rr = (sel and 24 or 10) + (hasMeta and 58 or 0)
+                optLbl.Position = UDim2.fromOffset(tl, 0)
+                optLbl.Size = UDim2.new(1, -(rr + tl), 1, 0)
+                optLbl.TextColor3 = sel and C.focus or C.text
+                optLbl.Font = sel and BOLD or FONT
+                if metaLbl then
+                    metaLbl.Position = UDim2.new(1, -(sel and 78 or 64), 0, 0)
+                end
             end
 
-            if not isSelected then
-                table.insert(dropdownRowConnections, row.MouseEnter:Connect(function()
+            table.insert(dropdownRowConnections, row.MouseEnter:Connect(function()
+                if not rowSelected then
                     row.BackgroundColor3 = C.raised
                     row.BackgroundTransparency = 0
-                end))
-                table.insert(dropdownRowConnections, row.MouseLeave:Connect(function()
+                end
+            end))
+            table.insert(dropdownRowConnections, row.MouseLeave:Connect(function()
+                if not rowSelected then
                     row.BackgroundTransparency = 1
-                end))
-            end
+                end
+            end))
 
             table.insert(dropdownRowConnections, row.Activated:Connect(function()
                 if config.multi then
-                    selectedMap[item.value] = not (selectedMap[item.value] == true) or nil
-                    local prevY = dropdownList.CanvasPosition.Y
+                    local nextVal = not (selectedMap[item.value] == true)
+                    selectedMap[item.value] = nextVal or nil
+                    paintRowVisual(nextVal)
+                    updateMultiBar(selectedMap)
                     if config.onMultiChange then config.onMultiChange(selectedMap, item) end
-                    renderRows(dropdownSearch.Text)
-                    dropdownList.CanvasPosition = Vector2.new(0, prevY)
                 else
                     closeDropdown(true)
                     if config.onSelect then config.onSelect(item) end
@@ -1716,9 +1834,36 @@ local function openDropdown(config)
             end))
         end
 
-        dropdownList.CanvasPosition = selectedIndex and selectedIndex > maxRows
-            and Vector2.new(0, math.max(0, (selectedIndex - 2) * rowStep))
-            or Vector2.zero
+        if #filtered > showCount then
+            local rem = #filtered - showCount
+            local moreBtn = new("TextButton", {
+                Name = "ShowMore",
+                BackgroundColor3 = C.header,
+                BorderSizePixel = 0,
+                Size = UDim2.new(1, 0, 0, 30),
+                Text = string.format("Show more (%d left) · or search above", rem),
+                TextColor3 = C.purple,
+                TextSize = 11,
+                Font = BOLD,
+                AutoButtonColor = false,
+                LayoutOrder = showCount + 1,
+                ZIndex = 102,
+            }, dropdownList)
+            corner(moreBtn, 8)
+            table.insert(dropdownRowConnections, moreBtn.Activated:Connect(function()
+                local curY = dropdownList.CanvasPosition.Y
+                renderLimit += 120
+                renderRows(dropdownSearch.Text, curY)
+            end))
+        end
+
+        if keepScrollY ~= nil then
+            dropdownList.CanvasPosition = Vector2.new(0, keepScrollY)
+        elseif not config.multi and selectedIndex and selectedIndex > maxRows then
+            dropdownList.CanvasPosition = Vector2.new(0, math.max(0, (selectedIndex - 2) * rowStep))
+        else
+            dropdownList.CanvasPosition = Vector2.zero
+        end
 
         if #lazyThumbs > 0 then
             local function syncLazyThumbs()
@@ -1728,7 +1873,8 @@ local function openDropdown(config)
                 for _, entry in ipairs(lazyThumbs) do
                     local inView = entry.bottom >= viewTop and entry.top <= viewBottom and entry.slot.Parent ~= nil
                     if inView and not entry.vp then
-                        entry.vp = makeUnitPortraitThumb(
+                        local okT, vpObj = pcall(
+                            makeUnitPortraitThumb,
                             entry.slot,
                             entry.unitId,
                             entry.unitModel,
@@ -1738,8 +1884,11 @@ local function openDropdown(config)
                             entry.displayName,
                             entry.rarity
                         )
+                        if okT and vpObj then
+                            entry.vp = vpObj
+                        end
                     elseif not inView and entry.vp then
-                        entry.vp:Destroy()
+                        pcall(function() entry.vp:Destroy() end)
                         entry.vp = nil
                     end
                 end
@@ -1749,10 +1898,32 @@ local function openDropdown(config)
         end
     end
 
-    renderRows("")
+    local okRender, renderErr = xpcall(function()
+        renderRows("")
+    end, debug.traceback)
+    if not okRender then
+        warn("[BBP UI] openDropdown render err:", renderErr)
+        closeDropdown(true)
+        return
+    end
+
+    if showMultiBar then
+        table.insert(dropdownSessionConnections, dropdownClearBtn.Activated:Connect(function()
+            if not (S.activeDropdown and S.activeDropdown.anchor == config.anchor) then return end
+            local map = config.getSelectedMap and config.getSelectedMap() or config.selectedSet
+            if type(map) == "table" then
+                table.clear(map)
+            else
+                map = {}
+            end
+            if config.onMultiChange then config.onMultiChange(map, nil) end
+            renderRows(dropdownSearch.Text, 0)
+        end))
+    end
     if showSearch then
         table.insert(dropdownSessionConnections, dropdownSearch:GetPropertyChangedSignal("Text"):Connect(function()
             if S.activeDropdown and S.activeDropdown.anchor == config.anchor then
+                renderLimit = 120
                 renderRows(dropdownSearch.Text)
             end
         end))
@@ -2351,7 +2522,8 @@ local function bindControlFeedback(control, outline, restingColor, flat)
         if control.Selectable and (hovered or focused) then color = C.surfaceHover end
         if held then color = C.accentSurface end
         local background = { BackgroundColor3 = color }
-        local border = { Color = focused and control.Selectable and C.focus or C.border }
+        local isOpenAnchor = S.activeDropdown and S.activeDropdown.anchor == control
+        local border = { Color = (isOpenAnchor and C.purple) or (focused and control.Selectable and C.focus) or C.border }
         if flat then
             background.BackgroundTransparency = control.Selectable and (hovered or focused or held) and 0 or 1
             border.Transparency = focused and control.Selectable and 0 or 1
@@ -4982,6 +5154,9 @@ local function applyXTConfig(parsed)
                 modeEnabledFlags[MODE_FLAG_MAP[k]] = v
                 matched = true
             elseif k == "summon_pool" then
+                -- XT Hub exports its full 72-unit default banner pool cache under `summon_pool`; do not dump into UnitsWanted
+                matched = true
+            elseif k == "summon_want" or k == "summon_wanted" or k == "summon_units" or k == "summon_targets" then
                 miscCfg.UnitsWanted = resolveSet(v, unitOpts)
                 matched = true
             elseif k == "summon_banner" and type(v) == "string" then
@@ -6731,9 +6906,24 @@ local function buildMiscTab()
         end
     end
     makeMultiDropdownCard(sumGrp, "Units Wanted", nil, function()
+        if (not S.miscCatalog or #(S.miscCatalog.WantedUnits or {}) == 0)
+            and AutoMisc and type(AutoMisc.GetCatalog) == "function"
+            and (os.clock() - (S._miscCatTriedAt or 0)) > 2 then
+            S._miscCatTriedAt = os.clock()
+            local okM, mCat = pcall(AutoMisc.GetCatalog)
+            if okM and type(mCat) == "table" then S.miscCatalog = mCat end
+        end
         local out = {}
+        local seen = {}
         for _, u in ipairs((S.miscCatalog and S.miscCatalog.WantedUnits) or {}) do
+            seen[u.id] = true
             table.insert(out, { value = u.id, label = u.name, meta = u.rarity, unitId = u.id, unitModel = u.model })
+        end
+        for uid, on in pairs(miscCfg.UnitsWanted or {}) do
+            if on == true and not seen[uid] then
+                seen[uid] = true
+                table.insert(out, { value = uid, label = tostring(uid), meta = "Saved", unitId = tostring(uid) })
+            end
         end
         return out
     end, function() return miscCfg.UnitsWanted end, function(set) miscCfg.UnitsWanted = set end,

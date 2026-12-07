@@ -1173,15 +1173,24 @@ local function stepInMatch(cfg, remotes)
     end
 
     -- Daily Challenge gives rewards once per server day (resets 07:00 TH / 00:00 UTC):
-    -- on Victory, mark today cleared and return to lobby (wait ~2s so webhook fires cleanly) instead of replaying.
+    -- Victory -> mark today cleared + return to lobby (after ~2s so webhook fires cleanly).
+    -- Defeat  -> do NOT mark cleared + return to lobby so Lobby auto-join can Find Match again.
     if isInDailyChallengeMatch(cfg) then
-        if not state.matchFlags.dailyVictoryChecked and detectMatchVictory(resultsGui) == true then
+        if not state.matchFlags.dailyEndedAt then
+            state.matchFlags.dailyEndedAt = now
+        end
+        local outcome = detectMatchVictory(resultsGui)
+        if outcome == true and not state.matchFlags.dailyVictoryChecked then
             state.matchFlags.dailyVictoryChecked = true
             state.matchFlags.dailyClearedAt = now
             markDailyChallengeClearedToday()
+        elseif outcome == false and not state.matchFlags.dailyDefeatChecked then
+            state.matchFlags.dailyDefeatChecked = true
+            state.matchFlags.dailyDefeatAt = now
         end
+
         if state.matchFlags.dailyVictoryChecked or isDailyChallengeClearedToday() then
-            local clearedAt = state.matchFlags.dailyClearedAt or now
+            local clearedAt = state.matchFlags.dailyClearedAt or state.matchFlags.dailyEndedAt or now
             if (now - clearedAt) < 2.0 then
                 state.status = "Daily Cleared (waiting webhook)"
                 return
@@ -1189,6 +1198,26 @@ local function stepInMatch(cfg, remotes)
             if (now - (state.matchFlags.lastVoteAt or 0)) >= 4.0 then
                 state.matchFlags.lastVoteAt = now
                 returnToLobby(cfg, remotes, "Daily Cleared -> Lobby")
+            end
+            return
+        elseif state.matchFlags.dailyDefeatChecked then
+            local defeatAt = state.matchFlags.dailyDefeatAt or state.matchFlags.dailyEndedAt or now
+            if (now - defeatAt) < 2.0 then
+                state.status = "Daily Defeat (waiting webhook)"
+                return
+            end
+            if (now - (state.matchFlags.lastVoteAt or 0)) >= 4.0 then
+                state.matchFlags.lastVoteAt = now
+                returnToLobby(cfg, remotes, "Daily Defeat -> Lobby")
+            end
+            return
+        elseif (now - (state.matchFlags.dailyEndedAt or now)) < 2.5 then
+            state.status = "Daily Ended (checking result)"
+            return
+        else
+            if (now - (state.matchFlags.lastVoteAt or 0)) >= 4.0 then
+                state.matchFlags.lastVoteAt = now
+                returnToLobby(cfg, remotes, "Daily Ended -> Lobby")
             end
             return
         end

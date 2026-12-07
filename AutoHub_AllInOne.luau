@@ -15606,8 +15606,11 @@ local function buildMiscTab()
         local out = {}
         local seen = {}
         for _, u in ipairs((S.miscCatalog and S.miscCatalog.WantedUnits) or {}) do
-            seen[u.id] = true
-            table.insert(out, { value = u.id, label = u.name, meta = u.rarity, unitId = u.id, unitModel = u.model })
+            local uName = tostring(u.name or "")
+            if not uName:find("[%(%)]") then
+                seen[u.id] = true
+                table.insert(out, { value = u.id, label = uName, meta = u.rarity, unitId = u.id, unitModel = u.model })
+            end
         end
         for uid, on in pairs(miscCfg.UnitsWanted or {}) do
             if on == true and not seen[uid] then

@@ -54,6 +54,9 @@ local state = {
     wasFinished = false,
     lastWave = 0,
     gameFinAt = nil,
+    resultsOpenAt = nil,
+    matchStartedAt = os.clock(),
+    startCurrencies = nil,
     bufferedDrops = {},
 }
 
@@ -386,6 +389,243 @@ local function collectUnitsSection()
     return "No units deployed"
 end
 
+local function parseDurationText(str)
+    if type(str) ~= "string" then return nil end
+    local h, m, s = str:match("(%d+):(%d+):(%d+)")
+    if h and m and s then
+        return (tonumber(h) or 0) * 3600 + (tonumber(m) or 0) * 60 + (tonumber(s) or 0)
+    end
+    local mm, ss = str:match("(%d+):(%d+)")
+    if mm and ss then
+        return (tonumber(mm) or 0) * 60 + (tonumber(ss) or 0)
+    end
+    return nil
+end
+
+local function readCurrentCurrencies()
+    local sess = getSession()
+    local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
+    local prof = sess and sess.profile_data
+    local invNorm = prof and prof.inventory and prof.inventory.normal_items or {}
+    return {
+        gems = tonumber(st and readValue(st, "gem_amount", nil)) or tonumber(prof and prof.gems) or 0,
+        gold = tonumber(st and readValue(st, "gold_amount", nil)) or tonumber(prof and prof.gold_amount) or 0,
+        pearls = tonumber(st and readValue(st, "_resourceSummerPearls", nil)) or tonumber(invNorm.SummerPearls) or 0,
+        trophies = tonumber(st and readValue(st, "trophies", nil)) or tonumber(prof and prof.trophies) or 0,
+        xp = tonumber(st and readValue(st, "player_xp", 0)) or 0,
+    }
+end
+
+local function getResultsUISettings()
+    local gsc = loadGameData().GUIService
+    local rui = type(gsc) == "table" and gsc.results_ui
+    if type(rui) == "table" then
+        for _, key in ipairs({ "settings", "data", "last_result", "result" }) do
+            if type(rui[key]) == "table" then
+                return rui[key]
+            end
+        end
+    end
+    return nil
+end
+
+local function isGuiActuallyVisible(guiObj, stopAt)
+    local cur = guiObj
+    while cur and cur ~= stopAt do
+        if cur:IsA("GuiObject") and cur.Visible == false then
+            return false
+        elseif cur:IsA("LayerCollector") and cur.Enabled == false then
+            return false
+        end
+        cur = cur.Parent
+    end
+    return true
+end
+
+local function inferCurrencyLabelFromAncestors(obj)
+    local cur = obj
+    for _ = 1, 4 do
+        if not cur then break end
+        local n = tostring(cur.Name or ""):lower()
+        if n:find("gem", 1, true) or n:find("diamond", 1, true) then return "Gems" end
+        if n:find("gold", 1, true) or n:find("coin", 1, true) then return "Gold" end
+        if n:find("xp", 1, true) or n:find("exp", 1, true) then return "XP" end
+        if n:find("troph", 1, true) then return "Trophies" end
+        if n:find("pearl", 1, true) then return "SummerPearls" end
+        if n:find("remnant", 1, true) or n:find("star", 1, true) then return "Star Remnants" end
+        cur = cur.Parent
+    end
+    return nil
+end
+
+local function scrapeResultsUI()
+    local out = {
+        victory = nil,
+        time_taken = nil,
+        waves_completed = nil,
+        rewardLines = {},
+    }
+
+    local dataFolder = workspace:FindFirstChild("_DATA")
+    if dataFolder then
+        for _, key in ipairs({ "Victory", "Won", "IsVictory" }) do
+            local v = readValue(dataFolder, key, nil)
+            if type(v) == "boolean" then
+                out.victory = v
+                break
+            end
+        end
+        for _, key in ipairs({ "TimeTaken", "ElapsedTime", "GameTime", "MatchTime" }) do
+            local t = tonumber(readValue(dataFolder, key, nil))
+            if t and t > 0 then
+                out.time_taken = t
+                break
+            end
+        end
+    end
+
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local resultsGui = pgui and pgui:FindFirstChild("ResultsUI")
+    if not resultsGui then
+        return out
+    end
+    local open = false
+    if resultsGui:IsA("LayerCollector") then
+        open = resultsGui.Enabled == true
+    elseif resultsGui:IsA("GuiObject") then
+        open = resultsGui.Visible == true
+    end
+    if not open then
+        return out
+    end
+
+    local seenRewards = {}
+    local function addRewardLine(line)
+        if not line or line == "" or seenRewards[line] then return end
+        seenRewards[line] = true
+        table.insert(out.rewardLines, line)
+    end
+
+    for _, d in ipairs(resultsGui:GetDescendants()) do
+        if d:IsA("TextLabel") and isGuiActuallyVisible(d, resultsGui) then
+            local raw = tostring(d.Text or ""):gsub("<[^>]+>", ""):match("^%s*(.-)%s*$") or ""
+            if raw ~= "" then
+                local low = raw:lower()
+                if out.victory == nil then
+                    if low:find("victory", 1, true) or low:find("stage clear", 1, true) or low:find("you won", 1, true) then
+                        out.victory = true
+                    elseif low:find("defeat", 1, true) or low:find("game over", 1, true) or low:find("you lost", 1, true) or low == "failed" then
+                        out.victory = false
+                    end
+                end
+
+                if not out.time_taken then
+                    local tStr = raw:match("[Tt]otal%s+[Tt]ime:%s*(%d+:%d+[:%d]*)")
+                        or raw:match("[Tt]ime:%s*(%d+:%d+[:%d]*)")
+                    if tStr then
+                        out.time_taken = parseDurationText(tStr)
+                    end
+                end
+
+                if not out.waves_completed then
+                    local wNum = raw:match("[Ww]aves?%s+[Cc]ompleted:%s*(%d+)")
+                    if wNum then
+                        out.waves_completed = tonumber(wNum)
+                    end
+                end
+
+                local plusNum, plusRest = raw:match("^%+%s*([%d,%.]+)%s*(.*)$")
+                if plusNum then
+                    local cleanNum = tonumber((plusNum:gsub(",", "")))
+                    if cleanNum and cleanNum > 0 then
+                        plusRest = (plusRest or ""):match("^%s*(.-)%s*$") or ""
+                        if plusRest ~= "" then
+                            addRewardLine("+" .. formatCommas(cleanNum) .. " " .. plusRest)
+                        else
+                            local inferred = inferCurrencyLabelFromAncestors(d)
+                            if inferred then
+                                addRewardLine("+" .. formatCommas(cleanNum) .. " " .. inferred)
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    return out
+end
+
+local function mergeResultData(rawData)
+    local merged = {}
+    local base = type(rawData) == "table" and rawData or getResultsUISettings()
+    if type(base) == "table" then
+        for k, v in pairs(base) do
+            merged[k] = v
+        end
+    end
+    local scraped = scrapeResultsUI()
+
+    if merged.victory == nil and scraped.victory ~= nil then
+        merged.victory = scraped.victory
+    end
+
+    local stats = {}
+    if type(merged.stats) == "table" then
+        for k, v in pairs(merged.stats) do
+            stats[k] = v
+        end
+    end
+    if (tonumber(stats.time_taken) or 0) <= 0 then
+        if scraped.time_taken and scraped.time_taken > 0 then
+            stats.time_taken = scraped.time_taken
+        elseif workspace:FindFirstChild("_LOBBIES") == nil and state.matchStartedAt then
+            local elapsed = math.floor(os.clock() - state.matchStartedAt)
+            if elapsed > 0 and elapsed < 86400 then
+                stats.time_taken = elapsed
+            end
+        end
+    end
+    if (tonumber(stats.waves_completed) or 0) <= 0 and scraped.waves_completed then
+        stats.waves_completed = scraped.waves_completed
+    end
+    merged.stats = stats
+
+    if #scraped.rewardLines > 0 then
+        merged._scraped_rewards = scraped.rewardLines
+    end
+
+    local hasStructuredRewards = (tonumber(merged.xp_reward) or 0) > 0
+        or (tonumber(merged.gold_reward) or 0) > 0
+        or (tonumber(merged.gem_reward) or 0) > 0
+        or (tonumber(merged.first_completion_gems) or 0) > 0
+        or (tonumber(merged.trophy_reward) or 0) > 0
+        or (type(merged.resource_reward) == "table" and next(merged.resource_reward) ~= nil)
+        or (type(merged.item_reward) == "table" and next(merged.item_reward) ~= nil)
+        or (type(merged.new_items) == "table" and #merged.new_items > 0)
+        or (type(merged.new_units) == "table" and #merged.new_units > 0)
+
+    if not hasStructuredRewards and state.startCurrencies then
+        local cur = readCurrentCurrencies()
+        local dGems = cur.gems - (state.startCurrencies.gems or cur.gems)
+        local dGold = cur.gold - (state.startCurrencies.gold or cur.gold)
+        local dPearls = cur.pearls - (state.startCurrencies.pearls or cur.pearls)
+        local dTrophies = cur.trophies - (state.startCurrencies.trophies or cur.trophies)
+        local dXp = cur.xp - (state.startCurrencies.xp or cur.xp)
+        local deltaLines = {}
+        if dGems > 0 then table.insert(deltaLines, "+" .. formatCommas(dGems) .. " Gems") end
+        if dGold > 0 then table.insert(deltaLines, "+" .. formatCommas(dGold) .. " Gold") end
+        if dPearls > 0 then table.insert(deltaLines, "+" .. formatCommas(dPearls) .. " SummerPearls") end
+        if dTrophies > 0 then table.insert(deltaLines, "+" .. formatCommas(dTrophies) .. " Trophies") end
+        if dXp > 0 then table.insert(deltaLines, "+" .. formatCommas(dXp) .. " XP") end
+        if #deltaLines > 0 then
+            merged._delta_rewards = deltaLines
+        end
+    end
+
+    return merged
+end
+
 local function collectRewardsAndRare(resultData, extraDrops, isTest)
     local data = loadGameData()
     local sess = getSession()
@@ -476,6 +716,17 @@ local function collectRewardsAndRare(resultData, extraDrops, isTest)
         end
     end
 
+    if #lines == 0 and type(resultData) == "table" then
+        local fallbackList = type(resultData._scraped_rewards) == "table" and #resultData._scraped_rewards > 0
+            and resultData._scraped_rewards
+            or (type(resultData._delta_rewards) == "table" and resultData._delta_rewards or nil)
+        if fallbackList then
+            for _, txt in ipairs(fallbackList) do
+                table.insert(lines, txt)
+            end
+        end
+    end
+
     if #lines == 0 then
         return "None", rareList
     end
@@ -504,10 +755,15 @@ local function collectMatchResult(resultData, isTest)
         }, "\n"), 0xAFB0FF
     end
 
-    local victory = type(resultData) == "table" and resultData.victory == true
-    local icon = victory and "🏆" or "💀"
-    local label = victory and "Victory" or "Defeat"
-    local color = victory and 0x4CE3AF or 0xFF5F6D
+    local vFlag = type(resultData) == "table" and resultData.victory or nil
+    local icon, label, color
+    if vFlag == true then
+        icon, label, color = "🏆", "Victory", 0x4CE3AF
+    elseif vFlag == false then
+        icon, label, color = "💀", "Defeat", 0xFF5F6D
+    else
+        icon, label, color = "🏁", "Match Ended", 0xAFB0FF
+    end
 
     local stats = type(resultData) == "table" and type(resultData.stats) == "table" and resultData.stats or {}
     local dur = formatDuration(stats.time_taken or 0)
@@ -657,7 +913,7 @@ local function dispatchMatchWebhook(resultData)
     if state.sentThisMatch then return end
     if os.clock() - state.lastSentAt < 4 then return end
 
-    if type(resultData) == "table" and resultData.victory ~= true and not activeCfg.SendOnDefeat then
+    if type(resultData) == "table" and resultData.victory == false and not activeCfg.SendOnDefeat then
         state.sentThisMatch = true
         state.status = "Skipped Defeat"
         return
@@ -668,14 +924,11 @@ local function dispatchMatchWebhook(resultData)
     local dropsSnap = state.bufferedDrops
     state.bufferedDrops = {}
 
-    -- Snapshot units immediately before AutoReplay clears _UNITS; short delay gives ResultsUI data time to settle
-    local gsc = loadGameData().GUIService
+    -- Snapshot units immediately before AutoReplay clears _UNITS; merge ResultsUI fallback when remote payload is nil
     task.spawn(function()
         local okBuild, payload = xpcall(function()
-            local dataTbl = type(resultData) == "table" and resultData
-                or (gsc and gsc.results_ui and gsc.results_ui.settings)
-                or nil
-            if type(dataTbl) == "table" and dataTbl.victory ~= true and not activeCfg.SendOnDefeat then
+            local dataTbl = mergeResultData(resultData)
+            if dataTbl.victory == false and not activeCfg.SendOnDefeat then
                 return "SKIP_DEFEAT"
             end
             return AutoWebhook.BuildPayload(activeCfg, dataTbl, false, dropsSnap)
@@ -730,10 +983,22 @@ local function attachRemotes()
     end
 
     if not state.finishConn and finRemote and finRemote:IsA("RemoteEvent") then
-        state.finishConn = finRemote.OnClientEvent:Connect(function(resultData)
+        state.finishConn = finRemote.OnClientEvent:Connect(function(...)
+            local args = { ... }
+            local picked = nil
+            for _, a in ipairs(args) do
+                if type(a) == "table" then
+                    if a.victory ~= nil or type(a.stats) == "table" or a.xp_reward ~= nil or a.gem_reward ~= nil then
+                        picked = a
+                        break
+                    elseif not picked then
+                        picked = a
+                    end
+                end
+            end
             state.remoteFiredAt = os.clock()
-            task.delay(0.4, function()
-                dispatchMatchWebhook(resultData)
+            task.delay(0.6, function()
+                dispatchMatchWebhook(picked)
             end)
         end)
     end
@@ -750,6 +1015,9 @@ function AutoWebhook.Start(userCfg)
     state.wasFinished = false
     state.lastWave = 0
     state.gameFinAt = nil
+    state.resultsOpenAt = nil
+    state.matchStartedAt = os.clock()
+    state.startCurrencies = readCurrentCurrencies()
     state.bufferedDrops = {}
 
     attachRemotes()
@@ -778,6 +1046,9 @@ function AutoWebhook.Start(userCfg)
                 state.remoteFiredAt = nil
                 state.bufferedDrops = {}
                 state.gameFinAt = nil
+                state.resultsOpenAt = nil
+                state.matchStartedAt = now
+                state.startCurrencies = readCurrentCurrencies()
                 state.status = "Listening"
             end
             state.lastWave = wave
@@ -787,16 +1058,22 @@ function AutoWebhook.Start(userCfg)
                 if gameFin and not state.gameFinAt then
                     state.gameFinAt = now
                 end
-                -- Fallback if server didn't emit game_finished OnClientEvent or UI started late
-                local remotePending = state.remoteFiredAt and (now - state.remoteFiredAt) < 1.5
-                if not state.sentThisMatch and not remotePending and (resultsOpen or (state.gameFinAt and (now - state.gameFinAt) >= 1.5)) then
-                    local gsc = loadGameData().GUIService
-                    local fallbackData = gsc and gsc.results_ui and gsc.results_ui.settings or nil
-                    dispatchMatchWebhook(fallbackData)
+                if resultsOpen and not state.resultsOpenAt then
+                    state.resultsOpenAt = now
+                elseif not resultsOpen then
+                    state.resultsOpenAt = nil
+                end
+                -- Wait ~0.9s after ResultsUI opens (so labels & game_finished remote settle), or 4.0s if only GameFinished flipped
+                local remotePending = state.remoteFiredAt and (now - state.remoteFiredAt) < 1.8
+                local readyByUI = resultsOpen and state.resultsOpenAt and (now - state.resultsOpenAt) >= 0.9
+                local readyByFlag = (not resultsOpen) and state.gameFinAt and (now - state.gameFinAt) >= 4.0
+                if not state.sentThisMatch and not remotePending and (readyByUI or readyByFlag) then
+                    dispatchMatchWebhook(getResultsUISettings())
                 end
             else
                 state.wasFinished = false
                 state.gameFinAt = nil
+                state.resultsOpenAt = nil
             end
             task.wait(0.45)
         end

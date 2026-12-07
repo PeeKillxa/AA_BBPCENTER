@@ -8680,6 +8680,53 @@ if type(ENV._AP_UI_CLEANUP) == "function" then
     pcall(ENV._AP_UI_CLEANUP)
 end
 
+local UI_THREAD_ID = 8
+local function getThreadIdFn()
+    if type(getthreadidentity) == "function" then return getthreadidentity end
+    if type(getidentity) == "function" then return getidentity end
+    if type(get_thread_identity) == "function" then return get_thread_identity end
+    if type(syn) == "table" and type(syn.get_thread_identity) == "function" then return syn.get_thread_identity end
+    return nil
+end
+local function setThreadIdFn()
+    if type(setthreadidentity) == "function" then return setthreadidentity end
+    if type(setidentity) == "function" then return setidentity end
+    if type(set_thread_identity) == "function" then return set_thread_identity end
+    if type(syn) == "table" and type(syn.set_thread_identity) == "function" then return syn.set_thread_identity end
+    return nil
+end
+do
+    local gf = getThreadIdFn()
+    if gf then
+        local okId, curId = pcall(gf)
+        if okId and type(curId) == "number" and curId >= 3 then
+            UI_THREAD_ID = curId
+        end
+    end
+end
+local function restoreUiCapability()
+    local sf = setThreadIdFn()
+    if sf then
+        pcall(sf, UI_THREAD_ID)
+    end
+end
+local function safeCallGame(fn, ...)
+    -- Run game ModuleScript require/service calls in a throwaway coroutine so capability/identity drops never strip CoreGui access from the UI thread
+    local args = table.pack(...)
+    local co = coroutine.create(function()
+        return pcall(fn, table.unpack(args, 1, args.n))
+    end)
+    local cOk, pOk, r1, r2, r3 = coroutine.resume(co)
+    restoreUiCapability()
+    if coroutine.status(co) ~= "dead" then
+        return false, "yielded"
+    end
+    if cOk and pOk then
+        return true, r1, r2, r3
+    end
+    return false, cOk and r1 or pOk
+end
+
 local function loadEngineModule(envPrimary, envAlt, filenames, validator)
     local mod = ENV[envPrimary] or (envAlt and ENV[envAlt])
     if validator(mod) then return mod, nil end
@@ -9839,6 +9886,7 @@ local function clearDropdownSession()
 end
 
 local function closeDropdown(immediate)
+    restoreUiCapability()
     local active = S.activeDropdown
     S.activeDropdown = nil
     clearDropdownSession()
@@ -10028,16 +10076,16 @@ do
         local src = ReplicatedStorage:FindFirstChild("src")
         local loaderMod = src and src:FindFirstChild("Loader")
         if loaderMod then
-            local okL, Loader = pcall(require, loaderMod)
+            local okL, Loader = safeCallGame(require, loaderMod)
             if okL and type(Loader) == "table" then
                 if not cachedGuiService and type(Loader.load_client_service) == "function" then
-                    local okG, svc = pcall(Loader.load_client_service, nil, "GUIService")
+                    local okG, svc = safeCallGame(Loader.load_client_service, nil, "GUIService")
                     if okG and type(svc) == "table" and type(svc.make_unit_gui_model) == "function" then
                         cachedGuiService = svc
                     end
                 end
                 if not cachedUnitServiceCore and type(Loader.load_core_service) == "function" then
-                    local okU, usc = pcall(Loader.load_core_service, nil, "UnitServiceCore")
+                    local okU, usc = safeCallGame(Loader.load_core_service, nil, "UnitServiceCore")
                     if okU and type(usc) == "table" then
                         cachedUnitServiceCore = usc
                     end
@@ -10109,7 +10157,7 @@ do
         local modelClone = nil
         local guiSvc, usc = getServices()
         if guiSvc and hasStreamedUnitModel(usc, unitId) then
-            local okM, mdl = pcall(guiSvc.make_unit_gui_model, unitId, nil, 0, -1.7, -2.5, { render_stand = false })
+            local okM, mdl = safeCallGame(guiSvc.make_unit_gui_model, unitId, nil, 0, -1.7, -2.5, { render_stand = false })
             if okM and typeof(mdl) == "Instance" then
                 modelClone = mdl
             end
@@ -10545,6 +10593,7 @@ local function openDropdown(config)
     local okRender, renderErr = xpcall(function()
         renderRows("")
     end, debug.traceback)
+    restoreUiCapability()
     if not okRender then
         warn("[BBP UI] openDropdown render err:", renderErr)
         closeDropdown(true)
@@ -10779,11 +10828,6 @@ layoutWindow()
 addConnection(root:GetPropertyChangedSignal("AbsoluteSize"), layoutWindow)
 
 local uiTasks = {}
-local function restoreUiCapability()
-    if type(setthreadidentity) == "function" then
-        pcall(setthreadidentity, 8)
-    end
-end
 local function enqueueUiTask(fn)
     if not S.disposed and type(fn) == "function" then
         table.insert(uiTasks, fn)
@@ -11579,6 +11623,10 @@ local function makeDropdownCard(parent, title, subtitle, getOptions, getSelected
     table.insert(repainters, paint)
 
     addConnection(trigger.Activated, function()
+        restoreUiCapability()
+        if type(opts.onBeforeOpen) == "function" then
+            safeCallGame(opts.onBeforeOpen)
+        end
         local options = getOptions() or {}
         openDropdown({
             anchor = trigger,
@@ -11787,6 +11835,10 @@ local function makeMultiDropdownCard(parent, title, subtitle, getOptions, getSet
     table.insert(repainters, paint)
 
     addConnection(trigger.Activated, function()
+        restoreUiCapability()
+        if type(opts.onBeforeOpen) == "function" then
+            safeCallGame(opts.onBeforeOpen)
+        end
         local options = getOptions() or {}
         openDropdown({
             anchor = trigger,
@@ -11912,29 +11964,30 @@ local function studs(v) return string.format("%.1f st", tonumber(v) or 0) end
 
 local function refreshCatalog()
     if AutoMain and type(AutoMain.GetCatalog) == "function" then
-        local ok, cat = pcall(AutoMain.GetCatalog)
+        local ok, cat = safeCallGame(AutoMain.GetCatalog)
         if ok and type(cat) == "table" then
             S.catalog = cat
         end
     end
     if AutoSummer and type(AutoSummer.GetCatalog) == "function" then
-        local okS, sCat = pcall(AutoSummer.GetCatalog)
+        local okS, sCat = safeCallGame(AutoSummer.GetCatalog)
         if okS and type(sCat) == "table" then
             S.summerCatalog = sCat
         end
     end
     if AutoMisc and type(AutoMisc.GetCatalog) == "function" then
-        local okM, mCat = pcall(AutoMisc.GetCatalog)
+        local okM, mCat = safeCallGame(AutoMisc.GetCatalog)
         if okM and type(mCat) == "table" then S.miscCatalog = mCat end
     end
     if AutoEvents and type(AutoEvents.GetCatalog) == "function" then
-        local okEv, evCat = pcall(AutoEvents.GetCatalog)
+        local okEv, evCat = safeCallGame(AutoEvents.GetCatalog)
         if okEv and type(evCat) == "table" then S.eventsCatalog = evCat end
     end
     if AutoExtras and type(AutoExtras.GetCatalog) == "function" then
-        local okEx, exCat = pcall(AutoExtras.GetCatalog)
+        local okEx, exCat = safeCallGame(AutoExtras.GetCatalog)
         if okEx and type(exCat) == "table" then S.extrasCatalog = exCat end
     end
+    restoreUiCapability()
     repaintAll()
     if UI.refreshMainBanner then pcall(UI.refreshMainBanner) end
 end
@@ -12871,14 +12924,14 @@ local function readEquipped()
     local src = ReplicatedStorage:FindFirstChild("src")
     local loaderModule = src and src:FindFirstChild("Loader")
     if not loaderModule then return nil, "Unavailable in lobby / loading" end
-    local okLoader, Loader = pcall(require, loaderModule)
+    local okLoader, Loader = safeCallGame(require, loaderModule)
     if not okLoader or type(Loader) ~= "table" then return nil, "Loader unavailable" end
-    local okSvc, svc = pcall(Loader.load_client_service, nil, "UnitCollectionServiceClient")
-    local okData, units = pcall(Loader.load_data, nil, "Units")
+    local okSvc, svc = safeCallGame(Loader.load_client_service, nil, "UnitCollectionServiceClient")
+    local okData, units = safeCallGame(Loader.load_data, nil, "Units")
     if not okData or type(units) ~= "table" then
         local dataModule = src:FindFirstChild("Data") and src.Data:FindFirstChild("Units")
         if dataModule then
-            local ok, result = pcall(require, dataModule)
+            local ok, result = safeCallGame(require, dataModule)
             if ok then units = result end
         end
     end
@@ -15550,13 +15603,6 @@ local function buildMiscTab()
         end
     end
     makeMultiDropdownCard(sumGrp, "Units Wanted", nil, function()
-        if (not S.miscCatalog or #(S.miscCatalog.WantedUnits or {}) == 0)
-            and AutoMisc and type(AutoMisc.GetCatalog) == "function"
-            and (os.clock() - (S._miscCatTriedAt or 0)) > 2 then
-            S._miscCatTriedAt = os.clock()
-            local okM, mCat = pcall(AutoMisc.GetCatalog)
-            if okM and type(mCat) == "table" then S.miscCatalog = mCat end
-        end
         local out = {}
         local seen = {}
         for _, u in ipairs((S.miscCatalog and S.miscCatalog.WantedUnits) or {}) do
@@ -15571,7 +15617,19 @@ local function buildMiscTab()
         end
         return out
     end, function() return miscCfg.UnitsWanted end, function(set) miscCfg.UnitsWanted = set end,
-    { compact = true, searchable = true })
+    {
+        compact = true,
+        searchable = true,
+        onBeforeOpen = function()
+            if (not S.miscCatalog or #(S.miscCatalog.WantedUnits or {}) == 0)
+                and AutoMisc and type(AutoMisc.GetCatalog) == "function"
+                and (os.clock() - (S._miscCatTriedAt or 0)) > 2 then
+                S._miscCatTriedAt = os.clock()
+                local mCat = AutoMisc.GetCatalog()
+                if type(mCat) == "table" then S.miscCatalog = mCat end
+            end
+        end,
+    })
 
     miscToggle(sumGrp, "Auto Sell Units", "Sells low-rarity units in lobby", "AutoSellUnits", C.red)
     makeMultiDropdownCard(sumGrp, "Sell Rarities", nil, function()

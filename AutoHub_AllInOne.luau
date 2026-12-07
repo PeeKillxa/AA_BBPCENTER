@@ -2633,7 +2633,41 @@ local state = {
     cachedSession = nil,
     cachedData = nil,
     deletedUuids = {},
+    dailyClearedDay = nil,
+    dailyFileCheckedDay = nil,
 }
+
+local ENV = _G
+do
+    if type(getgenv) == "function" then
+        local okG, g = pcall(getgenv)
+        if okG and type(g) == "table" then ENV = g end
+    end
+end
+
+-- Daily Challenge resets server-wide at 07:00 ICT (UTC+7) == 00:00:00 UTC exact
+local function getDailyResetDayKey()
+    local ok, ts = pcall(function() return workspace:GetServerTimeNow() end)
+    local nowSec = (ok and type(ts) == "number" and ts > 1600000000) and math.floor(ts) or os.time()
+    return os.date("!%Y-%m-%d", nowSec)
+end
+
+local function getDailyMarkerPath()
+    local uid = LocalPlayer and LocalPlayer.UserId or 0
+    return "BBPCenter_DailyChallenge_" .. tostring(uid) .. ".txt"
+end
+
+local function markDailyChallengeClearedToday()
+    local today = getDailyResetDayKey()
+    state.dailyClearedDay = today
+    state.dailyFileCheckedDay = today
+    if type(ENV) == "table" then
+        ENV._AMAIN_DAILY_CLEARED_DAY = today
+    end
+    if type(writefile) == "function" then
+        pcall(writefile, getDailyMarkerPath(), today)
+    end
+end
 
 local function mergeConfig(userCfg)
     local cfg = {}
@@ -3225,6 +3259,147 @@ local function pickOwnedPortal(cfg)
     return matches[1]
 end
 
+local function isDailyChallengeClearedToday()
+    local today = getDailyResetDayKey()
+    if state.dailyClearedDay == today then
+        return true
+    end
+    if type(ENV) == "table" and ENV._AMAIN_DAILY_CLEARED_DAY == today then
+        state.dailyClearedDay = today
+        return true
+    end
+    if state.dailyFileCheckedDay ~= today then
+        state.dailyFileCheckedDay = today
+        if type(isfile) == "function" and type(readfile) == "function" then
+            local path = getDailyMarkerPath()
+            local okE, exists = pcall(isfile, path)
+            if okE and exists then
+                local okR, raw = pcall(readfile, path)
+                if okR and type(raw) == "string" and raw:match("^%s*(.-)%s*$") == today then
+                    state.dailyClearedDay = today
+                    if type(ENV) == "table" then ENV._AMAIN_DAILY_CLEARED_DAY = today end
+                    return true
+                end
+            end
+        end
+    end
+
+    -- Also inspect live session profile_data / DailyChallenge pod challenge_id
+    local sess = getSession()
+    local profile = sess and sess.profile_data
+    if type(profile) == "table" then
+        if rawget(profile, "daily_challenge_completed") == true or rawget(profile, "completed_daily_challenge") == true then
+            markDailyChallengeClearedToday()
+            return true
+        end
+        local lvlData = rawget(profile, "level_data")
+        local completedMap = (type(lvlData) == "table" and (rawget(lvlData, "completed_challenges") or rawget(lvlData, "completed_daily_challenges")))
+            or rawget(profile, "completed_challenges")
+            or rawget(profile, "challenge_data")
+        if type(completedMap) == "table" then
+            local dcRoot = workspace:FindFirstChild("_CHALLENGES") and workspace._CHALLENGES:FindFirstChild("DailyChallenge")
+            if dcRoot then
+                for _, pod in ipairs(dcRoot:GetChildren()) do
+                    local cid = readValue(pod, "challenge_id", nil)
+                        or readValue(pod, "current_challenge", nil)
+                        or readValue(pod, "ChallengeId", nil)
+                    if type(cid) == "string" and cid ~= "" then
+                        local entry = completedMap[cid]
+                        if entry == true or (type(entry) == "number" and entry > 0) or (type(entry) == "table" and (entry.completed == true or (tonumber(entry.times_completed) or 0) > 0)) then
+                            markDailyChallengeClearedToday()
+                            return true
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function isInDailyChallengeMatch(cfg)
+    local data = loadGameData()
+    local ld = data.Loader and data.Loader.LevelData
+    if type(ld) == "table" then
+        if ld.is_daily_challenge == true or ld.daily_challenge == true then
+            return true
+        end
+        for _, field in ipairs({ ld.id, ld.name, ld._challenge, ld.mode }) do
+            local s = tostring(field or ""):lower()
+            if s:find("daily_challenge", 1, true) or s:find("daily challenge", 1, true) or s == "__daily_challenge" then
+                return true
+            end
+        end
+    end
+    local dataFolder = workspace:FindFirstChild("_DATA")
+    if dataFolder then
+        for _, key in ipairs({ "Level", "MapName", "Challenge", "Mode" }) do
+            local s = tostring(readValue(dataFolder, key, "") or ""):lower()
+            if s:find("daily", 1, true) then
+                return true
+            end
+        end
+    end
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local resultsGui = pgui and pgui:FindFirstChild("ResultsUI")
+    if resultsGui then
+        for _, d in ipairs(resultsGui:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Visible then
+                local txt = tostring(d.Text or ""):gsub("<[^>]+>", ""):lower()
+                if txt:find("daily challenge", 1, true) then
+                    return true
+                end
+            end
+        end
+    end
+    return type(cfg) == "table" and cfg.ModeKind == "DailyChallenge"
+end
+
+local function detectMatchVictory(resultsGui)
+    local dataFolder = workspace:FindFirstChild("_DATA")
+    if dataFolder then
+        for _, key in ipairs({ "Victory", "Won", "IsVictory" }) do
+            local v = readValue(dataFolder, key, nil)
+            if type(v) == "boolean" then
+                return v
+            end
+        end
+    end
+    local data = loadGameData()
+    if data.Loader and type(data.Loader.load_client_service) == "function" then
+        local okG, gsc = pcall(data.Loader.load_client_service, nil, "GUIService")
+        local rui = okG and type(gsc) == "table" and gsc.results_ui
+        if type(rui) == "table" then
+            for _, k in ipairs({ "settings", "data", "last_result", "result" }) do
+                if type(rui[k]) == "table" and type(rui[k].victory) == "boolean" then
+                    return rui[k].victory
+                end
+            end
+        end
+    end
+    if resultsGui then
+        for _, d in ipairs(resultsGui:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Visible then
+                local low = tostring(d.Text or ""):gsub("<[^>]+>", ""):lower()
+                if low:find("victory", 1, true) or low:find("stage clear", 1, true) or low:find("you won", 1, true) then
+                    return true
+                elseif low:find("defeat", 1, true) or low:find("game over", 1, true) or low:find("you lost", 1, true) then
+                    return false
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function AutoMain.GetDailyResetDayKey()
+    return getDailyResetDayKey()
+end
+
+function AutoMain.IsDailyChallengeClearedToday()
+    return isDailyChallengeClearedToday()
+end
+
 local function lobbyRootForKind(kind)
     if kind == "Story" then
         return workspace:FindFirstChild("_LOBBIES") and workspace._LOBBIES:FindFirstChild("Story")
@@ -3451,6 +3626,10 @@ local function stepLobbyJoin(cfg, remotes)
         end
         return
     elseif kind == "Challenge" or kind == "DailyChallenge" then
+        if kind == "DailyChallenge" and isDailyChallengeClearedToday() then
+            state.status = "Daily Challenge cleared today (resets 07:00 TH)"
+            return
+        end
         local cid = (kind == "DailyChallenge") and "__DAILY_CHALLENGE" or "__NORMAL_CHALLENGE"
         joinNormalPod(cfg, remotes, kind, cid)
         return
@@ -3533,6 +3712,28 @@ local function stepInMatch(cfg, remotes)
     local readyForVote = resultsOpen or (gameFin and (now - (state.matchFlags.gameFinAt or now)) >= 1.8)
     if not readyForVote then
         return
+    end
+
+    -- Daily Challenge gives rewards once per server day (resets 07:00 TH / 00:00 UTC):
+    -- on Victory, mark today cleared and return to lobby (wait ~2s so webhook fires cleanly) instead of replaying.
+    if isInDailyChallengeMatch(cfg) then
+        if not state.matchFlags.dailyVictoryChecked and detectMatchVictory(resultsGui) == true then
+            state.matchFlags.dailyVictoryChecked = true
+            state.matchFlags.dailyClearedAt = now
+            markDailyChallengeClearedToday()
+        end
+        if state.matchFlags.dailyVictoryChecked or isDailyChallengeClearedToday() then
+            local clearedAt = state.matchFlags.dailyClearedAt or now
+            if (now - clearedAt) < 2.0 then
+                state.status = "Daily Cleared (waiting webhook)"
+                return
+            end
+            if (now - (state.matchFlags.lastVoteAt or 0)) >= 4.0 then
+                state.matchFlags.lastVoteAt = now
+                returnToLobby(cfg, remotes, "Daily Cleared -> Lobby")
+            end
+            return
+        end
     end
 
     if type(getgenv) == "function" then

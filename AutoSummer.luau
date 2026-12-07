@@ -112,7 +112,9 @@ local AVOID_LIMIT_KIND = {
 
 local SMART_CAPS = {
     Safest = { speed = 25, regen = 0.5, health = 50, diffCap = 4 },
+    Safe = { speed = 60, regen = 1.0, health = 120, diffCap = 6 },
     Balanced = { speed = 100, regen = 2.0, health = 200, diffCap = 8 },
+    Risky = { speed = 175, regen = 3.5, health = 450, diffCap = 12 },
     Riskiest = { speed = 250, regen = 5.0, health = 800, diffCap = 16 },
 }
 

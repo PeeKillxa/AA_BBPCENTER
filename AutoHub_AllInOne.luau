@@ -4049,7 +4049,9 @@ local AVOID_LIMIT_KIND = {
 
 local SMART_CAPS = {
     Safest = { speed = 25, regen = 0.5, health = 50, diffCap = 4 },
+    Safe = { speed = 60, regen = 1.0, health = 120, diffCap = 6 },
     Balanced = { speed = 100, regen = 2.0, health = 200, diffCap = 8 },
+    Risky = { speed = 175, regen = 3.5, health = 450, diffCap = 12 },
     Riskiest = { speed = 250, regen = 5.0, health = 800, diffCap = 16 },
 }
 
@@ -14060,7 +14062,17 @@ local function applyXTConfig(parsed)
                 matched = true
             elseif k == "event_card_smart_level" and type(v) == "string" then
                 local low = v:lower()
-                summerCfg.SmartLevel = (low:find("safe") and "Safest") or (low:find("risk") and "Riskiest") or "Balanced"
+                if low == "safest" then
+                    summerCfg.SmartLevel = "Safest"
+                elseif low == "safe" then
+                    summerCfg.SmartLevel = "Safe"
+                elseif low == "risky" then
+                    summerCfg.SmartLevel = "Risky"
+                elseif low == "riskiest" then
+                    summerCfg.SmartLevel = "Riskiest"
+                else
+                    summerCfg.SmartLevel = "Balanced"
+                end
                 matched = true
             elseif k == "event_card_take" and type(v) == "table" then
                 rawTakeSelected = v
@@ -14893,12 +14905,17 @@ local function buildSummerTab()
     makeSegmentedCard(cardsSettings, "Pick Mode", "Manual: Priority | Smart: Auto",
         { { value = "Manual", label = "Manual" }, { value = "Smart", label = "Smart" } },
         function() return summerCfg.PickMode end,
-        function(val) summerCfg.PickMode = val end)
-    makeDropdownCard(cardsSettings, "Smart Level", nil, function()
+        function(val)
+            summerCfg.PickMode = val
+            if UI.syncCardModeVisibility then UI.syncCardModeVisibility() end
+        end)
+    local smartLevelCard = makeDropdownCard(cardsSettings, "Smart Level", nil, function()
         return {
-            { value = "Safest", label = "Safest (Speed +25%, Regen 0.5%, HP +50%)" },
-            { value = "Balanced", label = "Balanced (Speed +100%, Regen 2%, HP +200%)" },
-            { value = "Riskiest", label = "Riskiest (Speed +250%, Regen 5%, HP +800%)" },
+            { value = "Safest", label = "Safest" },
+            { value = "Safe", label = "Safe" },
+            { value = "Balanced", label = "Balanced" },
+            { value = "Risky", label = "Risky" },
+            { value = "Riskiest", label = "Riskiest" },
         }
     end, function() return summerCfg.SmartLevel end, function(item)
         summerCfg.SmartLevel = item.value
@@ -14912,6 +14929,17 @@ local function buildSummerTab()
     local pLeft, pRight = makeColumns(cardsPage)
     local takeGroup = makeGroup(pLeft, "TakePriorityGroup", "Take Priority", "grid")
     local avoidGroup = makeGroup(pRight, "AvoidPriorityGroup", "Avoid Priority", "bolt")
+
+    local function syncCardModeVisibility()
+        local isSmart = (summerCfg.PickMode == "Smart")
+        smartLevelCard.Visible = isSmart
+        if diffNowVal and diffNowVal.Parent then diffNowVal.Parent.Visible = isSmart end
+        if teamDmgVal and teamDmgVal.Parent then teamDmgVal.Parent.Visible = isSmart end
+        if pLeft and pLeft.Parent then pLeft.Parent.Visible = not isSmart end
+    end
+    UI.syncCardModeVisibility = syncCardModeVisibility
+    syncCardModeVisibility()
+    table.insert(repainters, syncCardModeVisibility)
 
     local takeRowsConns, avoidRowsConns = {}, {}
     local takeRows = {}

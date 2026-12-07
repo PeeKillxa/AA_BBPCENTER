@@ -1172,6 +1172,17 @@ local function stepInMatch(cfg, remotes)
         return
     end
 
+    -- Wait for AutoWebhook to finish posting before teleporting/replaying (prevents intermittent dropped webhooks)
+    if not state.matchFlags.readyVoteAt then
+        state.matchFlags.readyVoteAt = now
+    end
+    if type(ENV) == "table" and ENV._AW_ENABLED == true and ENV._AW_SENT_THIS_MATCH ~= true then
+        if (now - state.matchFlags.readyVoteAt) < 4.5 then
+            state.status = "Waiting webhook..."
+            return
+        end
+    end
+
     -- Daily Challenge gives rewards once per server day (resets 07:00 TH / 00:00 UTC):
     -- Victory -> mark today cleared + return to lobby (after ~2s so webhook fires cleanly).
     -- Defeat  -> do NOT mark cleared + return to lobby so Lobby auto-join can Find Match again.

@@ -896,8 +896,16 @@ function AutoWebhook.SendTest(userCfg)
     return ok, msg
 end
 
+local function syncWebhookEnvFlags()
+    if type(ENV) ~= "table" then return end
+    local cfg = state.cfg
+    ENV._AW_ENABLED = (state.running == true and type(cfg) == "table" and cfg.Enabled == true and isValidWebhookUrl(cfg.WebhookUrl))
+    ENV._AW_SENT_THIS_MATCH = (state.postDoneThisMatch == true)
+end
+
 function AutoWebhook.SetConfig(userCfg)
     state.cfg = mergeConfig(userCfg)
+    syncWebhookEnvFlags()
     return state.cfg
 end
 
@@ -908,6 +916,8 @@ local function dispatchMatchWebhook(resultData)
     if not isValidWebhookUrl(activeCfg.WebhookUrl) then
         state.status = "Invalid Webhook URL"
         state.lastError = "Invalid Discord webhook URL"
+        state.postDoneThisMatch = true
+        syncWebhookEnvFlags()
         return
     end
     if state.sentThisMatch then return end
@@ -915,6 +925,8 @@ local function dispatchMatchWebhook(resultData)
 
     if type(resultData) == "table" and resultData.victory == false and not activeCfg.SendOnDefeat then
         state.sentThisMatch = true
+        state.postDoneThisMatch = true
+        syncWebhookEnvFlags()
         state.status = "Skipped Defeat"
         return
     end
@@ -936,19 +948,30 @@ local function dispatchMatchWebhook(resultData)
         if not okBuild then
             state.status = "Build err"
             state.lastError = tostring(payload)
+            state.postDoneThisMatch = true
+            syncWebhookEnvFlags()
             warn("[AutoWebhook]", payload)
             return
         end
         if payload == "SKIP_DEFEAT" then
             state.status = "Skipped Defeat"
+            state.postDoneThisMatch = true
+            syncWebhookEnvFlags()
             return
         end
         local ok, msg = postPayload(activeCfg.WebhookUrl, payload)
+        if not ok then
+            -- Retry once on transient network error / Discord 429 rate-limit
+            task.wait(1.2)
+            ok, msg = postPayload(activeCfg.WebhookUrl, payload)
+        end
         state.status = msg
         if not ok then
             state.lastError = msg
             warn("[AutoWebhook]", msg)
         end
+        state.postDoneThisMatch = true
+        syncWebhookEnvFlags()
     end)
 end
 
@@ -997,7 +1020,7 @@ local function attachRemotes()
                 end
             end
             state.remoteFiredAt = os.clock()
-            task.delay(0.6, function()
+            task.delay(0.45, function()
                 dispatchMatchWebhook(picked)
             end)
         end)
@@ -1011,6 +1034,7 @@ function AutoWebhook.Start(userCfg)
     state.status = "Listening"
     state.lastError = nil
     state.sentThisMatch = false
+    state.postDoneThisMatch = false
     state.remoteFiredAt = nil
     state.wasFinished = false
     state.lastWave = 0
@@ -1019,6 +1043,7 @@ function AutoWebhook.Start(userCfg)
     state.matchStartedAt = os.clock()
     state.startCurrencies = readCurrentCurrencies()
     state.bufferedDrops = {}
+    syncWebhookEnvFlags()
 
     attachRemotes()
 
@@ -1043,6 +1068,7 @@ function AutoWebhook.Start(userCfg)
 
             if (state.wasFinished and not matchEnded) or (wave <= 1 and (state.lastWave or 0) >= 1 and wave < (state.lastWave or 0)) then
                 state.sentThisMatch = false
+                state.postDoneThisMatch = false
                 state.remoteFiredAt = nil
                 state.bufferedDrops = {}
                 state.gameFinAt = nil
@@ -1050,6 +1076,7 @@ function AutoWebhook.Start(userCfg)
                 state.matchStartedAt = now
                 state.startCurrencies = readCurrentCurrencies()
                 state.status = "Listening"
+                syncWebhookEnvFlags()
             end
             state.lastWave = wave
 
@@ -1063,10 +1090,10 @@ function AutoWebhook.Start(userCfg)
                 elseif not resultsOpen then
                     state.resultsOpenAt = nil
                 end
-                -- Wait ~0.9s after ResultsUI opens (so labels & game_finished remote settle), or 4.0s if only GameFinished flipped
-                local remotePending = state.remoteFiredAt and (now - state.remoteFiredAt) < 1.8
-                local readyByUI = resultsOpen and state.resultsOpenAt and (now - state.resultsOpenAt) >= 0.9
-                local readyByFlag = (not resultsOpen) and state.gameFinAt and (now - state.gameFinAt) >= 4.0
+                -- Wait ~0.55s after ResultsUI opens (so labels & game_finished remote settle), or 2.8s if only GameFinished flipped
+                local remotePending = state.remoteFiredAt and (now - state.remoteFiredAt) < 1.4
+                local readyByUI = resultsOpen and state.resultsOpenAt and (now - state.resultsOpenAt) >= 0.55
+                local readyByFlag = (not resultsOpen) and state.gameFinAt and (now - state.gameFinAt) >= 2.8
                 if not state.sentThisMatch and not remotePending and (readyByUI or readyByFlag) then
                     dispatchMatchWebhook(getResultsUISettings())
                 end
@@ -1075,7 +1102,7 @@ function AutoWebhook.Start(userCfg)
                 state.gameFinAt = nil
                 state.resultsOpenAt = nil
             end
-            task.wait(0.45)
+            task.wait(0.35)
         end
     end)
 
@@ -1085,6 +1112,8 @@ end
 function AutoWebhook.Stop()
     state.running = false
     state.status = "Idle"
+    state.postDoneThisMatch = false
+    syncWebhookEnvFlags()
     if state.watchThread then
         pcall(task.cancel, state.watchThread)
         state.watchThread = nil

@@ -611,7 +611,17 @@ function AutoPlace.ScanMap(cfg)
 end
 
 local function isFarmDef(def)
-    return def.farm_amount ~= nil or def._NO_ATTACKS_UNIT == true
+    if type(def) ~= "table" then return false end
+    if def.farm_amount ~= nil or def._NO_ATTACKS_UNIT == true or def.is_farm == true then
+        return true
+    end
+    if type(def.unit_type) == "string" and def.unit_type:lower():find("farm", 1, true) then
+        return true
+    end
+    if type(def.upgrade) == "table" and type(def.upgrade[1]) == "table" and def.upgrade[1].farm_amount ~= nil then
+        return true
+    end
+    return false
 end
 
 local function isUniqueRec(rec)
@@ -2157,10 +2167,26 @@ function AutoPlace.Step(cfg)
             myAttackers += 1
         end
     end
+    local hasUnplacedFarm = false
+    if cfg.AutoPlace ~= false and cfg.PlaceFarms and cfg.FarmsBeforeAttackers then
+        for _, ue in ipairs(equipped) do
+            if ue.isFarm then
+                local cUuid = countByUuid[ue.uuid] or 0
+                local cId = countById[ue.id] or 0
+                local cGlob = ue.id and (globalCountById[ue.id] or 0) or 0
+                local gCap = ue.globalCap or (ue.id and state.learnedGlobalCap[ue.id])
+                local blk = (state.blockedUntil[ue.uuid] or 0) > now
+                    or (ue.id and (state.blockedUntil[ue.id] or 0) > now)
+                if not blk and cUuid < ue.cap and cId < (ue.gameCap or ue.cap) and (not gCap or cGlob < gCap) then
+                    hasUnplacedFarm = true
+                    break
+                end
+            end
+        end
+    end
+
     local _, allFarms = collectUpgradeCandidates(core, cfg, placed)
-    local skipNewFarms = false
-    if cfg.AutoUpgrade and cfg.UpgradeFarmsFirst and myAttackers >= 1 and #allFarms > 0 then
-        skipNewFarms = true
+    if not hasUnplacedFarm and cfg.AutoUpgrade and cfg.UpgradeFarmsFirst and myAttackers >= 1 and #allFarms > 0 then
         if state.lastFarmAction ~= "upgrade" then
             if stepUpgrade(core, cfg, placed, true) then
                 state.lastFarmAction = "upgrade"
@@ -2171,9 +2197,10 @@ function AutoPlace.Step(cfg)
     end
 
     local nextCandidate = nil
+    local savingForFarm = false
     if cfg.AutoPlace ~= false and core.SpawnRF then
         for _, unitEntry in ipairs(equipped) do
-            if unitEntry.isFarm and (not cfg.PlaceFarms or skipNewFarms) then
+            if unitEntry.isFarm and not cfg.PlaceFarms then
                 continue
             end
             local currentByUuid = countByUuid[unitEntry.uuid] or 0
@@ -2195,6 +2222,11 @@ function AutoPlace.Step(cfg)
                     if yen < cost then
                         if not nextCandidate and cfg.ShowNextPlacement then
                             nextCandidate = { unitEntry = unitEntry, spot = spot }
+                        end
+                        if unitEntry.isFarm and cfg.FarmsBeforeAttackers then
+                            savingForFarm = true
+                            state.lastAction = "Saving for farm: " .. tostring(unitEntry.id)
+                            break
                         end
                     elseif (now - lastT) >= cfg.PlaceDelay then
                         local lookVec = Vector3.new(0, 0, -1)
@@ -2244,7 +2276,9 @@ function AutoPlace.Step(cfg)
 
     updateNextPlacementVisual(cfg, nextCandidate, yen)
     updatePlaceAreaVisual(core, cfg, placed, equipped)
-    stepUpgrade(core, cfg, placed, false)
+    if not savingForFarm then
+        stepUpgrade(core, cfg, placed, false)
+    end
     return nil
 end
 

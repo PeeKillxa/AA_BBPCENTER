@@ -4692,6 +4692,8 @@ local function parseEffectText(text)
 
     if l:find("summerpearl", 1, true) or l:find("reward currency", 1, true) then return "Summer Pearls", math.abs(num) end
     if l:find("secret drop", 1, true) then return "Secret Drop", math.abs(num) end
+    if l:find("item reward", 1, true) or l:find("extra item", 1, true) then return "Item Reward", math.max(1, math.abs(num)) end
+    if l:find("damage taken", 1, true) then return "Damage Taken", math.abs(num) end
     if l:find("star golem", 1, true) then return "Star Golem Chance", math.abs(num) end
     if l:find("blessing", 1, true) then return "Blessings", math.max(1, math.abs(num)) end
     if l:find("curse", 1, true) then return "Curses", math.max(1, math.abs(num)) end
@@ -4732,6 +4734,10 @@ local function parseRawEffects(effList)
                 name, amt = "Summer Pearls", math.abs(rawAmt * 100)
             elseif t == "secret_drop" then
                 name, amt = "Secret Drop", math.abs(rawAmt * 100)
+            elseif t == "item_reward" or t == "extra_item" or t == "bonus_item" then
+                name, amt = "Item Reward", math.max(1, math.abs(rawAmt))
+            elseif t == "damage_taken" or t == "enemy_damage_taken" then
+                name, amt = "Damage Taken", math.abs(rawAmt * 100)
             elseif t == "resource_gain" then
                 name, amt = "Money", math.abs(rawAmt)
             elseif t == "golem_chance" then
@@ -13493,7 +13499,10 @@ local function parseXTConfig(raw)
                 end
                 parsed[key] = list
             elseif op == "{" then
-                local okJ, dec = pcall(function() return HttpService:JSONDecode("{" .. val) end)
+                local okJ, dec = pcall(function() return HttpService:JSONDecode(val) end)
+                if not okJ then
+                    okJ, dec = pcall(function() return HttpService:JSONDecode("{" .. val) end)
+                end
                 parsed[key] = okJ and dec or val
             end
         end
@@ -13974,6 +13983,8 @@ local function applyXTConfig(parsed)
     }
 
     local modeEnabledFlags = {}
+    local rawTakeSelected, rawTakeOrder = nil, nil
+    local rawAvoidSelected, rawAvoidOrder = nil, nil
     local applied, skipped = 0, 0
 
     local function processMap(tbl)
@@ -14051,15 +14062,17 @@ local function applyXTConfig(parsed)
                 local low = v:lower()
                 summerCfg.SmartLevel = (low:find("safe") and "Safest") or (low:find("risk") and "Riskiest") or "Balanced"
                 matched = true
-            elseif (k == "event_card_take" or k == "event_card_take_order") and type(v) == "table" then
-                local list = {}
-                for _, e in ipairs(v) do table.insert(list, trim(e)) end
-                if #list > 0 then summerCfg.TakePriority = list end
+            elseif k == "event_card_take" and type(v) == "table" then
+                rawTakeSelected = v
                 matched = true
-            elseif (k == "event_card_avoid" or k == "event_card_avoid_order") and type(v) == "table" then
-                local list = {}
-                for _, e in ipairs(v) do table.insert(list, normCardAvoid(e)) end
-                if #list > 0 then summerCfg.AvoidPriority = list end
+            elseif k == "event_card_take_order" and type(v) == "table" then
+                rawTakeOrder = v
+                matched = true
+            elseif k == "event_card_avoid" and type(v) == "table" then
+                rawAvoidSelected = v
+                matched = true
+            elseif k == "event_card_avoid_order" and type(v) == "table" then
+                rawAvoidOrder = v
                 matched = true
             elseif k == "event_card_limits" and type(v) == "table" then
                 local lim = {}
@@ -14247,6 +14260,57 @@ local function applyXTConfig(parsed)
     end
 
     processMap(parsed)
+
+    local function resolveOrderedCards(selectedList, orderList, normFn)
+        local function norm(x) return normFn and normFn(x) or trim(x) end
+        if type(selectedList) == "table" and #selectedList > 0 then
+            local selSet, selNorm = {}, {}
+            for _, e in ipairs(selectedList) do
+                local n = norm(e)
+                if n ~= "" and not selSet[n] then
+                    selSet[n] = true
+                    table.insert(selNorm, n)
+                end
+            end
+            if type(orderList) == "table" and #orderList > 0 then
+                local out, added = {}, {}
+                for _, e in ipairs(orderList) do
+                    local n = norm(e)
+                    if selSet[n] and not added[n] then
+                        added[n] = true
+                        table.insert(out, n)
+                    end
+                end
+                for _, n in ipairs(selNorm) do
+                    if not added[n] then
+                        added[n] = true
+                        table.insert(out, n)
+                    end
+                end
+                return out
+            end
+            return selNorm
+        elseif type(orderList) == "table" and #orderList > 0 then
+            local out, added = {}, {}
+            for _, e in ipairs(orderList) do
+                local n = norm(e)
+                if n ~= "" and not added[n] then
+                    added[n] = true
+                    table.insert(out, n)
+                end
+            end
+            return out
+        end
+        return nil
+    end
+    local resolvedTake = resolveOrderedCards(rawTakeSelected, rawTakeOrder, nil)
+    if resolvedTake and #resolvedTake > 0 then
+        summerCfg.TakePriority = resolvedTake
+    end
+    local resolvedAvoid = resolveOrderedCards(rawAvoidSelected, rawAvoidOrder, normCardAvoid)
+    if resolvedAvoid and #resolvedAvoid > 0 then
+        summerCfg.AvoidPriority = resolvedAvoid
+    end
 
     -- Resolve active ModeKind, WorldId, Act, FindMatch coherently
     local priorityModes = { "DailyChallenge", "Challenge", "Raid", "Artifact", "Legend", "Portal", "Mansion", "Story" }
@@ -14994,14 +15058,15 @@ local function buildSummerTab()
     end
 
     buildPriorityEditor(takeGroup, "TakePriority", "TakeLimits", takeRowsConns, takeRows, false, {
-        "Summer Pearls", "Secret Drop", "Attack", "Range", "Cooldown", "Active Cooldown",
-        "Money", "Star Golem Chance", "Blessings", "Boss Damage", "Damage vs Flying",
+        "Summer Pearls", "Secret Drop", "Item Reward", "Attack", "Range", "Cooldown", "Active Cooldown",
+        "Money", "Star Golem Chance", "Blessings", "Boss Damage", "Damage vs Flying", "Damage Taken",
         "Phys Damage", "Magic Damage", "Crit Chance", "Lightning Strikes",
     })
     buildPriorityEditor(avoidGroup, "AvoidPriority", "AvoidLimits", avoidRowsConns, avoidRows, true, {
         "Enemy Health", "Enemy Speed", "Enemy Regen", "Enemy Shield",
         "Magic Resist", "Physical Resist", "Unit Cost", "Flying Chance",
         "New Path", "Curses", "Explosive Deaths", "Burst Speed",
+        "Enemy Passive", "Lightning Strikes",
     })
 
     -- 4. CHARMS

@@ -755,6 +755,8 @@ local function parseEffectText(text)
 
     if l:find("summerpearl", 1, true) or l:find("reward currency", 1, true) then return "Summer Pearls", math.abs(num) end
     if l:find("secret drop", 1, true) then return "Secret Drop", math.abs(num) end
+    if l:find("item reward", 1, true) or l:find("extra item", 1, true) then return "Item Reward", math.max(1, math.abs(num)) end
+    if l:find("damage taken", 1, true) then return "Damage Taken", math.abs(num) end
     if l:find("star golem", 1, true) then return "Star Golem Chance", math.abs(num) end
     if l:find("blessing", 1, true) then return "Blessings", math.max(1, math.abs(num)) end
     if l:find("curse", 1, true) then return "Curses", math.max(1, math.abs(num)) end
@@ -795,6 +797,10 @@ local function parseRawEffects(effList)
                 name, amt = "Summer Pearls", math.abs(rawAmt * 100)
             elseif t == "secret_drop" then
                 name, amt = "Secret Drop", math.abs(rawAmt * 100)
+            elseif t == "item_reward" or t == "extra_item" or t == "bonus_item" then
+                name, amt = "Item Reward", math.max(1, math.abs(rawAmt))
+            elseif t == "damage_taken" or t == "enemy_damage_taken" then
+                name, amt = "Damage Taken", math.abs(rawAmt * 100)
             elseif t == "resource_gain" then
                 name, amt = "Money", math.abs(rawAmt)
             elseif t == "golem_chance" then

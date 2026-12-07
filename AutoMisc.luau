@@ -99,6 +99,7 @@ local state = {
     nextSummonAt = 0,
     nextSellAt = 0,
     nextSellSkinsAt = 0,
+    rejectedSkinUuids = {},
     nextVisualAt = 0,
     antiAfkConn = nil,
     reconnectConn = nil,
@@ -893,6 +894,14 @@ local function stepSellSkins(cfg, remotes)
     if type(uniqueItems) ~= "table" then return end
 
     local equippedSkinUuids = {}
+    local eqSkins = sess and sess.profile_data and sess.profile_data.equipped_skins
+    if type(eqSkins) == "table" then
+        for _, v in pairs(eqSkins) do
+            if type(v) == "string" and v ~= "" then
+                equippedSkinUuids[v] = true
+            end
+        end
+    end
     local col = sess and sess.collection and sess.collection.collection_profile_data
     if type(col) == "table" and type(col.owned_units) == "table" then
         for _, u in pairs(col.owned_units) do
@@ -913,32 +922,43 @@ local function stepSellSkins(cfg, remotes)
 
     local byItemId = {}
     local protectedByItemId = {}
-    for uuid, item in pairs(uniqueItems) do
-        if type(item) == "table" and item.item_id then
-            local def = data.Items[item.item_id]
-            local grp = type(def) == "table" and tostring(def.item_group or def.group or def.category or ""):lower() or ""
-            local udata = type(item._unique_item_data) == "table" and item._unique_item_data or nil
-            local isSkin = grp == "skins" or grp == "skin"
-                or (type(def) == "table" and (def.is_skin == true or def.skin_unit ~= nil or def.skin_id ~= nil))
-                or (udata ~= nil and udata._unique_skin_data ~= nil)
-            if isSkin then
-                local isProtected = equippedSkinUuids[uuid] == true
-                    or item.locked == true
-                    or item.equipped == true
-                    or (udata ~= nil and (udata._e ~= nil or udata.equipped_on ~= nil or udata.unit_uuid ~= nil or udata.locked == true))
-                if isProtected then
-                    protectedByItemId[item.item_id] = (protectedByItemId[item.item_id] or 0) + 1
-                else
-                    local rar = type(def) == "table" and tostring(def.rarity or "") or ""
-                    local rarMatch = (hasRarityFilter and rarities[rar] == true)
-                        or (not hasRarityFilter and keepOne)
-                    if rarMatch then
-                        local bucket = byItemId[item.item_id]
-                        if not bucket then
-                            bucket = {}
-                            byItemId[item.item_id] = bucket
+    local now = os.clock()
+    for key, item in pairs(uniqueItems) do
+        if type(item) == "table" then
+            local itemId = item.item_id or item.id
+            local uuid = tostring(item.uuid or key or "")
+            local isValidUuid = uuid ~= "" and uuid:find("%x%x%x%x") ~= nil
+            local rejAt = state.rejectedSkinUuids[uuid]
+            if itemId and isValidUuid and not (rejAt and (now - rejAt) < 120) then
+                local def = data.Items[itemId]
+                local grp = type(def) == "table" and tostring(def.item_group or def.group or def.category or ""):lower() or ""
+                local udata = type(item._unique_item_data) == "table" and item._unique_item_data or nil
+                local isSkin = grp == "skins" or grp == "skin"
+                    or (type(def) == "table" and (def.is_skin == true or def.skin_unit ~= nil or def.skin_id ~= nil))
+                    or (udata ~= nil and udata._unique_skin_data ~= nil)
+                if isSkin then
+                    local isProtected = equippedSkinUuids[uuid] == true
+                        or item.locked == true
+                        or item.is_locked == true
+                        or item.favorited == true
+                        or item.favorite == true
+                        or item.equipped == true
+                        or (type(def) == "table" and (def.cannot_delete == true or def.undeletable == true))
+                        or (udata ~= nil and (udata._e ~= nil or udata.equipped_on ~= nil or udata.unit_uuid ~= nil or udata.locked == true))
+                    if isProtected then
+                        protectedByItemId[itemId] = (protectedByItemId[itemId] or 0) + 1
+                    else
+                        local rar = type(def) == "table" and tostring(def.rarity or "") or ""
+                        local rarMatch = (hasRarityFilter and rarities[rar] == true)
+                            or (not hasRarityFilter and keepOne)
+                        if rarMatch then
+                            local bucket = byItemId[itemId]
+                            if not bucket then
+                                bucket = {}
+                                byItemId[itemId] = bucket
+                            end
+                            table.insert(bucket, uuid)
                         end
-                        table.insert(bucket, tostring(uuid))
                     end
                 end
             end
@@ -951,21 +971,35 @@ local function stepSellSkins(cfg, remotes)
         local startIdx = (keepOne and (protectedByItemId[itemId] or 0) == 0) and 2 or 1
         for i = startIdx, #uuids do
             table.insert(toSell, uuids[i])
-            if #toSell >= 30 then break end
+            if #toSell >= 10 then break end
         end
-        if #toSell >= 30 then break end
+        if #toSell >= 10 then break end
     end
 
     if #toSell > 0 and not cfg.DryRun then
         state.status = "Sell Skins (" .. #toSell .. ")"
-        if remotes.SellSkins then
-            invokeRemote(remotes.SellSkins, toSell)
-        elseif remotes.DeleteUniqueItems then
-            invokeRemote(remotes.DeleteUniqueItems, toSell)
+        local delRemote = remotes.DeleteUniqueItems or remotes.SellSkins
+        if delRemote then
+            local ok, res = invokeRemote(delRemote, toSell)
+            if (not ok or res == false or type(res) == "string") and #toSell > 1 then
+                -- Batch rejected (e.g. one protected/locked skin or server batch cap): retry 1-by-1 and blacklist rejected UUIDs
+                for _, oneUuid in ipairs(toSell) do
+                    local ok1, res1 = invokeRemote(delRemote, { oneUuid })
+                    if not ok1 or res1 == false or type(res1) == "string" then
+                        state.rejectedSkinUuids[oneUuid] = os.clock()
+                    end
+                    task.wait(0.15)
+                end
+            elseif not ok or res == false or type(res) == "string" then
+                state.rejectedSkinUuids[toSell[1]] = os.clock()
+            end
         elseif remotes.DeleteUniqueItem then
-            for _, uuid in ipairs(toSell) do
-                invokeRemote(remotes.DeleteUniqueItem, uuid)
-                task.wait(0.08)
+            for _, oneUuid in ipairs(toSell) do
+                local ok1, res1 = invokeRemote(remotes.DeleteUniqueItem, oneUuid)
+                if not ok1 or res1 == false or type(res1) == "string" then
+                    state.rejectedSkinUuids[oneUuid] = os.clock()
+                end
+                task.wait(0.15)
             end
         end
     end

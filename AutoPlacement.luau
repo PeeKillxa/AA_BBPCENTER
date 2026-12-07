@@ -123,6 +123,11 @@ local state = {
     lastPlaceAt = {},
     failStreak = {},
     blockedUntil = {},
+    learnedGlobalCap = {},
+    learnedUnitCap = {},
+    lastSpawnAttempt = nil,
+    msgConn = nil,
+    msgGuiRef = nil,
     lastVoteStart = 0,
     lastVoteSkip = 0,
     lastWalkAt = 0,
@@ -631,6 +636,13 @@ local function getEquippedSlots(core, cfg)
             local def = unitId and core.UnitsData[unitId]
             if def then
                 local gameCap = isUniqueRec(rec) and 1 or (def.spawn_cap or 6)
+                local learnedCap = unitId and state.learnedUnitCap[unitId]
+                if learnedCap then
+                    gameCap = math.min(gameCap, learnedCap)
+                end
+                local globalCap = tonumber(def.global_spawn_cap or def.global_cap or def.max_global_units or def.global_limit)
+                    or (unitId and state.learnedGlobalCap[unitId])
+                    or nil
                 local cap = gameCap
                 if cfg.SlotLimit[slotNum] then
                     cap = math.min(cap, cfg.SlotLimit[slotNum])
@@ -644,6 +656,7 @@ local function getEquippedSlots(core, cfg)
                     rec = rec,
                     cap = cap,
                     gameCap = gameCap,
+                    globalCap = globalCap,
                     isFarm = isFarmDef(def),
                 })
             end
@@ -666,6 +679,7 @@ local function snapshotPlacedUnits(core, cfg)
     local placed = {}
     local countByUuid = {}
     local countById = {}
+    local globalCountById = {}
     local countByLane = {}
     local now = os.clock()
 
@@ -681,6 +695,9 @@ local function snapshotPlacedUnits(core, cfg)
                 local udef = uid and core.UnitsData[uid]
                 local farmFlag = (udef and isFarmDef(udef))
                     or ((tonumber(readStatValue(st, "farm_amount", 0)) or 0) > 0)
+                if uid then
+                    globalCountById[uid] = (globalCountById[uid] or 0) + 1
+                end
                 if isMine then
                     if uuid then
                         countByUuid[uuid] = (countByUuid[uuid] or 0) + 1
@@ -712,7 +729,10 @@ local function snapshotPlacedUnits(core, cfg)
 
     local keptPending = {}
     for _, pend in ipairs(state.pending) do
-        if pend.expires > now then
+        local spawnedAlready = pend.uuid and pend.beforeCount ~= nil and (countByUuid[pend.uuid] or 0) > pend.beforeCount
+        if spawnedAlready then
+            state.failStreak[pend.uuid] = nil
+        elseif pend.expires > now then
             table.insert(keptPending, pend)
             table.insert(placed, { pos = pend.pos, radius = pend.radius, isMine = true, isFarm = pend.isFarm })
             if pend.uuid then
@@ -720,12 +740,19 @@ local function snapshotPlacedUnits(core, cfg)
             end
             if pend.id then
                 countById[pend.id] = (countById[pend.id] or 0) + 1
+                globalCountById[pend.id] = (globalCountById[pend.id] or 0) + 1
             end
+        elseif pend.uuid and pend.beforeCount ~= nil then
+            -- Pending spawn expired without any new unit appearing in _UNITS -> server rejected it (often nil return)
+            local streak = (state.failStreak[pend.uuid] or 0) + 1
+            state.failStreak[pend.uuid] = streak
+            local backoff = math.min(20, 2.5 * (2 ^ (streak - 1)))
+            state.blockedUntil[pend.uuid] = math.max(state.blockedUntil[pend.uuid] or 0, now + backoff)
         end
     end
     state.pending = keptPending
 
-    return placed, countByUuid, countById, countByLane
+    return placed, countByUuid, countById, countByLane, globalCountById
 end
 
 local function isSpotFree(spot, neededGap, placed, placeAnywhere)
@@ -1627,7 +1654,7 @@ local function stepAntiPunishments(cfg)
     end
 end
 
-local function stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, yen)
+local function stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, globalCountById, yen)
     if not cfg.AttackLeakedEnemies or not state.spots then return nil end
     local uf = workspace:FindFirstChild("_UNITS")
     if not uf or not core.SpawnRF then return nil end
@@ -1736,7 +1763,15 @@ local function stepLeakDefense(core, cfg, equipped, placed, countByUuid, countBy
         if not unitEntry.isFarm and (not allowList or allowList[unitEntry.id]) then
             local cUuid = countByUuid[unitEntry.uuid] or 0
             local cId = countById[unitEntry.id] or 0
-            if cUuid < unitEntry.cap and cId < (unitEntry.gameCap or unitEntry.cap) and yen >= (unitEntry.def.cost or 0) then
+            local cGlobal = globalCountById and unitEntry.id and (globalCountById[unitEntry.id] or 0) or 0
+            local gCap = unitEntry.globalCap or (unitEntry.id and state.learnedGlobalCap[unitEntry.id])
+            local blocked = (state.blockedUntil[unitEntry.uuid] or 0) > now
+                or (unitEntry.id and (state.blockedUntil[unitEntry.id] or 0) > now)
+            if not blocked
+                and cUuid < unitEntry.cap
+                and cId < (unitEntry.gameCap or unitEntry.cap)
+                and (not gCap or cGlobal < gCap)
+                and yen >= (unitEntry.def.cost or 0) then
                 pickSlot = unitEntry
                 break
             end
@@ -1795,6 +1830,8 @@ end
 function AutoPlace.PickSpotFromClick(callback)
     if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
     if state.pickKeyConn then pcall(function() state.pickKeyConn:Disconnect() end); state.pickKeyConn = nil end
+    if state.msgConn then pcall(function() state.msgConn:Disconnect() end); state.msgConn = nil end
+    state.msgGuiRef = nil
 
     local function cancelPick()
         if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
@@ -1958,6 +1995,9 @@ local function resetMatchState(bases, terrain, ground, hill, clearSpots)
     state.pending = {}
     state.failStreak = {}
     state.blockedUntil = {}
+    state.learnedGlobalCap = {}
+    state.learnedUnitCap = {}
+    state.lastSpawnAttempt = nil
     state.lastPlaceAt = {}
     state.lastVoteStart = 0
     state.lastVoteSkip = 0
@@ -1970,6 +2010,55 @@ local function resetMatchState(bases, terrain, ground, hill, clearSpots)
     state.core = nil
     if clearSpots then
         state.spots = nil
+    end
+end
+
+local function handleToastMessage(text)
+    if type(text) ~= "string" or text == "" then return end
+    local att = state.lastSpawnAttempt
+    if not att or (os.clock() - (att.at or 0)) > 2.5 then return end
+    local low = text:lower()
+    local limitNum = tonumber(low:match("more than%s+(%d+)%s+of this unit"))
+    if limitNum and limitNum > 0 then
+        local now = os.clock()
+        if low:find("global", 1, true) then
+            if att.id then
+                state.learnedGlobalCap[att.id] = limitNum
+                state.blockedUntil[att.id] = math.max(state.blockedUntil[att.id] or 0, now + 15)
+            end
+            state.lastAction = string.format("Global cap %d: %s", limitNum, tostring(att.id))
+        else
+            if att.id then state.learnedUnitCap[att.id] = limitNum end
+            if att.uuid then state.blockedUntil[att.uuid] = math.max(state.blockedUntil[att.uuid] or 0, now + 15) end
+            state.lastAction = string.format("Cap %d: %s", limitNum, tostring(att.id))
+        end
+        -- Drop unconfirmed pending entry for this rejected unit
+        local kept = {}
+        for _, pend in ipairs(state.pending) do
+            if pend.uuid ~= att.uuid then table.insert(kept, pend) end
+        end
+        state.pending = kept
+    end
+end
+
+local function attachMessageGuiWatcher()
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local msgGui = pgui and pgui:FindFirstChild("MessageGui")
+    if msgGui == state.msgGuiRef and state.msgConn then return end
+    if state.msgConn then
+        pcall(function() state.msgConn:Disconnect() end)
+        state.msgConn = nil
+    end
+    state.msgGuiRef = msgGui
+    if msgGui then
+        state.msgConn = msgGui.DescendantAdded:Connect(function(inst)
+            if inst:IsA("TextLabel") then
+                handleToastMessage(inst.Text)
+                inst:GetPropertyChangedSignal("Text"):Connect(function()
+                    handleToastMessage(inst.Text)
+                end)
+            end
+        end)
     end
 end
 
@@ -2035,6 +2124,7 @@ function AutoPlace.Step(cfg)
     end
 
     handleMatchVotes(core, cfg)
+    attachMessageGuiWatcher()
 
     stepAntiPunishments(cfg)
 
@@ -2043,7 +2133,7 @@ function AutoPlace.Step(cfg)
     local now = os.clock()
 
     local equipped = getEquippedSlots(core, cfg)
-    local placed, countByUuid, countById, countByLane = snapshotPlacedUnits(core, cfg)
+    local placed, countByUuid, countById, countByLane, globalCountById = snapshotPlacedUnits(core, cfg)
 
     stepSellAtWave(core, cfg, placed)
     if state.soldAll then
@@ -2054,7 +2144,7 @@ function AutoPlace.Step(cfg)
     stepBuffs(core, cfg, placed)
     stepTargetPriority(core, cfg, equipped, placed)
 
-    local leakAct = stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, yen)
+    local leakAct = stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, globalCountById, yen)
     if leakAct then
         updateNextPlacementVisual(cfg, nil, yen)
         updatePlaceAreaVisual(core, cfg, placed, equipped)
@@ -2088,12 +2178,15 @@ function AutoPlace.Step(cfg)
             end
             local currentByUuid = countByUuid[unitEntry.uuid] or 0
             local currentById = countById[unitEntry.id] or 0
+            local currentGlobal = unitEntry.id and (globalCountById[unitEntry.id] or 0) or 0
+            local globalCap = unitEntry.globalCap or (unitEntry.id and state.learnedGlobalCap[unitEntry.id])
             local lastT = state.lastPlaceAt[unitEntry.uuid] or 0
             local blocked = (state.blockedUntil[unitEntry.uuid] or 0) > now
                 or (unitEntry.id and (state.blockedUntil[unitEntry.id] or 0) > now)
             if not blocked
                 and currentByUuid < unitEntry.cap
-                and currentById < (unitEntry.gameCap or unitEntry.cap) then
+                and currentById < (unitEntry.gameCap or unitEntry.cap)
+                and (not globalCap or currentGlobal < globalCap) then
                 local spot, reason = AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane)
                 if reason == "waiting_players" then
                     state.lastAction = "Waiting for teammates"
@@ -2111,10 +2204,9 @@ function AutoPlace.Step(cfg)
                         end
                         local spawnCF = CFrame.lookAt(spot.pos, spot.pos + lookVec, Vector3.new(0, 1, 0))
                         state.lastPlaceAt[unitEntry.uuid] = now
+                        state.lastSpawnAttempt = { uuid = unitEntry.uuid, id = unitEntry.id, at = now }
                         local ok, res = invokeRemote(core.SpawnRF, unitEntry.uuid, spawnCF)
                         if ok and res ~= false and type(res) ~= "string" then
-                            state.failStreak[unitEntry.uuid] = nil
-                            state.blockedUntil[unitEntry.uuid] = nil
                             state.lastFarmAction = "place"
                             state.lastAction = "Placed " .. tostring(unitEntry.id)
                             table.insert(state.pending, {
@@ -2123,6 +2215,7 @@ function AutoPlace.Step(cfg)
                                 pos = spot.pos,
                                 radius = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap,
                                 isFarm = unitEntry.isFarm,
+                                beforeCount = currentByUuid,
                                 expires = now + 1.5,
                             })
                             updateNextPlacementVisual(cfg, nil, yen)
@@ -2267,6 +2360,9 @@ function AutoPlace.Start(userCfg)
     state.lastVoteSkip = 0
     state.failStreak = {}
     state.blockedUntil = {}
+    state.learnedGlobalCap = {}
+    state.learnedUnitCap = {}
+    state.lastSpawnAttempt = nil
     state.soldFarms = false
     state.soldAll = false
     state.lastGroupBuffAt = {}
@@ -2315,6 +2411,8 @@ function AutoPlace.Stop()
     AutoPlace.ClearVisuals()
     if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
     if state.pickKeyConn then pcall(function() state.pickKeyConn:Disconnect() end); state.pickKeyConn = nil end
+    if state.msgConn then pcall(function() state.msgConn:Disconnect() end); state.msgConn = nil end
+    state.msgGuiRef = nil
     if state.thread then
         pcall(task.cancel, state.thread)
         state.thread = nil

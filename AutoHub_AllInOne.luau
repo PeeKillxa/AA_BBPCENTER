@@ -7538,7 +7538,7 @@ end
 
 local function stepSellSkins(cfg, remotes)
     if not cfg.AutoSellSkins or os.clock() < state.nextSellSkinsAt then return end
-    state.nextSellSkinsAt = os.clock() + 4.0
+    state.nextSellSkinsAt = os.clock() + 2.0
 
     local data = loadGameData()
     local sess = getSession()
@@ -7624,9 +7624,9 @@ local function stepSellSkins(cfg, remotes)
         local startIdx = (keepOne and (protectedByItemId[itemId] or 0) == 0) and 2 or 1
         for i = startIdx, #uuids do
             table.insert(toSell, uuids[i])
-            if #toSell >= 10 then break end
+            if #toSell >= 50 then break end
         end
-        if #toSell >= 10 then break end
+        if #toSell >= 50 then break end
     end
 
     if #toSell > 0 and not cfg.DryRun then
@@ -7635,13 +7635,22 @@ local function stepSellSkins(cfg, remotes)
         if delRemote then
             local ok, res = invokeRemote(delRemote, toSell)
             if (not ok or res == false or type(res) == "string") and #toSell > 1 then
-                -- Batch rejected (e.g. one protected/locked skin or server batch cap): retry 1-by-1 and blacklist rejected UUIDs
-                for _, oneUuid in ipairs(toSell) do
-                    local ok1, res1 = invokeRemote(delRemote, { oneUuid })
-                    if not ok1 or res1 == false or type(res1) == "string" then
-                        state.rejectedSkinUuids[oneUuid] = os.clock()
+                -- Split into 10-item chunks first; fall back to 1-by-1 only for rejected chunks
+                for cStart = 1, #toSell, 10 do
+                    local chunk = {}
+                    for idx = cStart, math.min(cStart + 9, #toSell) do
+                        table.insert(chunk, toSell[idx])
                     end
-                    task.wait(0.15)
+                    local okC, resC = invokeRemote(delRemote, chunk)
+                    if not okC or resC == false or type(resC) == "string" then
+                        for _, oneUuid in ipairs(chunk) do
+                            local ok1, res1 = invokeRemote(delRemote, { oneUuid })
+                            if not ok1 or res1 == false or type(res1) == "string" then
+                                state.rejectedSkinUuids[oneUuid] = os.clock()
+                            end
+                            task.wait(0.05)
+                        end
+                    end
                 end
             elseif not ok or res == false or type(res) == "string" then
                 state.rejectedSkinUuids[toSell[1]] = os.clock()
@@ -7652,8 +7661,11 @@ local function stepSellSkins(cfg, remotes)
                 if not ok1 or res1 == false or type(res1) == "string" then
                     state.rejectedSkinUuids[oneUuid] = os.clock()
                 end
-                task.wait(0.15)
+                task.wait(0.05)
             end
+        end
+        if #toSell >= 50 then
+            state.nextSellSkinsAt = os.clock() + 0.35
         end
     end
 end

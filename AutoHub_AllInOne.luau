@@ -704,6 +704,10 @@ APL.AUCTION_PRESETS = {
 local DEFAULT_CONFIG = {
     TickRate = 1.0,
 
+    -- 0. Full Auto Kai-Tun (Lv.1 -> Endgame)
+    KaiTunMode = false,
+    KaiTunAutoBuyAuction = true,
+
     -- 1. Farm & Combat
     FarmMode = "Off",          -- "Off" | "Raid" | "Story" | "Infinite" | "Smart"
     SmartTargetLevel = 55,     -- In Smart mode: Infinite until this level, then Auto Raid
@@ -779,6 +783,12 @@ local state = {
     thought = "Standing by",
     thoughtKind = "idle",
     nextAction = "Toggle any module to begin",
+    kaiTunStage = 0,
+    kaiTunStageName = "OFF",
+    kaiTunDetail = "",
+    kaiTunMilestones = nil,
+    kaiTunRotateIdx = 1,
+    nextKaiTunRotateAt = 0,
     actionFlashText = nil,
     actionFlashKind = nil,
     actionFlashUntil = 0,
@@ -1138,6 +1148,11 @@ function APL.GetSnapshot()
         nextAction = state.nextAction,
         actionFlash = flashOn and state.actionFlashText or nil,
         actionFlashKind = flashOn and state.actionFlashKind or nil,
+        kaiTunMode = state.cfg and state.cfg.KaiTunMode == true or false,
+        kaiTunStage = state.kaiTunStage or 0,
+        kaiTunStageName = state.kaiTunStageName or "OFF",
+        kaiTunDetail = state.kaiTunDetail or "",
+        kaiTunMilestones = state.kaiTunMilestones,
         redeemedCodes = state.redeemedCodes,
         triedCodes = state.triedCodes,
         lastAuctionMatches = state.lastAuctionMatches,
@@ -1610,6 +1625,9 @@ local function stepAuction(cfg, d)
                     local okBuy, resBuy = invokeRF("Auction", "buynow", item.id, bo)
                     if okBuy and type(resBuy) == "table" and resBuy.ok then
                         flashAction(string.format("SNIPED %s for %s Gems!", itemName, formatShort(bo)), "snipe", 4.5)
+                        if cfg.KaiTunMode then
+                            state.nextKaiTunRotateAt = os.clock() + 1.0
+                        end
                         if cfg.WebhookEnabled and cfg.WebhookNotifySnipe then
                             task.spawn(APL.SendWebhook,
                                 "Auction Sniped: " .. itemName,
@@ -1652,6 +1670,333 @@ local function stepWebhook(cfg)
     )
 end
 
+local function hasOwnedPass(d, matchSubstr)
+    if type(d) ~= "table" then return false end
+    local sub = tostring(matchSubstr or ""):lower()
+    for _, tbl in ipairs({ d.passes, d.passOwn }) do
+        if type(tbl) == "table" then
+            for k, v in pairs(tbl) do
+                if v == true or (type(v) == "number" and v > 0) then
+                    if tostring(k):lower():find(sub, 1, true) then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function hasOwnedPetSubstr(d, sub)
+    if type(d) ~= "table" then return false end
+    local s = tostring(sub):lower()
+    for _, tbl in ipairs({ d.petIndex, d.petBag }) do
+        if type(tbl) == "table" then
+            for k, v in pairs(tbl) do
+                if tostring(k):lower():find(s, 1, true) then return true end
+                if type(v) == "table" and (tostring(v.id or v.name or ""):lower():find(s, 1, true)) then
+                    return true
+                elseif type(v) == "string" and v:lower():find(s, 1, true) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function countSquadQuality(d)
+    local m = loadModules()
+    local team = type(d.team) == "table" and d.team or {}
+    local owned = type(d.owned) == "table" and d.owned or {}
+    local count = 0
+    local hasLegendOrMythic = false
+    for _, cid in pairs(team) do
+        if type(cid) == "string" and cid ~= "" then
+            count += 1
+            local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+            if type(cDef) == "table" and (tonumber(cDef.rarity or cDef.r) or 0) >= 3 then
+                hasLegendOrMythic = true
+            end
+        end
+    end
+    for cid, own in pairs(owned) do
+        if own then
+            local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+            if type(cDef) == "table" and (tonumber(cDef.rarity or cDef.r) or 0) >= 4 then
+                hasLegendOrMythic = true
+                break
+            end
+        end
+    end
+    return count, hasLegendOrMythic
+end
+
+local function resolveKaiTunConfig(baseCfg, d)
+    if not baseCfg.KaiTunMode then
+        state.kaiTunStage = 0
+        state.kaiTunStageName = "OFF"
+        state.kaiTunDetail = ""
+        state.kaiTunMilestones = nil
+        return baseCfg
+    end
+
+    local eff = deepCopy(baseCfg)
+    local lvl = tonumber(d.level) or 1
+    local gems = tonumber(d.gems) or 0
+    local power = APL.GetTeamPower(d)
+    local owned = type(d.owned) == "table" and d.owned or {}
+    local m = loadModules()
+
+    local has3x = hasOwnedPass(d, "speed3") or hasOwnedPass(d, "3x") or (tonumber(d.speed) or 1) >= 3
+    local hasVip = hasOwnedPass(d, "vip")
+    local hasSkip = hasOwnedPass(d, "skip")
+    local hasRimuru = owned.tempest ~= nil and owned.tempest ~= false
+    local hasShizu = owned.flamemask ~= nil and owned.flamemask ~= false
+    local hasGemDuo = hasRimuru and hasShizu
+    local squadCount, hasCarryUnit = countSquadQuality(d)
+
+    state.kaiTunMilestones = {
+        lv15 = lvl >= 15,
+        lv50 = lvl >= 50,
+        lv55 = lvl >= 55,
+        has3x = has3x,
+        hasVip = hasVip,
+        hasGemDuo = hasGemDuo,
+        abyssReady = power >= 135000,
+    }
+
+    -- Always-on Core Automation Backbone
+    eff.AutoBattleOn = true
+    eff.AutoMaxSpeed = true
+    eff.AntiAFK = true
+    eff.AutoRedeemCodes = true
+    eff.AutoClaimAll = true
+    eff.AutoClaimDaily = true
+    eff.AutoClaimOffline = true
+    eff.AutoClaimAuctionMail = true
+    eff.AutoFreeSummon = true
+    eff.AutoFoodBuff = true
+    eff.FoodTarget = "AutoGem"
+    eff.FoodRefillBelowMins = 240
+    eff.AutoLevelTeam = true
+
+    -- Helper for rotating Auction targets cleanly in late stages
+    local function pickAuctionEndgameTarget()
+        local pool = {}
+        if not hasSkip then
+            table.insert(pool, { query = "Skip Summon", max = 1500000 })
+        end
+        if not owned.moonfang then
+            table.insert(pool, { query = "Final Moon Fang", max = 3300000 })
+        end
+        if not owned.herox then
+            table.insert(pool, { query = "Number One Hero", max = 4200000 })
+        end
+        if not owned.lioness then
+            table.insert(pool, { query = "Crimson Lioness", max = 2800000 })
+        end
+        if not hasOwnedPetSubstr(d, "ten") then
+            table.insert(pool, { query = "Ten-Tails", max = 3500000 })
+        end
+        if not hasOwnedPetSubstr(d, "wish") then
+            table.insert(pool, { query = "Wish Dragon", max = 4500000 })
+        end
+        if #pool == 0 then
+            return { query = "Gun Devil's Maw", max = 3000000 }
+        end
+        if os.clock() >= (state.nextKaiTunRotateAt or 0) then
+            state.nextKaiTunRotateAt = os.clock() + 45.0
+            state.kaiTunRotateIdx = ((state.kaiTunRotateIdx or 0) % #pool) + 1
+        end
+        return pool[math.clamp(state.kaiTunRotateIdx or 1, 1, #pool)]
+    end
+
+    local stage = 1
+    local stageName, stageDetail = "", ""
+
+    if lvl < 15 or (power < 10000 and lvl < 25) then
+        -- STAGE 1: Early Starter (Lv.1 -> Lv.15)
+        stage = 1
+        stageName = "ต้นเกม (Starter Push Lv.1→15)"
+        local pushStory = false
+        if m.Story and type(m.Story.Continue) == "function" then
+            local okS, stg = pcall(m.Story.Continue, d, 1)
+            if okS and type(stg) == "number" and stg >= 1 and stg <= 15 then
+                local recP = 0
+                if type(m.Story.RecPower) == "function" then
+                    local okP, rp = pcall(m.Story.RecPower, stg, 1)
+                    if okP and type(rp) == "number" then recP = rp end
+                end
+                if recP == 0 or power >= (recP * 0.85) then
+                    pushStory = true
+                end
+            end
+        end
+        if pushStory then
+            eff.FarmMode = "Story"
+            eff.StoryDiff = "Normal"
+            eff.StoryAutoMode = "next"
+            stageDetail = "ดัน Story เก็บเวล+ของเริ่มต้น · อัพเวลทีมด้วย Scroll"
+        else
+            eff.FarmMode = "Infinite"
+            stageDetail = "ไต่ Infinite ปั๊ม Lv.15 + EXP Scroll + วัตถุดิบทำอาหาร"
+        end
+        eff.AutoAwakenTeam = gems >= 50000
+        eff.AutoUpgradeEquippedGear = false
+        eff.AutoAuctionSniper = false
+        if (squadCount < 4 or not hasCarryUnit) and gems >= 15000 then
+            eff.AutoBannerSniper = true
+            eff.SniperBannerMode = "Standard"
+            eff.SniperTier = "normal"
+            eff.SniperKeepGems = 8000
+            eff.SniperStopOwned = true
+            eff.SniperWanted = { tempest = true, flamemask = true, knight = true, overseer = true }
+            local feat = APL.GetFeaturedInfo()
+            if not eff.SniperWanted[feat.id] and squadCount < 4 then
+                -- Pull active featured once to fill empty 4-slot team on fresh accounts
+                eff.SniperWanted[feat.id] = true
+            end
+        else
+            eff.AutoBannerSniper = false
+        end
+
+    elseif lvl < 55 then
+        -- STAGE 2: Rush Lv.55 (Unlock All 1.6M Codes + Lv.50 Auction House)
+        stage = 2
+        stageName = "เร่งเลเวล Lv.55 (ปลดโค้ด 1.6M + ตลาด)"
+        eff.FarmMode = "Infinite"
+        eff.AutoWorldBoss = (power >= 50000)
+        eff.AutoAwakenTeam = (gems >= 350000)
+        eff.AutoUpgradeEquippedGear = false
+
+        -- Only snipe Rimuru/Shizu cleanly without wasting Auction Pass budget
+        eff.AutoBannerSniper = not hasGemDuo
+        eff.SniperBannerMode = "Standard"
+        eff.SniperTier = "normal"
+        eff.SniperKeepGems = 120000
+        eff.SniperStopOwned = true
+        eff.SniperWanted = { tempest = true, flamemask = true }
+
+        if lvl >= 50 and baseCfg.KaiTunAutoBuyAuction ~= false and not has3x then
+            eff.AutoAuctionSniper = true
+            eff.AuctionQuery = "3x Speed"
+            eff.AuctionMaxPrice = 2200000
+            eff.AuctionKeepGems = 50000
+            stageDetail = string.format("Infinite Lv.%d/55 + รอดัก Rimuru/Shizu + สไนป์ 3x Speed", lvl)
+        else
+            eff.AutoAuctionSniper = false
+            stageDetail = string.format("ไต่ Infinite ปั๊ม Lv.%d/55 (ปลดโค้ดใหญ่ + อาหาร 5h)", lvl)
+        end
+
+    elseif (not has3x) or (not hasVip) then
+        -- STAGE 3: Mid-Game Pass Hunt (Gun Devil Raid + Snipe 3x Speed & VIP)
+        stage = 3
+        stageName = "กลางเกม (ล่าพาส 3x Speed + VIP)"
+        eff.FarmMode = "Raid"
+        eff.RaidBoss = "raid_gun"
+        eff.RaidDiff = "Auto"
+        eff.AutoWorldBoss = (power >= 50000)
+        eff.AutoAwakenTeam = (gems >= 2600000)
+        eff.AutoUpgradeEquippedGear = false
+
+        if baseCfg.KaiTunAutoBuyAuction ~= false then
+            eff.AutoAuctionSniper = true
+            eff.AuctionKeepGems = 50000
+            if not has3x then
+                eff.AuctionQuery = "3x Speed"
+                eff.AuctionMaxPrice = 2200000
+                stageDetail = "ฟาร์ม Raid บอสปืน + ออมเพชรสไนป์ 3x Speed (<=2.2M)"
+            else
+                eff.AuctionQuery = "VIP"
+                eff.AuctionMaxPrice = 2500000
+                stageDetail = "มี 3x แล้ว! ฟาร์ม Raid บอสปืน + สไนป์ VIP +25% Gems (<=2.5M)"
+            end
+            -- Protect gem bank until passes are bought (only pull Rimuru/Shizu if above pass reserve)
+            eff.AutoBannerSniper = not hasGemDuo
+            eff.SniperBannerMode = "Standard"
+            eff.SniperTier = "normal"
+            eff.SniperKeepGems = 2350000
+            eff.SniperStopOwned = true
+            eff.SniperWanted = { tempest = true, flamemask = true }
+        else
+            eff.AutoAuctionSniper = false
+            eff.AutoBannerSniper = not hasGemDuo
+            eff.SniperBannerMode = "Standard"
+            eff.SniperTier = "normal"
+            eff.SniperKeepGems = 100000
+            eff.SniperWanted = { tempest = true, flamemask = true }
+            stageDetail = "ฟาร์ม Raid บอสปืน + ดัก Rimuru/Shizu บนตู้ 20 นาที"
+        end
+
+    elseif power < 135000 or not hasGemDuo then
+        -- STAGE 4: Late-Mid Engine Builder (Push Power -> 135k Abyss Gun Devil)
+        stage = 4
+        stageName = "กลาง-เลท (ปั้นทีมน้ำ & ดันพลังสู่ Abyss)"
+        eff.FarmMode = "Raid"
+        eff.RaidBoss = "raid_gun"
+        eff.RaidDiff = "Auto"
+        eff.AutoWorldBoss = true
+        eff.AutoAwakenTeam = true
+        eff.AutoUpgradeEquippedGear = true
+        eff.GearUpgradeKeepGems = 150000
+
+        eff.AutoBannerSniper = true
+        eff.SniperBannerMode = "Standard"
+        eff.SniperTier = "normal"
+        eff.SniperKeepGems = 150000
+        eff.SniperStopOwned = true
+        eff.SniperWanted = { tempest = true, flamemask = true, knight = true, overseer = true }
+
+        if baseCfg.KaiTunAutoBuyAuction ~= false and not hasSkip then
+            eff.AutoAuctionSniper = true
+            eff.AuctionQuery = "Skip Summon"
+            eff.AuctionMaxPrice = 1500000
+            eff.AuctionKeepGems = 300000
+            stageDetail = string.format("Raid บอสปืน (%s/135k Power) + ตีบวกเกียร์ + สไนป์ Skip Summon", formatShort(power))
+        else
+            eff.AutoAuctionSniper = false
+            stageDetail = string.format("Raid บอสปืน (%s/135k Power) + ดัก Rimuru/Shizu/Tank S", formatShort(power))
+        end
+
+    else
+        -- STAGE 5: Endgame Scaling (Abyss Gun Devil + Endgame Secrets & Tier-S Pets)
+        stage = 5
+        stageName = "เลทเกม (Abyss Gun Devil + ล่า Secret/Pet)"
+        eff.FarmMode = "Raid"
+        eff.RaidBoss = "raid_gun"
+        eff.RaidDiff = "Abyss"
+        eff.AutoWorldBoss = true
+        eff.AutoAwakenTeam = true
+        eff.AutoUpgradeEquippedGear = true
+        eff.GearUpgradeKeepGems = 400000
+
+        eff.AutoBannerSniper = true
+        eff.SniperBannerMode = "Standard"
+        eff.SniperTier = "normal"
+        eff.SniperKeepGems = 500000
+        eff.SniperStopOwned = true
+        eff.SniperWanted = { tempest = true, flamemask = true, knight = true, overseer = true, sorcerer = true, pride = true }
+
+        if baseCfg.KaiTunAutoBuyAuction ~= false then
+            local target = pickAuctionEndgameTarget()
+            eff.AutoAuctionSniper = true
+            eff.AuctionQuery = target.query
+            eff.AuctionMaxPrice = target.max
+            eff.AuctionKeepGems = 500000
+            stageDetail = "ฟาร์ม Abyss บอสปืน + อาหาร 5h · สไนป์ " .. target.query .. " (<=" .. formatShort(target.max) .. ")"
+        else
+            eff.AutoAuctionSniper = false
+            stageDetail = "ฟาร์ม Abyss บอสปืนเต็มสูบ + อาหาร 5h + ดันทีม S-Tier"
+        end
+    end
+
+    state.kaiTunStage = stage
+    state.kaiTunStageName = stageName
+    state.kaiTunDetail = stageDetail
+    return eff
+end
+
 local function computeBrainSummary(cfg, d)
     local lvl = tonumber(d.level) or 1
     local power = APL.GetTeamPower(d)
@@ -1662,6 +2007,9 @@ local function computeBrainSummary(cfg, d)
     if os.clock() < (state.rateLimitUntil or 0) then
         state.thought = "Rate-limit cooldown · pausing remotes"
         state.thoughtKind = "wait"
+    elseif cfg.KaiTunMode then
+        state.thought = string.format("[ไก่ตัน S%d/5] %s", state.kaiTunStage or 1, tostring(state.kaiTunDetail or state.kaiTunStageName))
+        state.thoughtKind = "kaitun"
     elseif cfg.FarmMode == "Smart" then
         local tLv = tonumber(cfg.SmartTargetLevel) or 55
         if lvl < tLv then
@@ -1728,7 +2076,7 @@ local function computeBrainSummary(cfg, d)
 end
 
 function APL.Step(userCfg)
-    local cfg = userCfg or state.cfg or DEFAULT_CONFIG
+    local rawCfg = userCfg or state.cfg or DEFAULT_CONFIG
     local d = getData()
     if not d then
         state.thought = "Waiting for game data sync..."
@@ -1736,6 +2084,7 @@ function APL.Step(userCfg)
         return
     end
 
+    local cfg = resolveKaiTunConfig(rawCfg, d)
     stepBattleSettings(cfg, d)
     if stepCodes(cfg, d) then return end
     stepClaims(cfg)
@@ -2109,7 +2458,7 @@ new("TextLabel", {
 
 local hdrGems = new("TextLabel", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(1, -280, 0, 8),
+    Position = UDim2.new(1, -352, 0, 8),
     Size = UDim2.fromOffset(190, 18),
     Text = "💎 0",
     TextColor3 = C.cyan,
@@ -2119,7 +2468,7 @@ local hdrGems = new("TextLabel", {
 }, header)
 local hdrRate = new("TextLabel", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(1, -280, 0, 26),
+    Position = UDim2.new(1, -352, 0, 26),
     Size = UDim2.fromOffset(190, 16),
     Text = "Lv.1 · ⚔️ 0",
     TextColor3 = C.muted,
@@ -2155,6 +2504,20 @@ local masterBtn = new("TextButton", {
 }, header)
 corner(masterBtn, 8)
 local masterStroke = stroke(masterBtn, C.border)
+
+local kaiTunHdrBtn = new("TextButton", {
+    BackgroundColor3 = C.raised,
+    BorderSizePixel = 0,
+    Position = UDim2.new(1, -154, 0, 11),
+    Size = UDim2.fromOffset(66, 30),
+    Text = "ไก่ตัน",
+    TextColor3 = C.muted,
+    TextSize = 11,
+    Font = BOLD,
+    AutoButtonColor = false,
+}, header)
+corner(kaiTunHdrBtn, 8)
+local kaiTunHdrStroke = stroke(kaiTunHdrBtn, C.border)
 
 -- Draggable header
 do
@@ -2241,7 +2604,7 @@ local brainChip = new("Frame", {
     BackgroundColor3 = C.raised,
     BorderSizePixel = 0,
     Position = UDim2.fromOffset(10, 5),
-    Size = UDim2.fromOffset(58, 17),
+    Size = UDim2.fromOffset(64, 17),
 }, footer)
 corner(brainChip, 5)
 local brainStroke = stroke(brainChip, C.border, 1, 0.35)
@@ -2264,8 +2627,8 @@ local brainTag = new("TextLabel", {
 
 local footerThought = new("TextLabel", {
     BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(74, 4),
-    Size = UDim2.new(1, -210, 0, 18),
+    Position = UDim2.fromOffset(80, 4),
+    Size = UDim2.new(1, -216, 0, 18),
     Text = "Standing by",
     TextColor3 = C.text,
     TextSize = 11,
@@ -2351,7 +2714,27 @@ local function syncMasterButton()
     masterBtn.BackgroundColor3 = on and Color3.fromRGB(24, 52, 42) or C.raised
     masterBtn.TextColor3 = on and C.green or C.muted
     masterStroke.Color = on and C.green or C.border
+
+    local ktOn = cfg.KaiTunMode == true
+    kaiTunHdrBtn.Text = ktOn and "ไก่ตัน ✓" or "ไก่ตัน"
+    kaiTunHdrBtn.BackgroundColor3 = ktOn and Color3.fromRGB(54, 40, 16) or C.raised
+    kaiTunHdrBtn.TextColor3 = ktOn and C.gold or C.muted
+    kaiTunHdrStroke.Color = ktOn and C.gold or C.border
 end
+
+local function repaintAll()
+    for _, fn in ipairs(S.repainters) do pcall(fn) end
+end
+
+addConn(kaiTunHdrBtn.MouseButton1Click, function()
+    cfg.KaiTunMode = not (cfg.KaiTunMode == true)
+    if cfg.KaiTunMode and not APL.GetSnapshot().running then
+        APL.Start(cfg)
+    end
+    commitConfig(cfg.KaiTunMode and "เปิดโหมดไก่ตันแล้ว!" or "ปิดโหมดไก่ตัน")
+    repaintAll()
+    syncMasterButton()
+end)
 
 addConn(masterBtn.MouseButton1Click, function()
     if APL.GetSnapshot().running then
@@ -2738,7 +3121,7 @@ end
 -- ============================================================================
 -- TAB 1: FARM & DASHBOARD
 -- ============================================================================
-local statGemsLbl, statPowerLbl, statFoodLbl, statFeatLbl
+local statGemsLbl, statPowerLbl, statFoodLbl, statFeatLbl, kaiTunStatusLbl
 do
     local p = tabPages[1]
     local grid = new("Frame", {
@@ -2782,12 +3165,40 @@ do
     statFoodLbl  = makeStatTile("FOOD BUFF (5H)", C.green)
     statFeatLbl  = makeStatTile("20M FEATURED", C.pink)
 
+    local cKai = makeCard(p, "🤖 โหมดไก่ตัน (AUTO KAI-TUN · เล่นเองจาก Lv.1 → เลทเกม)", C.gold)
+    stroke(cKai, C.gold, 1, 0.55)
+    addToggle(cKai, "เปิดโหมดไก่ตัน (Zero-Config Auto Everything)", "แค่เปิดปุ่มนี้ปุ่มเดียว บอทจัดการให้เองทั้งหมด: ดันเวล→รับโค้ด 1.6M→ทำอาหาร 5h→ล่า 3x+VIP→ดัก Rimuru/Shizu→ฟาร์ม Abyss บอสปืน→ล่า Secret/Pet (ตั้งค่าด้านล่างไม่ต้องปรับก็ได้)",
+        function() return cfg.KaiTunMode end, function(v)
+            cfg.KaiTunMode = v
+            if v and not APL.GetSnapshot().running then
+                APL.Start(cfg)
+            end
+            commitConfig(v and "เปิดโหมดไก่ตันแล้ว!" or "ปิดโหมดไก่ตัน (ใช้ค่าที่ตั้งเอง)")
+            syncMasterButton()
+        end)
+    addToggle(cKai, "ให้ไก่ตันช้อนซื้อของตลาดประมูลอัตโนมัติ (Lv.50+)", "เปิดไว้จะใช้เพชรที่ฟาร์มได้สไนป์ 3x Speed → VIP → Skip Summon → Secret/Pet เอง (ปิดไว้ถ้าอยากดองเพชรอย่างเดียว)",
+        function() return cfg.KaiTunAutoBuyAuction end, function(v) cfg.KaiTunAutoBuyAuction = v; commitConfig("Kai-Tun Auction Buy: " .. tostring(v)) end)
+
+    kaiTunStatusLbl = new("TextLabel", {
+        BackgroundColor3 = C.raised,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        Text = "สถานะ: ปิดอยู่ — กดเปิดสวิตช์ข้างบน (หรือปุ่ม 'ไก่ตัน' มุมขวาบน) เพื่อให้สคริปต์เล่นให้ทั้งหมด",
+        TextColor3 = C.text,
+        TextSize = 11,
+        Font = FONT,
+        RichText = true,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, cKai)
+    corner(kaiTunStatusLbl, 7)
+    new("UIPadding", { PaddingTop = UDim.new(0, 7), PaddingBottom = UDim.new(0, 7), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, kaiTunStatusLbl)
+
     addTipBox(p, "คู่มือหน้า Farm & Modes (อยากฟาร์มแบบไหน เปิด-ปิดอะไรดี?)", {
-        "<b>• <font color=\"#F266A5\">เพิ่งเริ่มเล่น / ปั้นไอดีใหม่ถึง Lv.55 (เอาโค้ด 1.6M เพชร + ปลดตลาดประมูล):</font></b> เลือก <b>Smart Lv→Raid</b> · Target Level = <b>55</b> · เปิด <b>Auto Battle + Max Speed + Anti-AFK</b> (บอทจะไต่ Infinite ปั๊มเวลให้ถึง 55 เอง แล้วสลับไปฟาร์ม Raid บอสปืนให้อัตโนมัติ)",
-        "<b>• <font color=\"#7CD6EC\">ฟาร์มเพชรล้วน (ทีมพร้อมแล้ว):</font></b> เลือก <b>Auto Raid</b> · บอส = <b>Gun Devil</b> (บอสปืนให้เพชรคุ้มสุด) · ความยาก = <b>Auto</b> (จะเลือก Normal/Nightmare/Abyss ตาม Team Power ให้เอง)",
-        "<b>• <font color=\"#6EE2A8\">ปลดด่านเนื้อเรื่อง / หาเกียร์ต้นเกม (Yoru, ปลอก Frieza, สร้อย):</font></b> เลือก <b>Auto Story</b> · เลือกความยากที่ทีมไหว (ปิด Auto Raid ในตัวเพราะเลือกได้ทีละโหมด)",
-        "<b>• <font color=\"#FBCD74\">หาของทำอาหาร / ใบ EXP Scroll / ปั๊มเวล:</font></b> เลือก <b>Infinite</b> (ปล่อยไต่หอ วนชั้น 1 ใหม่อัตโนมัติ)",
-        "<b>• <font color=\"#9C68FA\">สำคัญ:</font></b> ตั้งค่าเสร็จแล้วอย่าลืมกดปุ่ม <b>OFF → ON</b> มุมขวาบนเพื่อให้สคริปต์เริ่มทำงาน!",
+        "<b>• <font color=\"#FBCD74\">ขี้เกียจตั้งค่า / ปั้นไอดีไก่ตันจาก 0 ยันเลทเกม:</font></b> กดเปิด <b>โหมดไก่ตัน</b> ปุ่มเดียวจบ! สคริปต์จะเดินครบทั้ง 5 เฟส (ต้นเกมดัน Story/Infinite → ปั๊ม Lv.55 รับโค้ด 1.6M → ซื้อ 3x & VIP → ดัก Rimuru/Shizu → ฟาร์ม Abyss Gun Devil + ล่า Secret/Pet) โดยไม่ทับค่าที่คุณตั้งไว้เองตอนปิด",
+        "<b>• <font color=\"#F266A5\">อยากคุมเอง (เปิดแบบ Manual):</font></b> ปิดโหมดไก่ตัน แล้วเลือก <b>Smart Lv→Raid</b> (เวลถึงเป้าค่อยย้ายไป Raid) / <b>Auto Raid</b> (Gun Devil = เพชรคุ้มสุด) / <b>Auto Story</b> / <b>Infinite</b> แล้วกดปุ่ม <b>OFF → ON</b> มุมขวาบน",
+        "<b>• <font color=\"#7CD6EC\">QoL ที่ควรเปิดเสมอ:</font></b> <b>Auto Battle + Max Speed + Anti-AFK</b> (ระบบไก่ตันจะบังคับเปิด 3 ตัวนี้ให้เองอัตโนมัติ)",
     }, C.pink)
 
     local cMode = makeCard(p, "SMART FARM & AUTO MODE", C.pink)
@@ -3183,6 +3594,7 @@ end
 -- LIVE 0.5S REFRESH LOOP
 -- ============================================================================
 local KIND_STYLE = {
+    kaitun  = { tag = "KAITUN", col = C.gold,   hex = "#FBCD74" },
     farm    = { tag = "FARM",   col = C.pink,   hex = "#F266A5" },
     code    = { tag = "CODE",   col = C.green,  hex = "#6EE2A8" },
     claim   = { tag = "CLAIM",  col = C.cyan,   hex = "#7CD6EC" },
@@ -3215,6 +3627,28 @@ local function refreshUI()
     if bannerNowLbl then
         bannerNowLbl.Text = string.format("Live Now: %s  (%02d:%02d left)",
             snap.featured.label, math.floor(snap.featured.secondsLeft / 60), snap.featured.secondsLeft % 60)
+    end
+    if kaiTunStatusLbl and S.currentTab == 1 then
+        if snap.kaiTunMode then
+            local ms = snap.kaiTunMilestones or {}
+            local function chk(done, txt)
+                return done and ("<font color=\"#6EE2A8\">✓ " .. txt .. "</font>") or ("<font color=\"#9A9EB2\">○ " .. txt .. "</font>")
+            end
+            kaiTunStatusLbl.Text = string.format(
+                "<b><font color=\"#FBCD74\">[Stage %d/5] %s</font></b>\n<font color=\"#F4F6FC\">กำลังทำ:</font> %s\n%s  ·  %s  ·  %s  ·  %s  ·  %s  ·  %s",
+                tonumber(snap.kaiTunStage) or 1,
+                escRich(snap.kaiTunStageName),
+                escRich(snap.kaiTunDetail),
+                chk(ms.lv15, "Lv.15"),
+                chk(ms.lv55, "Lv.55 โค้ดครบ"),
+                chk(ms.has3x, "3x Speed"),
+                chk(ms.hasVip, "VIP +25%"),
+                chk(ms.hasGemDuo, "Rimuru+Shizu"),
+                chk(ms.abyssReady, "Abyss 135k+")
+            )
+        else
+            kaiTunStatusLbl.Text = "<font color=\"#9A9EB2\">สถานะ: ปิดอยู่ — เปิดปุ่ม <b>โหมดไก่ตัน</b> (หรือปุ่ม <b>ไก่ตัน</b> มุมขวาบน) เพื่อให้สคริปต์เล่นให้เองตั้งแต่ Lv.1 ยันเลทเกม</font>"
+        end
     end
     if foodInfoLbl then
         foodInfoLbl.Text = string.format(

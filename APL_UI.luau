@@ -295,7 +295,7 @@ new("TextLabel", {
 
 local hdrGems = new("TextLabel", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(1, -280, 0, 8),
+    Position = UDim2.new(1, -352, 0, 8),
     Size = UDim2.fromOffset(190, 18),
     Text = "💎 0",
     TextColor3 = C.cyan,
@@ -305,7 +305,7 @@ local hdrGems = new("TextLabel", {
 }, header)
 local hdrRate = new("TextLabel", {
     BackgroundTransparency = 1,
-    Position = UDim2.new(1, -280, 0, 26),
+    Position = UDim2.new(1, -352, 0, 26),
     Size = UDim2.fromOffset(190, 16),
     Text = "Lv.1 · ⚔️ 0",
     TextColor3 = C.muted,
@@ -341,6 +341,20 @@ local masterBtn = new("TextButton", {
 }, header)
 corner(masterBtn, 8)
 local masterStroke = stroke(masterBtn, C.border)
+
+local kaiTunHdrBtn = new("TextButton", {
+    BackgroundColor3 = C.raised,
+    BorderSizePixel = 0,
+    Position = UDim2.new(1, -154, 0, 11),
+    Size = UDim2.fromOffset(66, 30),
+    Text = "ไก่ตัน",
+    TextColor3 = C.muted,
+    TextSize = 11,
+    Font = BOLD,
+    AutoButtonColor = false,
+}, header)
+corner(kaiTunHdrBtn, 8)
+local kaiTunHdrStroke = stroke(kaiTunHdrBtn, C.border)
 
 -- Draggable header
 do
@@ -427,7 +441,7 @@ local brainChip = new("Frame", {
     BackgroundColor3 = C.raised,
     BorderSizePixel = 0,
     Position = UDim2.fromOffset(10, 5),
-    Size = UDim2.fromOffset(58, 17),
+    Size = UDim2.fromOffset(64, 17),
 }, footer)
 corner(brainChip, 5)
 local brainStroke = stroke(brainChip, C.border, 1, 0.35)
@@ -450,8 +464,8 @@ local brainTag = new("TextLabel", {
 
 local footerThought = new("TextLabel", {
     BackgroundTransparency = 1,
-    Position = UDim2.fromOffset(74, 4),
-    Size = UDim2.new(1, -210, 0, 18),
+    Position = UDim2.fromOffset(80, 4),
+    Size = UDim2.new(1, -216, 0, 18),
     Text = "Standing by",
     TextColor3 = C.text,
     TextSize = 11,
@@ -537,7 +551,27 @@ local function syncMasterButton()
     masterBtn.BackgroundColor3 = on and Color3.fromRGB(24, 52, 42) or C.raised
     masterBtn.TextColor3 = on and C.green or C.muted
     masterStroke.Color = on and C.green or C.border
+
+    local ktOn = cfg.KaiTunMode == true
+    kaiTunHdrBtn.Text = ktOn and "ไก่ตัน ✓" or "ไก่ตัน"
+    kaiTunHdrBtn.BackgroundColor3 = ktOn and Color3.fromRGB(54, 40, 16) or C.raised
+    kaiTunHdrBtn.TextColor3 = ktOn and C.gold or C.muted
+    kaiTunHdrStroke.Color = ktOn and C.gold or C.border
 end
+
+local function repaintAll()
+    for _, fn in ipairs(S.repainters) do pcall(fn) end
+end
+
+addConn(kaiTunHdrBtn.MouseButton1Click, function()
+    cfg.KaiTunMode = not (cfg.KaiTunMode == true)
+    if cfg.KaiTunMode and not APL.GetSnapshot().running then
+        APL.Start(cfg)
+    end
+    commitConfig(cfg.KaiTunMode and "เปิดโหมดไก่ตันแล้ว!" or "ปิดโหมดไก่ตัน")
+    repaintAll()
+    syncMasterButton()
+end)
 
 addConn(masterBtn.MouseButton1Click, function()
     if APL.GetSnapshot().running then
@@ -924,7 +958,7 @@ end
 -- ============================================================================
 -- TAB 1: FARM & DASHBOARD
 -- ============================================================================
-local statGemsLbl, statPowerLbl, statFoodLbl, statFeatLbl
+local statGemsLbl, statPowerLbl, statFoodLbl, statFeatLbl, kaiTunStatusLbl
 do
     local p = tabPages[1]
     local grid = new("Frame", {
@@ -968,12 +1002,40 @@ do
     statFoodLbl  = makeStatTile("FOOD BUFF (5H)", C.green)
     statFeatLbl  = makeStatTile("20M FEATURED", C.pink)
 
+    local cKai = makeCard(p, "🤖 โหมดไก่ตัน (AUTO KAI-TUN · เล่นเองจาก Lv.1 → เลทเกม)", C.gold)
+    stroke(cKai, C.gold, 1, 0.55)
+    addToggle(cKai, "เปิดโหมดไก่ตัน (Zero-Config Auto Everything)", "แค่เปิดปุ่มนี้ปุ่มเดียว บอทจัดการให้เองทั้งหมด: ดันเวล→รับโค้ด 1.6M→ทำอาหาร 5h→ล่า 3x+VIP→ดัก Rimuru/Shizu→ฟาร์ม Abyss บอสปืน→ล่า Secret/Pet (ตั้งค่าด้านล่างไม่ต้องปรับก็ได้)",
+        function() return cfg.KaiTunMode end, function(v)
+            cfg.KaiTunMode = v
+            if v and not APL.GetSnapshot().running then
+                APL.Start(cfg)
+            end
+            commitConfig(v and "เปิดโหมดไก่ตันแล้ว!" or "ปิดโหมดไก่ตัน (ใช้ค่าที่ตั้งเอง)")
+            syncMasterButton()
+        end)
+    addToggle(cKai, "ให้ไก่ตันช้อนซื้อของตลาดประมูลอัตโนมัติ (Lv.50+)", "เปิดไว้จะใช้เพชรที่ฟาร์มได้สไนป์ 3x Speed → VIP → Skip Summon → Secret/Pet เอง (ปิดไว้ถ้าอยากดองเพชรอย่างเดียว)",
+        function() return cfg.KaiTunAutoBuyAuction end, function(v) cfg.KaiTunAutoBuyAuction = v; commitConfig("Kai-Tun Auction Buy: " .. tostring(v)) end)
+
+    kaiTunStatusLbl = new("TextLabel", {
+        BackgroundColor3 = C.raised,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+        Text = "สถานะ: ปิดอยู่ — กดเปิดสวิตช์ข้างบน (หรือปุ่ม 'ไก่ตัน' มุมขวาบน) เพื่อให้สคริปต์เล่นให้ทั้งหมด",
+        TextColor3 = C.text,
+        TextSize = 11,
+        Font = FONT,
+        RichText = true,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, cKai)
+    corner(kaiTunStatusLbl, 7)
+    new("UIPadding", { PaddingTop = UDim.new(0, 7), PaddingBottom = UDim.new(0, 7), PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, kaiTunStatusLbl)
+
     addTipBox(p, "คู่มือหน้า Farm & Modes (อยากฟาร์มแบบไหน เปิด-ปิดอะไรดี?)", {
-        "<b>• <font color=\"#F266A5\">เพิ่งเริ่มเล่น / ปั้นไอดีใหม่ถึง Lv.55 (เอาโค้ด 1.6M เพชร + ปลดตลาดประมูล):</font></b> เลือก <b>Smart Lv→Raid</b> · Target Level = <b>55</b> · เปิด <b>Auto Battle + Max Speed + Anti-AFK</b> (บอทจะไต่ Infinite ปั๊มเวลให้ถึง 55 เอง แล้วสลับไปฟาร์ม Raid บอสปืนให้อัตโนมัติ)",
-        "<b>• <font color=\"#7CD6EC\">ฟาร์มเพชรล้วน (ทีมพร้อมแล้ว):</font></b> เลือก <b>Auto Raid</b> · บอส = <b>Gun Devil</b> (บอสปืนให้เพชรคุ้มสุด) · ความยาก = <b>Auto</b> (จะเลือก Normal/Nightmare/Abyss ตาม Team Power ให้เอง)",
-        "<b>• <font color=\"#6EE2A8\">ปลดด่านเนื้อเรื่อง / หาเกียร์ต้นเกม (Yoru, ปลอก Frieza, สร้อย):</font></b> เลือก <b>Auto Story</b> · เลือกความยากที่ทีมไหว (ปิด Auto Raid ในตัวเพราะเลือกได้ทีละโหมด)",
-        "<b>• <font color=\"#FBCD74\">หาของทำอาหาร / ใบ EXP Scroll / ปั๊มเวล:</font></b> เลือก <b>Infinite</b> (ปล่อยไต่หอ วนชั้น 1 ใหม่อัตโนมัติ)",
-        "<b>• <font color=\"#9C68FA\">สำคัญ:</font></b> ตั้งค่าเสร็จแล้วอย่าลืมกดปุ่ม <b>OFF → ON</b> มุมขวาบนเพื่อให้สคริปต์เริ่มทำงาน!",
+        "<b>• <font color=\"#FBCD74\">ขี้เกียจตั้งค่า / ปั้นไอดีไก่ตันจาก 0 ยันเลทเกม:</font></b> กดเปิด <b>โหมดไก่ตัน</b> ปุ่มเดียวจบ! สคริปต์จะเดินครบทั้ง 5 เฟส (ต้นเกมดัน Story/Infinite → ปั๊ม Lv.55 รับโค้ด 1.6M → ซื้อ 3x & VIP → ดัก Rimuru/Shizu → ฟาร์ม Abyss Gun Devil + ล่า Secret/Pet) โดยไม่ทับค่าที่คุณตั้งไว้เองตอนปิด",
+        "<b>• <font color=\"#F266A5\">อยากคุมเอง (เปิดแบบ Manual):</font></b> ปิดโหมดไก่ตัน แล้วเลือก <b>Smart Lv→Raid</b> (เวลถึงเป้าค่อยย้ายไป Raid) / <b>Auto Raid</b> (Gun Devil = เพชรคุ้มสุด) / <b>Auto Story</b> / <b>Infinite</b> แล้วกดปุ่ม <b>OFF → ON</b> มุมขวาบน",
+        "<b>• <font color=\"#7CD6EC\">QoL ที่ควรเปิดเสมอ:</font></b> <b>Auto Battle + Max Speed + Anti-AFK</b> (ระบบไก่ตันจะบังคับเปิด 3 ตัวนี้ให้เองอัตโนมัติ)",
     }, C.pink)
 
     local cMode = makeCard(p, "SMART FARM & AUTO MODE", C.pink)
@@ -1369,6 +1431,7 @@ end
 -- LIVE 0.5S REFRESH LOOP
 -- ============================================================================
 local KIND_STYLE = {
+    kaitun  = { tag = "KAITUN", col = C.gold,   hex = "#FBCD74" },
     farm    = { tag = "FARM",   col = C.pink,   hex = "#F266A5" },
     code    = { tag = "CODE",   col = C.green,  hex = "#6EE2A8" },
     claim   = { tag = "CLAIM",  col = C.cyan,   hex = "#7CD6EC" },
@@ -1401,6 +1464,28 @@ local function refreshUI()
     if bannerNowLbl then
         bannerNowLbl.Text = string.format("Live Now: %s  (%02d:%02d left)",
             snap.featured.label, math.floor(snap.featured.secondsLeft / 60), snap.featured.secondsLeft % 60)
+    end
+    if kaiTunStatusLbl and S.currentTab == 1 then
+        if snap.kaiTunMode then
+            local ms = snap.kaiTunMilestones or {}
+            local function chk(done, txt)
+                return done and ("<font color=\"#6EE2A8\">✓ " .. txt .. "</font>") or ("<font color=\"#9A9EB2\">○ " .. txt .. "</font>")
+            end
+            kaiTunStatusLbl.Text = string.format(
+                "<b><font color=\"#FBCD74\">[Stage %d/5] %s</font></b>\n<font color=\"#F4F6FC\">กำลังทำ:</font> %s\n%s  ·  %s  ·  %s  ·  %s  ·  %s  ·  %s",
+                tonumber(snap.kaiTunStage) or 1,
+                escRich(snap.kaiTunStageName),
+                escRich(snap.kaiTunDetail),
+                chk(ms.lv15, "Lv.15"),
+                chk(ms.lv55, "Lv.55 โค้ดครบ"),
+                chk(ms.has3x, "3x Speed"),
+                chk(ms.hasVip, "VIP +25%"),
+                chk(ms.hasGemDuo, "Rimuru+Shizu"),
+                chk(ms.abyssReady, "Abyss 135k+")
+            )
+        else
+            kaiTunStatusLbl.Text = "<font color=\"#9A9EB2\">สถานะ: ปิดอยู่ — เปิดปุ่ม <b>โหมดไก่ตัน</b> (หรือปุ่ม <b>ไก่ตัน</b> มุมขวาบน) เพื่อให้สคริปต์เล่นให้เองตั้งแต่ Lv.1 ยันเลทเกม</font>"
+        end
     end
     if foodInfoLbl then
         foodInfoLbl.Text = string.format(

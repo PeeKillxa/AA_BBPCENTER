@@ -2464,29 +2464,36 @@ end
 local function addToggle(parent, labelText, subText, getFn, setFn)
     local row = new("Frame", {
         BackgroundTransparency = 1,
-        Size = UDim2.new(1, 0, 0, subText and 34 or 24),
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
     }, parent)
+    local leftCol = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -56, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, row)
+    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, leftCol)
     new("TextLabel", {
         BackgroundTransparency = 1,
-        Position = UDim2.fromOffset(0, 1),
-        Size = UDim2.new(1, -56, 0, 18),
+        Size = UDim2.new(1, 0, 0, 18),
         Text = labelText,
         TextColor3 = C.text,
         TextSize = 12,
-        Font = FONT,
+        Font = BOLD,
         TextXAlignment = Enum.TextXAlignment.Left,
-    }, row)
+    }, leftCol)
     if subText then
         new("TextLabel", {
             BackgroundTransparency = 1,
-            Position = UDim2.fromOffset(0, 18),
-            Size = UDim2.new(1, -56, 0, 14),
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
             Text = subText,
-            TextColor3 = C.dim,
-            TextSize = 10,
+            TextColor3 = C.muted,
+            TextSize = 11,
             Font = FONT,
+            TextWrapped = true,
             TextXAlignment = Enum.TextXAlignment.Left,
-        }, row)
+        }, leftCol)
     end
     local track = new("TextButton", {
         BackgroundColor3 = C.raised,
@@ -2517,6 +2524,89 @@ local function addToggle(parent, labelText, subText, getFn, setFn)
         paint()
     end)
     return row
+end
+
+local function addTipBox(parent, titleText, lines, accentCol)
+    local col = accentCol or C.cyan
+    local card = new("Frame", {
+        BackgroundColor3 = Color3.fromRGB(16, 21, 33),
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, -4, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, parent)
+    corner(card, 10)
+    stroke(card, col, 1, 0.45)
+    new("UIPadding", {
+        PaddingTop = UDim.new(0, 9),
+        PaddingBottom = UDim.new(0, 9),
+        PaddingLeft = UDim.new(0, 12),
+        PaddingRight = UDim.new(0, 12),
+    }, card)
+    new("UIListLayout", {
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 5),
+    }, card)
+
+    local hdr = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 20),
+    }, card)
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -78, 1, 0),
+        Text = "💡 " .. tostring(titleText),
+        TextColor3 = col,
+        TextSize = 12,
+        Font = BOLD,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, hdr)
+    local foldBtn = new("TextButton", {
+        BackgroundColor3 = C.raised,
+        BorderSizePixel = 0,
+        Position = UDim2.new(1, -72, 0, 1),
+        Size = UDim2.fromOffset(72, 18),
+        Text = "พับเก็บ ▲",
+        TextColor3 = C.muted,
+        TextSize = 10,
+        Font = BOLD,
+        AutoButtonColor = false,
+    }, hdr)
+    corner(foldBtn, 5)
+    stroke(foldBtn, C.border)
+
+    local bodyWrap = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, card)
+    new("UIListLayout", {
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 4),
+    }, bodyWrap)
+
+    for _, line in ipairs(lines or {}) do
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, 0, 0, 0),
+            AutomaticSize = Enum.AutomaticSize.Y,
+            Text = line,
+            TextColor3 = Color3.fromRGB(220, 226, 242),
+            TextSize = 11,
+            Font = FONT,
+            RichText = true,
+            TextWrapped = true,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, bodyWrap)
+    end
+
+    local open = true
+    addConn(foldBtn.MouseButton1Click, function()
+        open = not open
+        bodyWrap.Visible = open
+        foldBtn.Text = open and "พับเก็บ ▲" or "ดู Tips ▼"
+    end)
+    return card
 end
 
 local function addChoiceRow(parent, labelText, options, getFn, setFn)
@@ -2692,6 +2782,14 @@ do
     statFoodLbl  = makeStatTile("FOOD BUFF (5H)", C.green)
     statFeatLbl  = makeStatTile("20M FEATURED", C.pink)
 
+    addTipBox(p, "คู่มือหน้า Farm & Modes (อยากฟาร์มแบบไหน เปิด-ปิดอะไรดี?)", {
+        "<b>• <font color=\"#F266A5\">เพิ่งเริ่มเล่น / ปั้นไอดีใหม่ถึง Lv.55 (เอาโค้ด 1.6M เพชร + ปลดตลาดประมูล):</font></b> เลือก <b>Smart Lv→Raid</b> · Target Level = <b>55</b> · เปิด <b>Auto Battle + Max Speed + Anti-AFK</b> (บอทจะไต่ Infinite ปั๊มเวลให้ถึง 55 เอง แล้วสลับไปฟาร์ม Raid บอสปืนให้อัตโนมัติ)",
+        "<b>• <font color=\"#7CD6EC\">ฟาร์มเพชรล้วน (ทีมพร้อมแล้ว):</font></b> เลือก <b>Auto Raid</b> · บอส = <b>Gun Devil</b> (บอสปืนให้เพชรคุ้มสุด) · ความยาก = <b>Auto</b> (จะเลือก Normal/Nightmare/Abyss ตาม Team Power ให้เอง)",
+        "<b>• <font color=\"#6EE2A8\">ปลดด่านเนื้อเรื่อง / หาเกียร์ต้นเกม (Yoru, ปลอก Frieza, สร้อย):</font></b> เลือก <b>Auto Story</b> · เลือกความยากที่ทีมไหว (ปิด Auto Raid ในตัวเพราะเลือกได้ทีละโหมด)",
+        "<b>• <font color=\"#FBCD74\">หาของทำอาหาร / ใบ EXP Scroll / ปั๊มเวล:</font></b> เลือก <b>Infinite</b> (ปล่อยไต่หอ วนชั้น 1 ใหม่อัตโนมัติ)",
+        "<b>• <font color=\"#9C68FA\">สำคัญ:</font></b> ตั้งค่าเสร็จแล้วอย่าลืมกดปุ่ม <b>OFF → ON</b> มุมขวาบนเพื่อให้สคริปต์เริ่มทำงาน!",
+    }, C.pink)
+
     local cMode = makeCard(p, "SMART FARM & AUTO MODE", C.pink)
     addChoiceRow(cMode, "Active Farm Mode", {
         { value = "Off",      label = "Off" },
@@ -2717,15 +2815,15 @@ do
         function() return cfg.RaidDiff end, function(v) cfg.RaidDiff = v; commitConfig("Raid Diff: " .. v) end)
 
     local cQol = makeCard(p, "STORY & BATTLE QOL", C.cyan)
-    addChoiceRow(cQol, "Story Difficulty", { "Normal", "Hard", "Nightmare", "Abyss" },
+    addChoiceRow(cQol, "Story Difficulty (ความยากเมื่อใช้โหมด Auto Story)", { "Normal", "Hard", "Nightmare", "Abyss" },
         function() return cfg.StoryDiff end, function(v) cfg.StoryDiff = v; commitConfig("Story Diff: " .. v) end)
-    addToggle(cQol, "Auto World Boss", "Automatically joins World Boss fight when active",
+    addToggle(cQol, "Auto World Boss", "เวิลด์บอสโผล่เมื่อไหร่จะกดเข้าตีให้เองทันที (ควรเปิดถ้าพลังทีมพอไหว)",
         function() return cfg.AutoWorldBoss end, function(v) cfg.AutoWorldBoss = v; commitConfig("Auto World Boss") end)
-    addToggle(cQol, "Auto Battle Ultimates & Items", "Keeps native in-game Auto Ultimates enabled",
+    addToggle(cQol, "Auto Battle Ultimates & Items", "เปิดออโต้กดอัลติตัวละครและกดสกิลเกียร์ในเกมตลอดเวลา (แนะนำเปิดตลอด)",
         function() return cfg.AutoBattleOn end, function(v) cfg.AutoBattleOn = v; commitConfig("Auto Battle") end)
-    addToggle(cQol, "Auto Max Speed (2x / 3x)", "Locks battle speed to highest owned multiplier",
+    addToggle(cQol, "Auto Max Speed (2x / 3x)", "ล็อกความเร็วการต่อสู้สูงสุดที่มี (3x ถ้ามีพาส / 2x ถ้าฟรี) — แนะนำเปิดตลอด",
         function() return cfg.AutoMaxSpeed end, function(v) cfg.AutoMaxSpeed = v; commitConfig("Auto Max Speed") end)
-    addToggle(cQol, "Anti-AFK Protection", "Prevents 20-minute Roblox idle disconnect",
+    addToggle(cQol, "Anti-AFK Protection", "กัน Roblox เตะหลุดเมื่อปล่อยบอทเกิน 20 นาที — แนะนำเปิดตลอด",
         function() return cfg.AntiAFK end, function(v) cfg.AntiAFK = v; commitConfig("Anti-AFK") end)
 end
 
@@ -2735,8 +2833,13 @@ end
 local codeBadgeRefs = {}
 do
     local p = tabPages[2]
+    addTipBox(p, "คู่มือหน้า Codes & Claims (ทำยังไงถึงได้เพชรครบ?)", {
+        "<b>• <font color=\"#6EE2A8\">โค้ดทั้ง 7 อันรวมเพชร 1.6 ล้าน + Ore 350k + Crest 4,050:</font></b> เกมล็อกเลเวลไว้ที่ 15, 30, 40, 50, 55 — ให้เปิด <b>Auto Redeem Codes</b> ไว้ แล้วไปเปิด <b>Smart Lv→Raid (55)</b> บอทจะเก็บเวลและกดโค้ดให้ครบเองโดยไม่พลาด!",
+        "<b>• <font color=\"#7CD6EC\">ความหมายสถานะขวาสุด:</font></b> <b>READY!</b> = กดได้ทันที · <b>LV.50</b> = รอเวลถึง · <b>✓ CLAIMED</b> = เพิ่งเคลมสำเร็จ · <b>USED</b> = เคยใช้แล้วหรือโค้ดหมดอายุ",
+        "<b>• <font color=\"#FBCD74\">ติ๊กทุกตัวใน AUTO REWARDS ค้างไว้ได้เลย:</font></b> ไม่มีข้อเสีย ช่วยดูดของรางวัลและดูดเพชรคืนจาก Mail ตอนบิดประมูลแพ้ด้วย",
+    }, C.green)
     local c1 = makeCard(p, "AUTO LEVEL-GATED CODES (1,600,000 GEMS TOTAL)", C.green)
-    addToggle(c1, "Auto Redeem Codes on Level Unlock", "Automatically claims codes as soon as your level qualifies",
+    addToggle(c1, "Auto Redeem Codes on Level Unlock", "ตรวจเลเวลตลอดเวลา พออัพถึง Lv.15/30/40/50/55 จะกรอกโค้ดรับเพชรให้อัตโนมัติทันที",
         function() return cfg.AutoRedeemCodes end, function(v) cfg.AutoRedeemCodes = v; commitConfig("Auto Codes") end)
     addActionButton(c1, "Redeem All Unlocked Codes Now", C.green, function()
         task.spawn(function()
@@ -2795,13 +2898,13 @@ do
     end
 
     local c2 = makeCard(p, "AUTO REWARDS & CLAIMS", C.cyan)
-    addToggle(c2, "Auto Claim Missions & Milestones", "Periodically invokes Claim('all') + Claim('bonus')",
+    addToggle(c2, "Auto Claim Missions & Milestones", "กดรับเควส + รางวัล Milestone ให้อัตโนมัติทุก ~45 วินาที (แนะนำเปิดตลอด)",
         function() return cfg.AutoClaimAll end, function(v) cfg.AutoClaimAll = v; commitConfig("Auto Claim All") end)
-    addToggle(c2, "Auto Claim Daily Login", "Automatically claims daily reward",
+    addToggle(c2, "Auto Claim Daily Login", "กดรับของล็อกอินรายวันอัตโนมัติ (แนะนำเปิดตลอด)",
         function() return cfg.AutoClaimDaily end, function(v) cfg.AutoClaimDaily = v; commitConfig("Auto Claim Daily") end)
-    addToggle(c2, "Auto Claim Offline Rewards", "Claims offline AFK earnings automatically",
+    addToggle(c2, "Auto Claim Offline Rewards", "กดรับของฟาร์มออฟไลน์อัตโนมัติ (แนะนำเปิดตลอด)",
         function() return cfg.AutoClaimOffline end, function(v) cfg.AutoClaimOffline = v; commitConfig("Auto Claim Offline") end)
-    addToggle(c2, "Auto Claim Auction Mail", "Auto-reclaims won items & refunded outbid gems (Lv.50+)",
+    addToggle(c2, "Auto Claim Auction Mail", "ดูดเพชรคืน/รับของที่ประมูลได้จาก Mail อัตโนมัติ (ปลด Lv.50 · แนะนำเปิดตลอด!)",
         function() return cfg.AutoClaimAuctionMail end, function(v) cfg.AutoClaimAuctionMail = v; commitConfig("Auto Auction Mail") end)
     addActionButton(c2, "Claim All Rewards Now", C.cyan, function()
         task.spawn(function()
@@ -2817,6 +2920,11 @@ end
 local bannerNowLbl
 do
     local p = tabPages[3]
+    addTipBox(p, "คู่มือหน้า Banner Sniper (สุ่มหาตัวฟาร์มเพชร & สายประหยัด)", {
+        "<b>• <font color=\"#F266A5\">สูตรดักตัวฟาร์มเพชร Gun Devil (คอมโบ Rimuru + Shizu):</font></b> เปิด <b>Banner Sniper</b> · เลือก <b>Standard</b> · ติ๊ก <b>Tempest Slime (Rimuru)</b> + <b>Masked Flame Swordswoman (Shizu)</b> · เปิด <b>Stop Pulling Once Owned</b> · ใช้โหมด <b>Normal (1k)</b> คุ้มสุด (ถ้าเวลาตู้ 20 นาทีใกล้หมดแล้วยังไม่ออกค่อยเปลี่ยนเป็น Gold/Diamond)",
+        "<b>• <font color=\"#FBCD74\">ข้อควรระวัง (อย่าเปิดทิ้งมั่ว!):</font></b> ถ้าคุณกำลัง <b>เก็บเพชร 2–3 ล้านไปซื้อ 3x Speed / VIP ในลานประมูล</b> ให้ <b>ปิด Enable Banner Sniper</b> ไปก่อน ไม่งั้นเพชรจะถูกเอาไปสุ่มหมด",
+        "<b>• <font color=\"#6EE2A8\">Auto Free 10x Summon:</font></b> เปิดทิ้งไว้ได้ตลอดเลย ไม่เสียเพชร",
+    }, C.pink)
     local cTop = makeCard(p, "LIVE 20-MINUTE STANDARD ROTATION", C.pink)
     bannerNowLbl = new("TextLabel", {
         BackgroundTransparency = 1,
@@ -2828,22 +2936,22 @@ do
         TextXAlignment = Enum.TextXAlignment.Left,
     }, cTop)
 
-    addToggle(cTop, "Auto Free 10x Summon", "Claims free 10x summon as soon as cooldown resets",
+    addToggle(cTop, "Auto Free 10x Summon", "ถึงเวลากดสุ่มฟรี x10 เมื่อไหร่ กดรับให้ทันทีโดยไม่เสียเพชร (แนะนำเปิดตลอด)",
         function() return cfg.AutoFreeSummon end, function(v) cfg.AutoFreeSummon = v; commitConfig("Auto Free Summon") end)
-    addToggle(cTop, "Enable Banner Sniper", "Auto-pulls ONLY when a selected Wanted Mythic is live!",
+    addToggle(cTop, "Enable Banner Sniper", "เฝ้าตู้ 20 นาที — ยิงเพชรสุ่มเฉพาะตอนตัวที่ติ๊กข้างล่างเข้าหน้าตู้เท่านั้น! (ถ้ากำลังเก็บเพชรประมูล 3x ให้ปิดไว้ก่อน)",
         function() return cfg.AutoBannerSniper end, function(v) cfg.AutoBannerSniper = v; commitConfig("Banner Sniper") end)
-    addChoiceRow(cTop, "Banner Target", { "Standard", "Event" },
+    addChoiceRow(cTop, "Banner Target (Standard = ตู้หมุนทุก 20 นาที | Event = ตู้กิจกรรม)", { "Standard", "Event" },
         function() return cfg.SniperBannerMode end, function(v) cfg.SniperBannerMode = v; commitConfig("Banner Mode: " .. v) end)
-    addChoiceRow(cTop, "Summon Luck Tier", {
+    addChoiceRow(cTop, "Summon Luck Tier (Gold/Diamond แพงขึ้นแต่เพิ่มโอกาส + ปั๊มโรลการันตีไวขึ้น)", {
         { value = "normal",  label = "Normal (1k)" },
         { value = "gold",    label = "Gold (1.5k)" },
         { value = "diamond", label = "Diamond (7.5k)" },
     }, function() return cfg.SniperTier end, function(v) cfg.SniperTier = v; commitConfig("Summon Tier: " .. v) end)
-    addInputRow(cTop, "Keep Minimum Gems", "50000", function() return cfg.SniperKeepGems end, function(n)
+    addInputRow(cTop, "Keep Minimum Gems (กันเพชรหมด)", "50000", function() return cfg.SniperKeepGems end, function(n)
         cfg.SniperKeepGems = math.max(0, math.floor(n))
         commitConfig("Keep Gems: " .. fmtShort(cfg.SniperKeepGems))
     end, true)
-    addToggle(cTop, "Stop Pulling Once Owned", "Stops sniping that unit once you own at least 1 copy",
+    addToggle(cTop, "Stop Pulling Once Owned", "หยุดยิงทันทีเมื่อได้ตัวนั้นเข้ากระเป๋าแล้ว 1 ตัว ไม่เปลืองเพชรสุ่มซ้ำ",
         function() return cfg.SniperStopOwned end, function(v) cfg.SniperStopOwned = v; commitConfig("Stop Owned") end)
 
     local cPool = makeCard(p, "WANTED FEATURED MYTHICS (STANDARD 20-MIN POOL)", C.purple)
@@ -2896,6 +3004,11 @@ end
 local foodInfoLbl
 do
     local p = tabPages[4]
+    addTipBox(p, "คู่มือหน้า Food & Upgrades (เพิ่มเพชร +25% & ปั้นทีม)", {
+        "<b>• <font color=\"#6EE2A8\">เปิด Auto Food Buff ตลอดเวลา:</font></b> กินอาหาร 1 ชิ้นได้บัฟ 1 ชม. กินซ้ำสะสมได้ถึง <b>5 ชั่วโมงเต็ม</b> — เลือก <b>Auto Best</b> + ตั้ง Refill ที่ <b>240 นาที</b> เพื่อไม่ให้บัฟเพชรขาดตอน AFK (วัตถุดิบหาได้จากโหมด Infinite)",
+        "<b>• <font color=\"#FBCD74\">ช่วงปั้นตัวแรกเริ่ม / ตีมอนไม่เข้า:</font></b> เปิด <b>Auto Level Team</b> (ฟรี ใช้แต่ Scroll) + ถ้ามีเพชรเหลือเปิด <b>Auto Awaken</b> & <b>Auto Upgrade Gear (+1→+5)</b> ช่วยดัน Team Power ขึ้นไต่ Raid ระดับสูงไวมาก",
+        "<b>• <font color=\"#E35A68\">ช่วงเก็บเงินก้อน (2–4M เพชร) ประมูลของ:</font></b> แนะนำ <b>ปิด Auto Awaken</b> และ <b>Auto Upgrade Gear</b> ชั่วคราว หรือตั้ง <b>Keep Gems Floor</b> สูงๆ",
+    }, C.green)
     local cFood = makeCard(p, "AUTO COOKING & 5-HOUR GEM FOOD MAINTAINER", C.green)
     foodInfoLbl = new("TextLabel", {
         BackgroundTransparency = 1,
@@ -2907,9 +3020,9 @@ do
         TextWrapped = true,
         TextXAlignment = Enum.TextXAlignment.Left,
     }, cFood)
-    addToggle(cFood, "Auto Cook & Maintain 5h Gem Food Buff", "Cooks Taiyaki (+10% Gems) / Cosmic Parfait (+25% Gems) & keeps buff topped up",
+    addToggle(cFood, "Auto Cook & Maintain 5h Gem Food Buff", "เช็ควัตถุดิบ→ทำอาหาร→กินเติมบัฟ +Gems ให้เต็ม 5 ชม. ตลอดเวลาปล่อยบอท (แนะนำเปิดตลอด)",
         function() return cfg.AutoFoodBuff end, function(v) cfg.AutoFoodBuff = v; commitConfig("Auto Food Buff") end)
-    addChoiceRow(cFood, "Target Gem Food", {
+    addChoiceRow(cFood, "Target Gem Food (Parfait +25% ดีสุด · ถ้าวัตถุดิบหมดใช้ Taiyaki +10%)", {
         { value = "AutoGem", label = "Auto Best (+25% / +10%)" },
         { value = "parfait", label = "Cosmic Parfait (+25%)" },
         { value = "taiyaki", label = "Taiyaki Fish (+10%)" },
@@ -2920,13 +3033,13 @@ do
     end, true)
 
     local cUpg = makeCard(p, "AUTO TEAM LEVEL, AWAKEN & GEAR UPGRADE", C.gold)
-    addToggle(cUpg, "Auto Level Active Team (EXP Scrolls)", "Automatically feeds EXP Scrolls to your 4 active squad heroes up to cap",
+    addToggle(cUpg, "Auto Level Active Team (EXP Scrolls)", "ใช้ใบ EXP Scroll อัพเลเวลตัวละคร 4 ตัวในทีมหลักให้ตัน Lv.60/80 อัตโนมัติ (ไม่เสียเพชร)",
         function() return cfg.AutoLevelTeam end, function(v) cfg.AutoLevelTeam = v; commitConfig("Auto Level Team") end)
-    addToggle(cUpg, "Auto Awaken Lv.60 Heroes", "Auto-triggers Awaken (Evolve) once an active hero reaches Lv.60",
+    addToggle(cUpg, "Auto Awaken Lv.60 Heroes", "เมื่อตัวในทีมหลักถึง Lv.60 จะกด Awaken ขึ้นร่าง 2 อัตโนมัติ (ใช้เพชร! ถ้าเก็บเพชรอยู่ให้ปิด)",
         function() return cfg.AutoAwakenTeam end, function(v) cfg.AutoAwakenTeam = v; commitConfig("Auto Awaken") end)
-    addToggle(cUpg, "Auto Upgrade Equipped Gear (+1 → +5)", "Upgrades equipped gear on active team using Gems (above Keep Gems)",
+    addToggle(cUpg, "Auto Upgrade Equipped Gear (+1 → +5)", "ตีบวกเกียร์ที่ทีมหลักใส่อยู่ถึง +5 (ใช้เพชร — หยุดตีเมื่อเพชรใกล้ถึง Keep Gems Floor)",
         function() return cfg.AutoUpgradeEquippedGear end, function(v) cfg.AutoUpgradeEquippedGear = v; commitConfig("Auto Gear +5") end)
-    addInputRow(cUpg, "Keep Gems Floor (Gear)", "100000", function() return cfg.GearUpgradeKeepGems end, function(n)
+    addInputRow(cUpg, "Keep Gems Floor (กันเพชรหมด)", "100000", function() return cfg.GearUpgradeKeepGems end, function(n)
         cfg.GearUpgradeKeepGems = math.max(0, math.floor(n))
         commitConfig("Gear Keep Gems updated")
     end, true)
@@ -2938,22 +3051,27 @@ end
 local ahResultsLbl
 do
     local p = tabPages[5]
+    addTipBox(p, "คู่มือหน้า Auction Sniper (ใช้เพชรซื้อ Gamepass & Secret ฟรี)", {
+        "<b>• <font color=\"#FBCD74\">ลำดับของที่ควรดักซื้อก่อน (ปลดล็อกที่ Lv.50):</font></b> <b>1) 3x Speed</b> (ฟาร์มไวขึ้น 50%) → <b>2) VIP</b> (+25% Gems ถาวร) → <b>3) ตัว Secret / Pet Tier S</b> (Final Moon Fang, Number One, Ten-Tails, Wish Dragon)",
+        "<b>• <font color=\"#7CD6EC\">วิธีใช้ให้ปลอดภัย 100%:</font></b> กดปุ่ม Preset ข้างบนเพื่อใส่ชื่อกับราคากลาง → ลองเปิด <b>Enable Auction Sniper + Dry-Run Mode</b> ดูก่อนว่ามีคนขายกี่เพชรในช่อง <b>LATEST AUCTION SCAN RESULTS</b> → พอชัวร์แล้วค่อยปิด <b>Dry-Run Mode</b> ให้มันช้อนซื้อจริง!",
+        "<b>• <font color=\"#6EE2A8\">ของที่ซื้อได้จะถูกส่งเข้า Mail:</font></b> เปิด <b>Auto Claim Auction Mail</b> ในแท็บ 2 ไว้ด้วย บอทจะกดรับเข้ากระเป๋าให้อัตโนมัติ",
+    }, C.gold)
     local cAh = makeCard(p, "AUCTION HOUSE BUY-NOW SNIPER (UNLOCKS AT LV.50)", C.gold)
-    addToggle(cAh, "Enable Auction House Sniper", "Scans Auction House & auto-buys matching listings at or below Max Price",
+    addToggle(cAh, "Enable Auction House Sniper", "สแกนตลาดประมูลอัตโนมัติ (ต้อง Lv.50+) เจอราคาซื้อขาด <= Max Price กดซื้อให้ทันที!",
         function() return cfg.AutoAuctionSniper end, function(v) cfg.AutoAuctionSniper = v; commitConfig("Auction Sniper") end)
-    addToggle(cAh, "Dry-Run Mode (Alert Only · Don't Spend Gems)", "Test your query & price threshold safely before live sniping",
+    addToggle(cAh, "Dry-Run Mode (โหมดซ้อม · ไม่เสียเพชรจริง)", "สแกนเช็คราคาตลาดเฉยๆ ไม่กดซื้อจริง — เอาไว้ส่องราคาก่อนเปิดซื้อจริง!",
         function() return cfg.AuctionDryRun end, function(v) cfg.AuctionDryRun = v; commitConfig("Auction DryRun") end)
 
-    local qBox = addInputRow(cAh, "Search Query", "3x Speed", function() return cfg.AuctionQuery end, function(s)
+    local qBox = addInputRow(cAh, "Search Query (ชื่อของที่หา)", "3x Speed", function() return cfg.AuctionQuery end, function(s)
         cfg.AuctionQuery = s; commitConfig("Auction Query: " .. s)
     end, false)
-    local pBox = addInputRow(cAh, "Max Buy-Now Price (Gems)", "2000000", function() return cfg.AuctionMaxPrice end, function(n)
+    local pBox = addInputRow(cAh, "Max Buy-Now Price (เพดานเพชร)", "2000000", function() return cfg.AuctionMaxPrice end, function(n)
         cfg.AuctionMaxPrice = math.max(0, math.floor(n)); commitConfig("Max Price: " .. fmtShort(cfg.AuctionMaxPrice))
     end, true)
-    addInputRow(cAh, "Keep Minimum Gems", "100000", function() return cfg.AuctionKeepGems end, function(n)
+    addInputRow(cAh, "Keep Minimum Gems (กันเพชรหมด)", "100000", function() return cfg.AuctionKeepGems end, function(n)
         cfg.AuctionKeepGems = math.max(0, math.floor(n)); commitConfig("AH Keep Gems updated")
     end, true)
-    addInputRow(cAh, "Scan Interval (seconds)", "8", function() return cfg.AuctionScanInterval end, function(n)
+    addInputRow(cAh, "Scan Interval (สแกนทุกกี่วินาที)", "8", function() return cfg.AuctionScanInterval end, function(n)
         cfg.AuctionScanInterval = math.clamp(math.floor(n), 5, 120); commitConfig("Scan every " .. cfg.AuctionScanInterval .. "s")
     end, true)
 
@@ -3009,8 +3127,12 @@ end
 local logLbl
 do
     local p = tabPages[6]
+    addTipBox(p, "คู่มือหน้า Webhook, ขนาดหน้าจอ & ปุ่มลัด", {
+        "<b>• <font color=\"#9C68FA\">แถบ Status ด้านล่าง (AI Brain 2 แถว):</font></b> แถวบนบอกสิ่งที่บอท <b>กำลังทำอยู่ตอนนี้</b> · แถวล่างบอก <b>คิวถัดไป</b> (โค้ดที่จะถึง / เวลาอาหารคงเหลือ / ตัวหน้าตู้ / เป้าหมายประมูล)",
+        "<b>• <font color=\"#7CD6EC\">ปุ่มลัด & ขนาดหน้าต่าง:</font></b> กด <b>RightControl</b> (หรือปุ่ม × มุมขวาบน) เพื่อซ่อน/เปิดหน้าต่าง · ค่า <b>UI Scale (70%–115%)</b> และทุกการตั้งค่าจะถูกเซฟลงไฟล์ <b>BBP_APL_Config.json</b> อัตโนมัติ ไม่รีเซ็ตเมื่อปิดเปิดใหม่",
+    }, C.purple)
     local cWh = makeCard(p, "DISCORD WEBHOOK TELEMETRY", C.purple)
-    addToggle(cWh, "Enable Discord Webhook", "Sends periodic Gems/hr reports + instant Snipe & Code alerts",
+    addToggle(cWh, "Enable Discord Webhook", "ส่งรายงานยอด Gems/hr, เลเวล, บัฟอาหาร เข้า Discord + เตือนทันทีตอนสไนป์ของได้/เคลมโค้ด",
         function() return cfg.WebhookEnabled end, function(v) cfg.WebhookEnabled = v; commitConfig("Webhook toggled") end)
     addInputRow(cWh, "Webhook URL", "https://discord.com/api/webhooks/...",
         function() return cfg.WebhookUrl end, function(s) cfg.WebhookUrl = s; commitConfig("Webhook URL saved") end, false)

@@ -130,7 +130,13 @@ local S = {
 }
 
 local function addConn(sig, fn)
-    local c = sig:Connect(fn)
+    local c = sig:Connect(function(...)
+        restoreUiCapability()
+        local ok, err = pcall(fn, ...)
+        if not ok then
+            warn("[BBP APL UI]", err)
+        end
+    end)
     table.insert(S.conns, c)
     return c
 end
@@ -324,6 +330,7 @@ local hideBtn = new("TextButton", {
     TextSize = 17,
     Font = BOLD,
     AutoButtonColor = false,
+    ZIndex = 5,
 }, header)
 corner(hideBtn, 8)
 stroke(hideBtn, C.border)
@@ -338,6 +345,7 @@ local masterBtn = new("TextButton", {
     TextSize = 10,
     Font = BOLD,
     AutoButtonColor = false,
+    ZIndex = 5,
 }, header)
 corner(masterBtn, 8)
 local masterStroke = stroke(masterBtn, C.border)
@@ -352,6 +360,7 @@ local kaiTunHdrBtn = new("TextButton", {
     TextSize = 11,
     Font = BOLD,
     AutoButtonColor = false,
+    ZIndex = 5,
 }, header)
 corner(kaiTunHdrBtn, 8)
 local kaiTunHdrStroke = stroke(kaiTunHdrBtn, C.border)
@@ -545,8 +554,18 @@ addConn(UserInputService.InputBegan, function(inp, gpe)
     end
 end)
 
+local function isEngineRunning()
+    if type(APL.IsRunning) == "function" then
+        return APL.IsRunning()
+    end
+    local ok, snap = pcall(APL.GetSnapshot)
+    restoreUiCapability()
+    return ok and type(snap) == "table" and snap.running == true or false
+end
+
 local function syncMasterButton()
-    local on = APL.GetSnapshot().running
+    restoreUiCapability()
+    local on = isEngineRunning()
     masterBtn.Text = on and "ON" or "OFF"
     masterBtn.BackgroundColor3 = on and Color3.fromRGB(24, 52, 42) or C.raised
     masterBtn.TextColor3 = on and C.green or C.muted
@@ -560,21 +579,25 @@ local function syncMasterButton()
 end
 
 local function repaintAll()
+    restoreUiCapability()
     for _, fn in ipairs(S.repainters) do pcall(fn) end
 end
 
+local refreshUI
+
 addConn(kaiTunHdrBtn.MouseButton1Click, function()
     cfg.KaiTunMode = not (cfg.KaiTunMode == true)
-    if cfg.KaiTunMode and not APL.GetSnapshot().running then
+    if cfg.KaiTunMode and not isEngineRunning() then
         APL.Start(cfg)
     end
     commitConfig(cfg.KaiTunMode and "เปิดโหมดไก่ตันแล้ว!" or "ปิดโหมดไก่ตัน")
     repaintAll()
     syncMasterButton()
+    if type(refreshUI) == "function" then task.spawn(function() pcall(refreshUI) end) end
 end)
 
 addConn(masterBtn.MouseButton1Click, function()
-    if APL.GetSnapshot().running then
+    if isEngineRunning() then
         APL.Stop()
         showToast("Engine stopped")
     else
@@ -648,7 +671,7 @@ for i, title in ipairs(TAB_NAMES) do
     tabPages[i] = scroll
 end
 
-local function makeCard(parent, title, accentCol)
+local function makeCard(parent, title, accentCol, borderCol, borderTrans)
     local card = new("Frame", {
         BackgroundColor3 = C.card,
         BorderSizePixel = 0,
@@ -656,7 +679,7 @@ local function makeCard(parent, title, accentCol)
         AutomaticSize = Enum.AutomaticSize.Y,
     }, parent)
     corner(card, 10)
-    stroke(card, C.border)
+    stroke(card, borderCol or C.border, 1, borderTrans)
     new("UIPadding", {
         PaddingTop = UDim.new(0, 10),
         PaddingBottom = UDim.new(0, 10),
@@ -687,10 +710,14 @@ local function addToggle(parent, labelText, subText, getFn, setFn)
         Size = UDim2.new(1, 0, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y,
     }, parent)
-    local leftCol = new("Frame", {
+    new("UISizeConstraint", { MinSize = Vector2.new(0, 32) }, row)
+    local leftCol = new("TextButton", {
         BackgroundTransparency = 1,
+        BorderSizePixel = 0,
         Size = UDim2.new(1, -56, 0, 0),
         AutomaticSize = Enum.AutomaticSize.Y,
+        Text = "",
+        AutoButtonColor = false,
     }, row)
     new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 2) }, leftCol)
     new("TextLabel", {
@@ -722,6 +749,7 @@ local function addToggle(parent, labelText, subText, getFn, setFn)
         Size = UDim2.fromOffset(44, 22),
         Text = "",
         AutoButtonColor = false,
+        ZIndex = 5,
     }, row)
     corner(track, 11)
     local knob = new("Frame", {
@@ -729,20 +757,28 @@ local function addToggle(parent, labelText, subText, getFn, setFn)
         BorderSizePixel = 0,
         Position = UDim2.fromOffset(3, 3),
         Size = UDim2.fromOffset(16, 16),
+        ZIndex = 6,
     }, track)
     corner(knob, 8)
 
     local function paint()
+        restoreUiCapability()
         local on = getFn() == true
         tween(track, { BackgroundColor3 = on and C.pink or C.raised }, 0.14)
         tween(knob, { Position = on and UDim2.fromOffset(25, 3) or UDim2.fromOffset(3, 3) }, 0.14)
     end
     paint()
     table.insert(S.repainters, paint)
-    addConn(track.MouseButton1Click, function()
+    local lastClick = 0
+    local function doToggle()
+        local now = os.clock()
+        if now - lastClick < 0.08 then return end
+        lastClick = now
         setFn(not (getFn() == true))
         paint()
-    end)
+    end
+    addConn(track.MouseButton1Click, doToggle)
+    addConn(leftCol.MouseButton1Click, doToggle)
     return row
 end
 
@@ -1002,16 +1038,16 @@ do
     statFoodLbl  = makeStatTile("FOOD BUFF (5H)", C.green)
     statFeatLbl  = makeStatTile("20M FEATURED", C.pink)
 
-    local cKai = makeCard(p, "🤖 โหมดไก่ตัน (AUTO KAI-TUN · เล่นเองจาก Lv.1 → เลทเกม)", C.gold)
-    stroke(cKai, C.gold, 1, 0.55)
+    local cKai = makeCard(p, "🤖 โหมดไก่ตัน (AUTO KAI-TUN · เล่นเองจาก Lv.1 → เลทเกม)", C.gold, C.gold, 0.5)
     addToggle(cKai, "เปิดโหมดไก่ตัน (Zero-Config Auto Everything)", "แค่เปิดปุ่มนี้ปุ่มเดียว บอทจัดการให้เองทั้งหมด: ดันเวล→รับโค้ด 1.6M→ทำอาหาร 5h→ล่า 3x+VIP→ดัก Rimuru/Shizu→ฟาร์ม Abyss บอสปืน→ล่า Secret/Pet (ตั้งค่าด้านล่างไม่ต้องปรับก็ได้)",
         function() return cfg.KaiTunMode end, function(v)
             cfg.KaiTunMode = v
-            if v and not APL.GetSnapshot().running then
+            if v and not isEngineRunning() then
                 APL.Start(cfg)
             end
             commitConfig(v and "เปิดโหมดไก่ตันแล้ว!" or "ปิดโหมดไก่ตัน (ใช้ค่าที่ตั้งเอง)")
             syncMasterButton()
+            if type(refreshUI) == "function" then task.spawn(function() pcall(refreshUI) end) end
         end)
     addToggle(cKai, "ให้ไก่ตันช้อนซื้อของตลาดประมูลอัตโนมัติ (Lv.50+)", "เปิดไว้จะใช้เพชรที่ฟาร์มได้สไนป์ 3x Speed → VIP → Skip Summon → Secret/Pet เอง (ปิดไว้ถ้าอยากดองเพชรอย่างเดียว)",
         function() return cfg.KaiTunAutoBuyAuction end, function(v) cfg.KaiTunAutoBuyAuction = v; commitConfig("Kai-Tun Auction Buy: " .. tostring(v)) end)
@@ -1443,10 +1479,11 @@ local KIND_STYLE = {
     idle    = { tag = "IDLE",   col = C.dim,    hex = "#9A9EB2" },
 }
 
-local function refreshUI()
+refreshUI = function()
     if S.disposed then return end
     restoreUiCapability()
     local snap = APL.GetSnapshot()
+    restoreUiCapability()
     syncMasterButton()
 
     hdrGems.Text = string.format("💎 %s  (+%s/hr)", fmtCommas(snap.gems), fmtShort(snap.gemsPerHour))

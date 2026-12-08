@@ -344,7 +344,7 @@ local function invokeRF(name, ...)
     if not m.Net or type(m.Net.Func) ~= "function" then
         return false, { ok = false, msg = "net_missing" }
     end
-    local okR, rf = pcall(m.Net.Func, name)
+    local okR, rf = safeCallGame(m.Net.Func, name)
     if not okR or not rf then
         return false, { ok = false, msg = "remote_missing" }
     end
@@ -352,6 +352,7 @@ local function invokeRF(name, ...)
     local ok, res = pcall(function()
         return rf:InvokeServer(table.unpack(args, 1, args.n))
     end)
+    restoreCapability()
     if ok and type(res) == "table" and not res.ok and isRateLimitMsg(res.msg) then
         state.rateLimitUntil = os.clock() + 3.5
     end
@@ -361,12 +362,14 @@ end
 local function fireRE(name, ...)
     local m = loadModules()
     if not m.Net or type(m.Net.Event) ~= "function" then return false end
-    local okR, re = pcall(m.Net.Event, name)
+    local okR, re = safeCallGame(m.Net.Event, name)
     if not okR or not re then return false end
     local args = table.pack(...)
-    return pcall(function()
+    local ok = pcall(function()
         re:FireServer(table.unpack(args, 1, args.n))
     end)
+    restoreCapability()
+    return ok
 end
 
 -- ============================================================================
@@ -415,7 +418,7 @@ function APL.GetTeamPower(d)
     d = d or getData()
     local m = loadModules()
     if d and m.Meta and type(m.Meta.TeamPower) == "function" then
-        local ok, pw = pcall(m.Meta.TeamPower, d)
+        local ok, pw = safeCallGame(m.Meta.TeamPower, d)
         if ok and type(pw) == "number" then return math.floor(pw) end
     end
     return 0
@@ -453,12 +456,12 @@ function APL.GetFoodStatus(d)
     end
     local meal, left = nil, 0
     if type(m.Ramen.Meal) == "function" then
-        local ok, r1, r2 = pcall(m.Ramen.Meal, d)
+        local ok, r1, r2 = safeCallGame(m.Ramen.Meal, d)
         if ok then meal, left = r1, tonumber(r2) or 0 end
     end
     local function safeNum(fn, ...)
         if type(fn) ~= "function" then return 0 end
-        local ok, n = pcall(fn, ...)
+        local ok, n = safeCallGame(fn, ...)
         return ok and (tonumber(n) or 0) or 0
     end
     return {
@@ -471,6 +474,10 @@ function APL.GetFoodStatus(d)
         parfaitHave = safeNum(m.Ramen.Have, d, "parfait"),
         parfaitCook = safeNum(m.Ramen.MaxCook, d, "parfait"),
     }
+end
+
+function APL.IsRunning()
+    return state.running == true
 end
 
 function APL.GetSnapshot()
@@ -767,7 +774,7 @@ local function stepFarmMode(cfg, d)
         if m.Story and type(m.Story.Continue) == "function" then
             local diffMap = { Normal = 1, Hard = 2, Nightmare = 3, Abyss = 4 }
             local diffId = diffMap[cfg.StoryDiff or "Normal"] or 1
-            local okN, stg = pcall(m.Story.Continue, d, diffId)
+            local okN, stg = safeCallGame(m.Story.Continue, d, diffId)
             if okN and type(stg) == "number" and stg >= 1 then
                 local okRun, resRun = invokeRF("Story", "run", stg, diffId)
                 if okRun and type(resRun) == "table" and resRun.ok then
@@ -782,7 +789,7 @@ local function stepFarmMode(cfg, d)
             fireRE("Setting", "raidAuto", false)
         end
         if m.UI and type(m.UI.EnterInfinite) == "function" then
-            pcall(m.UI.EnterInfinite)
+            safeCallGame(m.UI.EnterInfinite)
         end
     end
     return false
@@ -798,7 +805,7 @@ local function stepSummonAndSniper(cfg, d)
 
     -- 1. Auto Free 10x Summon
     if cfg.AutoFreeSummon and type(m.Defs.FreeLeft) == "function" then
-        local okF, left = pcall(m.Defs.FreeLeft, d, now)
+        local okF, left = safeCallGame(m.Defs.FreeLeft, d, now)
         if okF and (tonumber(left) or 999) <= 0 then
             state.nextRollAt = os.clock() + 2.5
             local okR, resR = invokeRF("Roll", 10, nil, "free", feat.id, nil)
@@ -822,7 +829,12 @@ local function stepSummonAndSniper(cfg, d)
     if cfg.SniperBannerMode == "Event" then
         bannerId = cfg.SniperEventId or "cloverrivals"
         local bDef = m.Defs.BannerById and m.Defs.BannerById[bannerId]
-        if not bDef or (type(m.Defs.BannerLive) == "function" and not m.Defs.BannerLive(bDef, now)) then
+        local isLive = true
+        if bDef and type(m.Defs.BannerLive) == "function" then
+            local okL, liveRes = safeCallGame(m.Defs.BannerLive, bDef, now)
+            isLive = okL and liveRes == true
+        end
+        if not bDef or not isLive then
             return false
         end
         targetLabel = bDef.name or bannerId
@@ -846,7 +858,7 @@ local function stepSummonAndSniper(cfg, d)
 
     local waitGap = 1.5
     if type(m.Defs.SummonWait) == "function" then
-        local okW, w = pcall(m.Defs.SummonWait, batch)
+        local okW, w = safeCallGame(m.Defs.SummonWait, batch)
         if okW and type(w) == "number" then waitGap = math.max(1.0, w + 0.15) end
     end
     state.nextRollAt = os.clock() + waitGap
@@ -983,9 +995,11 @@ local function stepAuction(cfg, d)
     local matches = {}
     for _, item in ipairs(resB.list) do
         local bo = tonumber(item.bo) or 0
-        local itemName = (m.Auction and type(m.Auction.Name) == "function" and type(item.g) == "table")
-            and tostring(m.Auction.Name(item.g))
-            or query
+        local itemName = query
+        if m.Auction and type(m.Auction.Name) == "function" and type(item.g) == "table" then
+            local okNm, nm = safeCallGame(m.Auction.Name, item.g)
+            if okNm and nm ~= nil then itemName = tostring(nm) end
+        end
         table.insert(matches, { id = item.id, name = itemName, bo = bo, seller = tostring(item.n or "?") })
 
         if bo > 0 and bo <= maxPrice and not item.mine and not state.snipedListings[item.id] then
@@ -1193,11 +1207,11 @@ local function resolveKaiTunConfig(baseCfg, d)
         stageName = "ต้นเกม (Starter Push Lv.1→15)"
         local pushStory = false
         if m.Story and type(m.Story.Continue) == "function" then
-            local okS, stg = pcall(m.Story.Continue, d, 1)
+            local okS, stg = safeCallGame(m.Story.Continue, d, 1)
             if okS and type(stg) == "number" and stg >= 1 and stg <= 15 then
                 local recP = 0
                 if type(m.Story.RecPower) == "function" then
-                    local okP, rp = pcall(m.Story.RecPower, stg, 1)
+                    local okP, rp = safeCallGame(m.Story.RecPower, stg, 1)
                     if okP and type(rp) == "number" then recP = rp end
                 end
                 if recP == 0 or power >= (recP * 0.85) then
@@ -1467,6 +1481,7 @@ function APL.Step(userCfg)
     stepFarmMode(cfg, d)
     stepWebhook(cfg)
     computeBrainSummary(cfg, d)
+    restoreCapability()
 end
 
 function APL.SetConfig(userCfg)

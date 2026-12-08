@@ -116,10 +116,35 @@ local function readValue(parent, name, fallback)
     return fallback
 end
 
+local function isRateLimitText(v)
+    if type(v) ~= "string" then return false end
+    local low = v:lower()
+    return low:find("too fast", 1, true) ~= nil
+        or low:find("wait a bit", 1, true) ~= nil
+        or low:find("rate limit", 1, true) ~= nil
+end
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
+    if inLobby then
+        local now = os.clock()
+        local rlUntil = tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0
+        if now < rlUntil then
+            return false, "rate_limited"
+        end
+        local lastAt = tonumber(ENV._AA_LAST_LOBBY_REMOTE_AT) or 0
+        local gap = (lastAt + 0.55) - now
+        if gap > 0 then
+            task.wait(gap)
+            if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                return false, "rate_limited"
+            end
+        end
+        ENV._AA_LAST_LOBBY_REMOTE_AT = os.clock()
+    end
     local args = table.pack(...)
-    return pcall(function()
+    local ok, r1, r2 = pcall(function()
         if remote:IsA("RemoteFunction") then
             return remote:InvokeServer(table.unpack(args, 1, args.n))
         elseif remote:IsA("RemoteEvent") then
@@ -128,6 +153,11 @@ local function invokeRemote(remote, ...)
         end
         return false, "unsupported_remote"
     end)
+    if inLobby and (isRateLimitText(r1) or isRateLimitText(r2)) then
+        ENV._AA_RATE_LIMIT_UNTIL = math.max(tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0, os.clock() + 8.0)
+        return false, "rate_limited"
+    end
+    return ok, r1, r2
 end
 
 local function getRemotes()

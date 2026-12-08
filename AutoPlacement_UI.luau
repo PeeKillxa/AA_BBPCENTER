@@ -7435,7 +7435,31 @@ local BRAIN_STYLE = {
     idle    = { tag = "IDLE",  color = C.dim,    hex = "#9A9EB2" },
 }
 
+local function checkToastForRateLimit(txt)
+    if type(txt) ~= "string" or txt == "" then return end
+    local low = txt:lower()
+    if low:find("too fast", 1, true) or low:find("wait a bit", 1, true) then
+        ENV._AA_RATE_LIMIT_UNTIL = math.max(tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0, os.clock() + 8.0)
+    end
+end
+
+local function ensureRateLimitWatcher()
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local msgGui = pgui and pgui:FindFirstChild("MessageGui")
+    if not msgGui or msgGui == S._rlMsgGui then return end
+    S._rlMsgGui = msgGui
+    addConnection(msgGui.DescendantAdded, function(inst)
+        if inst:IsA("TextLabel") then
+            checkToastForRateLimit(inst.Text)
+            addConnection(inst:GetPropertyChangedSignal("Text"), function()
+                checkToastForRateLimit(inst.Text)
+            end)
+        end
+    end)
+end
+
 local function refreshLiveFooter(now, currentYen, active)
+    ensureRateLimitWatcher()
     local inMatch = workspace:FindFirstChild("_BASES") ~= nil
     local pSt = S.placeRunning and safeEngineState(AutoPlace) or nil
     local mSt = S.mainRunning and safeEngineState(AutoMain) or nil
@@ -7449,8 +7473,17 @@ local function refreshLiveFooter(now, currentYen, active)
     if now >= (S.toastUntil or 0) then
         local chipTag, chipCol, thoughtRich
 
+        -- 0) Lobby rate-limit shield active
+        local rlUntil = tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0
+        if not inMatch and now < rlUntil then
+            local rem = math.max(1, math.ceil(rlUntil - now))
+            chipTag = "WAIT"
+            chipCol = C.gold
+            thoughtRich = "<font color=\"#FBCD74\"><b>⏸</b></font> <font color=\"#F0F2F8\">Rate limit shield (" .. tostring(rem) .. "s) · Pausing lobby requests</font>"
+        end
+
         -- 1) Live action flash from AutoPlace (Placed / Upgraded / Buff / Leak / Sell)
-        if inMatch and pSt and type(pSt.actionFlash) == "string" and pSt.actionFlash ~= "" then
+        if not thoughtRich and inMatch and pSt and type(pSt.actionFlash) == "string" and pSt.actionFlash ~= "" then
             local stMeta = BRAIN_STYLE[pSt.actionFlashKind or "place"] or BRAIN_STYLE.place
             chipTag = stMeta.tag
             chipCol = stMeta.color

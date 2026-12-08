@@ -3189,6 +3189,14 @@ local TeleportService = game:GetService("TeleportService")
 local LocalPlayer = Players.LocalPlayer
 local LOBBY_PLACE_ID = 8304191830
 
+local ENV = _G
+do
+    if type(getgenv) == "function" then
+        local ok, g = pcall(getgenv)
+        if ok and type(g) == "table" then ENV = g end
+    end
+end
+
 local AutoMain = {}
 
 local DEFAULT_CONFIG = {
@@ -3335,10 +3343,35 @@ local function readValue(parent, name, fallback)
     return fallback
 end
 
+local function isRateLimitText(v)
+    if type(v) ~= "string" then return false end
+    local low = v:lower()
+    return low:find("too fast", 1, true) ~= nil
+        or low:find("wait a bit", 1, true) ~= nil
+        or low:find("rate limit", 1, true) ~= nil
+end
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
+    if inLobby then
+        local now = os.clock()
+        local rlUntil = tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0
+        if now < rlUntil then
+            return false, "rate_limited"
+        end
+        local lastAt = tonumber(ENV._AA_LAST_LOBBY_REMOTE_AT) or 0
+        local gap = (lastAt + 0.55) - now
+        if gap > 0 then
+            task.wait(gap)
+            if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                return false, "rate_limited"
+            end
+        end
+        ENV._AA_LAST_LOBBY_REMOTE_AT = os.clock()
+    end
     local args = table.pack(...)
-    return pcall(function()
+    local ok, r1, r2 = pcall(function()
         if remote:IsA("RemoteFunction") then
             return remote:InvokeServer(table.unpack(args, 1, args.n))
         elseif remote:IsA("RemoteEvent") then
@@ -3347,6 +3380,11 @@ local function invokeRemote(remote, ...)
         end
         return false, "unsupported_remote"
     end)
+    if inLobby and (isRateLimitText(r1) or isRateLimitText(r2)) then
+        ENV._AA_RATE_LIMIT_UNTIL = math.max(tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0, os.clock() + 8.0)
+        return false, "rate_limited"
+    end
+    return ok, r1, r2
 end
 
 local function getRemotes()
@@ -4770,6 +4808,10 @@ local state = {
     nextMerchantAt = 0,
     nextCharmDeleteAt = 0,
     nextLeaveAt = 0,
+    triedAcceptQuest = {},
+    triedRedeemQuest = {},
+    triedMerchantSlot = {},
+    rejectedCharmUuids = {},
     lastVoteSig = nil,
     nextVoteAt = 0,
     mapMarker = nil,
@@ -4827,10 +4869,35 @@ local function readValue(parent, name, fallback)
     return fallback
 end
 
+local function isRateLimitText(v)
+    if type(v) ~= "string" then return false end
+    local low = v:lower()
+    return low:find("too fast", 1, true) ~= nil
+        or low:find("wait a bit", 1, true) ~= nil
+        or low:find("rate limit", 1, true) ~= nil
+end
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
+    if inLobby then
+        local now = os.clock()
+        local rlUntil = tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0
+        if now < rlUntil then
+            return false, "rate_limited"
+        end
+        local lastAt = tonumber(ENV._AA_LAST_LOBBY_REMOTE_AT) or 0
+        local gap = (lastAt + 0.55) - now
+        if gap > 0 then
+            task.wait(gap)
+            if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                return false, "rate_limited"
+            end
+        end
+        ENV._AA_LAST_LOBBY_REMOTE_AT = os.clock()
+    end
     local args = table.pack(...)
-    return pcall(function()
+    local ok, r1, r2 = pcall(function()
         if remote:IsA("RemoteFunction") then
             return remote:InvokeServer(table.unpack(args, 1, args.n))
         elseif remote:IsA("RemoteEvent") then
@@ -4839,6 +4906,11 @@ local function invokeRemote(remote, ...)
         end
         return false, "unsupported_remote"
     end)
+    if inLobby and (isRateLimitText(r1) or isRateLimitText(r2)) then
+        ENV._AA_RATE_LIMIT_UNTIL = math.max(tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0, os.clock() + 8.0)
+        return false, "rate_limited"
+    end
+    return ok, r1, r2
 end
 
 local function getRemotes()
@@ -5753,7 +5825,8 @@ end
 
 local function stepClaimMapBoard(cfg, remotes)
     if not cfg.AutoClaimMapBoard or os.clock() < state.nextBoardAt then return end
-    state.nextBoardAt = os.clock() + 4.0
+    if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then return end
+    state.nextBoardAt = os.clock() + 8.0
     local data = loadGameData()
     local sess = getSession()
     local smbc = data.Summer2MapBoardCore
@@ -5766,6 +5839,7 @@ local function stepClaimMapBoard(cfg, remotes)
     local claimable = smbc.get_claimable_lines and smbc.get_claimable_lines(board, wins and wins.maps or {}, claimed)
     if type(claimable) == "table" and #claimable > 0 then
         state.status = "Claim Map Board (" .. #claimable .. ")"
+        state.nextBoardAt = os.clock() + 20.0
         if not cfg.DryRun then
             invokeRemote(remotes.ClaimMapBoard)
         end
@@ -5774,7 +5848,8 @@ end
 
 local function stepEventQuests(cfg, remotes)
     if not cfg.AutoEventQuests or os.clock() < state.nextQuestsAt then return end
-    state.nextQuestsAt = os.clock() + 4.0
+    if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then return end
+    state.nextQuestsAt = os.clock() + 12.0
     local data = loadGameData()
     local sess = getSession()
     if not sess or not sess.quest_handler or not sess.quest_handler.quest_profile_data then return end
@@ -5782,18 +5857,28 @@ local function stepEventQuests(cfg, remotes)
     local qpd = sess.quest_handler.quest_profile_data
     local activeQuests = qpd.quests or {}
     local activeById = {}
+    local now = os.clock()
 
     for uuid, q in pairs(activeQuests) do
         if type(q) == "table" then
             local qid = q.quest_id or (type(q.quest_info) == "table" and q.quest_info.id)
             if qid then activeById[qid] = true end
-            if q.quest_type == "event" and data.QuestClassesCore and type(data.QuestClassesCore.is_quest_complete) == "function" then
+            local triedRedeem = state.triedRedeemQuest[uuid]
+            if q.quest_type == "event"
+                and not (triedRedeem and (now - triedRedeem) < 60)
+                and data.QuestClassesCore
+                and type(data.QuestClassesCore.is_quest_complete) == "function" then
                 local okComp, complete = pcall(data.QuestClassesCore.is_quest_complete, sess, q)
                 if okComp and complete == true then
                     state.status = "Claim Quest: " .. tostring(qid or uuid)
                     if not cfg.DryRun then
-                        invokeRemote(remotes.RedeemQuest, uuid)
-                        task.wait(0.2)
+                        state.triedRedeemQuest[uuid] = os.clock()
+                        local _, resR = invokeRemote(remotes.RedeemQuest, uuid)
+                        if resR == "rate_limited" then
+                            state.triedRedeemQuest[uuid] = nil
+                            state.nextQuestsAt = os.clock() + 10.0
+                            return
+                        end
                     end
                 end
             end
@@ -5811,12 +5896,21 @@ local function stepEventQuests(cfg, remotes)
         end
     end
 
+    local acceptedThisTick = 0
     for _, qid in ipairs(toAccept) do
-        if not activeById[qid] then
+        local triedAt = state.triedAcceptQuest[qid]
+        if not activeById[qid] and not (triedAt and (now - triedAt) < 180) then
             state.status = "Accept Quest: " .. tostring(qid)
             if not cfg.DryRun then
-                invokeRemote(remotes.AcceptQuest, qid)
-                task.wait(0.2)
+                state.triedAcceptQuest[qid] = os.clock()
+                local _, resA = invokeRemote(remotes.AcceptQuest, qid)
+                if resA == "rate_limited" then
+                    state.triedAcceptQuest[qid] = nil
+                    state.nextQuestsAt = os.clock() + 10.0
+                    return
+                end
+                acceptedThisTick += 1
+                if acceptedThisTick >= 2 then break end
             end
         end
     end
@@ -5839,21 +5933,25 @@ end
 
 local function stepTravelingMerchant(cfg, remotes)
     if not cfg.AutoBuyTravelingMerchant or os.clock() < state.nextMerchantAt then return end
+    if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then return end
     local data = loadGameData()
     local tmsc = data.TravellingMerchantServiceClient
     local tmFolder = workspace:FindFirstChild("travelling_merchant")
     local isOpen = (tmFolder and readValue(tmFolder, "is_open", false) == true) or (tmsc and tmsc.opened == true)
     if not isOpen or not tmsc or type(tmsc.SELLING_ITEMS) ~= "table" then return end
 
-    state.nextMerchantAt = os.clock() + 3.0
+    state.nextMerchantAt = os.clock() + 8.0
     local sess = getSession()
     local bought = (sess and sess.profile_data and sess.profile_data.bought_items) or {}
     local pearls, gems, gold = readBalances()
     local keepPearls = tonumber(cfg.KeepSummerPearls) or 0
     local keepGems = tonumber(cfg.KeepGems) or 0
+    local now = os.clock()
 
     for slotKey, entry in pairs(tmsc.SELLING_ITEMS) do
-        if type(entry) == "table" and entry.id and not bought[slotKey] then
+        local keyStr = tostring(slotKey)
+        local triedAt = state.triedMerchantSlot[keyStr]
+        if type(entry) == "table" and entry.id and not bought[slotKey] and not (triedAt and (now - triedAt) < 90) then
             if isInSet(cfg.MerchantItems, entry.id, entry.name) then
                 local canAfford = false
                 if type(entry.resource_cost) == "table" and entry.resource_cost.id == "SummerPearls" then
@@ -5878,8 +5976,13 @@ local function stepTravelingMerchant(cfg, remotes)
                 if canAfford then
                     state.status = "Buy Merchant: " .. tostring(entry.id)
                     if not cfg.DryRun then
-                        invokeRemote(remotes.BuyMerchant, slotKey, "1")
-                        task.wait(0.25)
+                        state.triedMerchantSlot[keyStr] = os.clock()
+                        local _, resM = invokeRemote(remotes.BuyMerchant, slotKey, "1")
+                        if resM == "rate_limited" then
+                            state.triedMerchantSlot[keyStr] = nil
+                            state.nextMerchantAt = os.clock() + 8.0
+                            return
+                        end
                     end
                 end
             end
@@ -5889,8 +5992,9 @@ end
 
 local function stepDeleteCharms(cfg, remotes)
     if not cfg.AutoDeleteCharms or os.clock() < state.nextCharmDeleteAt then return end
+    if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then return end
     if type(cfg.DeleteCharms) ~= "table" or next(cfg.DeleteCharms) == nil then return end
-    state.nextCharmDeleteAt = os.clock() + 5.0
+    state.nextCharmDeleteAt = os.clock() + 8.0
 
     local sess = getSession()
     local inv = sess and sess.inventory and sess.inventory.inventory_profile_data
@@ -5907,13 +6011,16 @@ local function stepDeleteCharms(cfg, remotes)
     local kRew = tonumber(cfg.KeepRewardsPct) or 0
     local kSec = tonumber(cfg.KeepSecretPct) or 0
     local kFin = tonumber(cfg.KeepFinalWaveX) or 0
+    local now = os.clock()
 
     local toDelete = {}
-    for uuid, item in pairs(uniqueItems) do
+    for key, item in pairs(uniqueItems) do
         if type(item) == "table" and isInSet(cfg.DeleteCharms, item.item_id, item.id) then
+            local uuid = tostring(item.uuid or key or "")
+            local rejAt = state.rejectedCharmUuids[uuid]
             local cdata = item._unique_item_data and item._unique_item_data._unique_charm_data
             local isEquipped = equippedMap[uuid] == true or (cdata and cdata._e ~= nil)
-            if not isEquipped then
+            if uuid ~= "" and not isEquipped and not (rejAt and (now - rejAt) < 120) then
                 local keep = false
                 if cdata and type(cdata._d) == "table" then
                     for _, stat in ipairs(cdata._d) do
@@ -5938,6 +6045,7 @@ local function stepDeleteCharms(cfg, remotes)
                 end
                 if not keep then
                     table.insert(toDelete, uuid)
+                    if #toDelete >= 50 then break end
                 end
             end
         end
@@ -5946,7 +6054,15 @@ local function stepDeleteCharms(cfg, remotes)
     if #toDelete > 0 then
         state.status = "Delete Charms (" .. #toDelete .. ")"
         if not cfg.DryRun then
-            invokeRemote(remotes.DeleteUniqueItems, toDelete)
+            local okD, resD = invokeRemote(remotes.DeleteUniqueItems, toDelete)
+            if resD == "rate_limited" then
+                state.nextCharmDeleteAt = os.clock() + 10.0
+            elseif not okD or resD == false or type(resD) == "string" then
+                state.nextCharmDeleteAt = os.clock() + 15.0
+                if #toDelete == 1 then
+                    state.rejectedCharmUuids[toDelete[1]] = os.clock()
+                end
+            end
         end
     end
 end
@@ -5973,8 +6089,8 @@ local function stepLobbyJoin(cfg, remotes)
 
     -- Hold priority join when a wanted weather is active so AutoMain doesn't hijack another mode
     ENV._AS_PRIORITY_JOIN = true
-    if os.clock() < state.nextJoinAt then return end
-    state.nextJoinAt = os.clock() + 4.0
+    if os.clock() < state.nextJoinAt or os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then return end
+    state.nextJoinAt = os.clock() + 6.0
 
     if cfg.JoinWith == "Find Match" then
         state.status = "Find Match: Summer Hunt"
@@ -6024,6 +6140,9 @@ local function stepInMatch(cfg, remotes)
     local bases = workspace:FindFirstChild("_BASES")
     if bases ~= state.mapMarker then
         state.mapMarker = bases
+        state.triedAcceptQuest = {}
+        state.triedRedeemQuest = {}
+        state.triedMerchantSlot = {}
         state.matchStartClock = os.clock()
         state.lastVoteSig = nil
         state.matchTracked = {
@@ -7565,6 +7684,7 @@ local state = {
     nextSellAt = 0,
     nextSellSkinsAt = 0,
     rejectedSkinUuids = {},
+    triedGoldShopSlot = {},
     nextVisualAt = 0,
     antiAfkConn = nil,
     reconnectConn = nil,
@@ -7604,10 +7724,35 @@ local function readValue(parent, name, fallback)
     return fallback
 end
 
+local function isRateLimitText(v)
+    if type(v) ~= "string" then return false end
+    local low = v:lower()
+    return low:find("too fast", 1, true) ~= nil
+        or low:find("wait a bit", 1, true) ~= nil
+        or low:find("rate limit", 1, true) ~= nil
+end
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
+    if inLobby then
+        local now = os.clock()
+        local rlUntil = tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0
+        if now < rlUntil then
+            return false, "rate_limited"
+        end
+        local lastAt = tonumber(ENV._AA_LAST_LOBBY_REMOTE_AT) or 0
+        local gap = (lastAt + 0.55) - now
+        if gap > 0 then
+            task.wait(gap)
+            if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                return false, "rate_limited"
+            end
+        end
+        ENV._AA_LAST_LOBBY_REMOTE_AT = os.clock()
+    end
     local args = table.pack(...)
-    return pcall(function()
+    local ok, r1, r2 = pcall(function()
         if remote:IsA("RemoteFunction") then
             return remote:InvokeServer(table.unpack(args, 1, args.n))
         elseif remote:IsA("RemoteEvent") then
@@ -7616,6 +7761,11 @@ local function invokeRemote(remote, ...)
         end
         return false, "unsupported_remote"
     end)
+    if inLobby and (isRateLimitText(r1) or isRateLimitText(r2)) then
+        ENV._AA_RATE_LIMIT_UNTIL = math.max(tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0, os.clock() + 8.0)
+        return false, "rate_limited"
+    end
+    return ok, r1, r2
 end
 
 local function getRemotes()
@@ -7993,22 +8143,34 @@ local function stepQuests(cfg, remotes)
 
     local quests = (qpd and type(qpd.quests) == "table") and qpd.quests or {}
 
+    local function questCall(remote, ...)
+        local ok, res = invokeRemote(remote, ...)
+        if res == "rate_limited" then return false end
+        return ok
+    end
+
     if cfg.AutoTakeMissions and not cfg.DryRun then
         state.status = "Claim/Take Missions"
         if remotes.ClaimDailyMission then
-            invokeRemote(remotes.ClaimDailyMission)
-            task.wait(0.2)
+            if not questCall(remotes.ClaimDailyMission) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                state.nextQuestAt = os.clock() + 8.0
+                return
+            end
         end
         if remotes.ClaimMission then
             local profMissions = sess and sess.profile_data and (sess.profile_data.missions or sess.profile_data.mission_data)
             if type(profMissions) == "table" then
                 for mid in pairs(profMissions) do
-                    invokeRemote(remotes.ClaimMission, mid)
-                    task.wait(0.15)
+                    if not questCall(remotes.ClaimMission, mid) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                        state.nextQuestAt = os.clock() + 8.0
+                        return
+                    end
                 end
             else
-                invokeRemote(remotes.ClaimMission)
-                task.wait(0.15)
+                if not questCall(remotes.ClaimMission) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                    state.nextQuestAt = os.clock() + 8.0
+                    return
+                end
             end
         end
     end
@@ -8024,8 +8186,10 @@ local function stepQuests(cfg, remotes)
             for qid, en in pairs(dailyEv) do
                 if en and not activeById[qid] and not cfg.DryRun then
                     state.status = "Accept NPC Quest: " .. tostring(qid)
-                    invokeRemote(remotes.AcceptNpcQuest, qid)
-                    task.wait(0.2)
+                    if not questCall(remotes.AcceptNpcQuest, qid) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                        state.nextQuestAt = os.clock() + 8.0
+                        return
+                    end
                 end
             end
         end
@@ -8036,26 +8200,34 @@ local function stepQuests(cfg, remotes)
             local okComp, comp = pcall(data.QuestClassesCore.is_quest_complete, sess, q)
             if okComp and comp == true and not cfg.DryRun then
                 state.status = "Claim Quest"
-                invokeRemote(remotes.RedeemQuest, uuid)
-                task.wait(0.2)
+                if not questCall(remotes.RedeemQuest, uuid) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                    state.nextQuestAt = os.clock() + 8.0
+                    return
+                end
             end
         end
     end
 
     if cfg.AutoClaimDailyReward and not cfg.DryRun then
         state.status = "Claim Daily Reward"
-        invokeRemote(remotes.ClaimDailyReward)
-        task.wait(0.2)
+        if not questCall(remotes.ClaimDailyReward) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+            state.nextQuestAt = os.clock() + 8.0
+            return
+        end
     end
     if cfg.AutoClaimBattlepass and not cfg.DryRun then
         state.status = "Claim Battlepass"
-        invokeRemote(remotes.ClaimBattlepass)
-        task.wait(0.2)
+        if not questCall(remotes.ClaimBattlepass) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+            state.nextQuestAt = os.clock() + 8.0
+            return
+        end
     end
     if cfg.AutoClaimLevelRewards and not cfg.DryRun then
         state.status = "Claim Level Rewards"
-        invokeRemote(remotes.ClaimLevelRewards)
-        task.wait(0.2)
+        if not questCall(remotes.ClaimLevelRewards) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+            state.nextQuestAt = os.clock() + 8.0
+            return
+        end
     end
 
     task.wait(0.35)
@@ -8067,7 +8239,8 @@ end
 
 local function stepGoldShop(cfg, remotes)
     if not cfg.AutoBuyGoldShop or os.clock() < state.nextShopAt then return end
-    state.nextShopAt = os.clock() + 5.0
+    if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then return end
+    state.nextShopAt = os.clock() + 10.0
     local data = loadGameData()
     local gsc = data.GoldShopServiceClient
     if not gsc or type(gsc.shop_items_for_sale) ~= "table" then return end
@@ -8076,14 +8249,26 @@ local function stepGoldShop(cfg, remotes)
     local keepGold = tonumber(cfg.KeepGold) or 0
     if gold <= keepGold then return end
 
+    local now = os.clock()
     for slotKey, entry in pairs(gsc.shop_items_for_sale) do
         local iid = type(entry) == "table" and (entry.id or entry.item_id) or tostring(entry)
-        if iid and type(cfg.GoldShopItems) == "table" and cfg.GoldShopItems[iid] == true then
+        local keyStr = tostring(slotKey)
+        local triedAt = state.triedGoldShopSlot[keyStr]
+        if iid and type(cfg.GoldShopItems) == "table" and cfg.GoldShopItems[iid] == true
+            and not (triedAt and (now - triedAt) < 120) then
             local cost = type(entry) == "table" and (tonumber(entry.gold_cost or entry.cost or 0) or 0) or 0
             if gold - cost >= keepGold and not cfg.DryRun then
                 state.status = "Gold Shop: " .. iid
-                invokeRemote(remotes.BuyGoldShop, type(slotKey) == "string" and slotKey or iid, "1")
-                task.wait(0.25)
+                state.triedGoldShopSlot[keyStr] = os.clock()
+                local okB, resB = invokeRemote(remotes.BuyGoldShop, type(slotKey) == "string" and slotKey or iid, "1")
+                if resB == "rate_limited" then
+                    state.triedGoldShopSlot[keyStr] = nil
+                    state.nextShopAt = os.clock() + 8.0
+                    return
+                end
+                if okB then
+                    gold -= cost
+                end
             end
         end
     end
@@ -8344,13 +8529,17 @@ local function stepSellUnits(cfg, remotes)
     end
     if #toSell > 0 and not cfg.DryRun then
         state.status = "Sell Units (" .. #toSell .. ")"
-        invokeRemote(remotes.SellUnits, toSell)
+        local okS, resS = invokeRemote(remotes.SellUnits, toSell)
+        if not okS or resS == false or type(resS) == "string" then
+            state.nextSellAt = os.clock() + 10.0
+        end
     end
 end
 
 local function stepSellSkins(cfg, remotes)
     if not cfg.AutoSellSkins or os.clock() < state.nextSellSkinsAt then return end
-    state.nextSellSkinsAt = os.clock() + 2.0
+    if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then return end
+    state.nextSellSkinsAt = os.clock() + 3.0
 
     local data = loadGameData()
     local sess = getSession()
@@ -8444,23 +8633,39 @@ local function stepSellSkins(cfg, remotes)
     if #toSell > 0 and not cfg.DryRun then
         state.status = "Sell Skins (" .. #toSell .. ")"
         local delRemote = remotes.DeleteUniqueItems or remotes.SellSkins
+        local hitRateLimit = false
         if delRemote then
             local ok, res = invokeRemote(delRemote, toSell)
-            if (not ok or res == false or type(res) == "string") and #toSell > 1 then
-                -- Split into 10-item chunks first; fall back to 1-by-1 only for rejected chunks
+            if res == "rate_limited" then
+                hitRateLimit = true
+            elseif (not ok or res == false or type(res) == "string") and #toSell > 1 then
+                -- Rate-safe fallback: test at most 2 chunks of 10 (and at most 5 single probes) per tick
+                local singleProbes = 0
+                local chunksTried = 0
                 for cStart = 1, #toSell, 10 do
+                    if chunksTried >= 2 or hitRateLimit then break end
+                    chunksTried += 1
                     local chunk = {}
                     for idx = cStart, math.min(cStart + 9, #toSell) do
                         table.insert(chunk, toSell[idx])
                     end
                     local okC, resC = invokeRemote(delRemote, chunk)
+                    if resC == "rate_limited" then
+                        hitRateLimit = true
+                        break
+                    end
                     if not okC or resC == false or type(resC) == "string" then
                         for _, oneUuid in ipairs(chunk) do
+                            if singleProbes >= 5 or hitRateLimit then break end
+                            singleProbes += 1
                             local ok1, res1 = invokeRemote(delRemote, { oneUuid })
+                            if res1 == "rate_limited" then
+                                hitRateLimit = true
+                                break
+                            end
                             if not ok1 or res1 == false or type(res1) == "string" then
                                 state.rejectedSkinUuids[oneUuid] = os.clock()
                             end
-                            task.wait(0.05)
                         end
                     end
                 end
@@ -8468,16 +8673,22 @@ local function stepSellSkins(cfg, remotes)
                 state.rejectedSkinUuids[toSell[1]] = os.clock()
             end
         elseif remotes.DeleteUniqueItem then
-            for _, oneUuid in ipairs(toSell) do
+            for i = 1, math.min(5, #toSell) do
+                local oneUuid = toSell[i]
                 local ok1, res1 = invokeRemote(remotes.DeleteUniqueItem, oneUuid)
+                if res1 == "rate_limited" then
+                    hitRateLimit = true
+                    break
+                end
                 if not ok1 or res1 == false or type(res1) == "string" then
                     state.rejectedSkinUuids[oneUuid] = os.clock()
                 end
-                task.wait(0.05)
             end
         end
-        if #toSell >= 50 then
-            state.nextSellSkinsAt = os.clock() + 0.35
+        if hitRateLimit then
+            state.nextSellSkinsAt = os.clock() + 8.0
+        elseif #toSell >= 50 then
+            state.nextSellSkinsAt = os.clock() + 2.0
         end
     end
 end
@@ -8496,6 +8707,7 @@ function AutoMisc.Step(userCfg)
     else
         state.lobbyQuestsDone = false
         state.questWaitSince = 0
+        state.triedGoldShopSlot = {}
         ENV._AMISC_QUESTS_PENDING = false
     end
 end
@@ -8709,10 +8921,35 @@ local function readValue(parent, name, fallback)
     return fallback
 end
 
+local function isRateLimitText(v)
+    if type(v) ~= "string" then return false end
+    local low = v:lower()
+    return low:find("too fast", 1, true) ~= nil
+        or low:find("wait a bit", 1, true) ~= nil
+        or low:find("rate limit", 1, true) ~= nil
+end
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
+    if inLobby then
+        local now = os.clock()
+        local rlUntil = tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0
+        if now < rlUntil then
+            return false, "rate_limited"
+        end
+        local lastAt = tonumber(ENV._AA_LAST_LOBBY_REMOTE_AT) or 0
+        local gap = (lastAt + 0.55) - now
+        if gap > 0 then
+            task.wait(gap)
+            if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                return false, "rate_limited"
+            end
+        end
+        ENV._AA_LAST_LOBBY_REMOTE_AT = os.clock()
+    end
     local args = table.pack(...)
-    return pcall(function()
+    local ok, r1, r2 = pcall(function()
         if remote:IsA("RemoteFunction") then
             return remote:InvokeServer(table.unpack(args, 1, args.n))
         elseif remote:IsA("RemoteEvent") then
@@ -8721,6 +8958,11 @@ local function invokeRemote(remote, ...)
         end
         return false, "unsupported_remote"
     end)
+    if inLobby and (isRateLimitText(r1) or isRateLimitText(r2)) then
+        ENV._AA_RATE_LIMIT_UNTIL = math.max(tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0, os.clock() + 8.0)
+        return false, "rate_limited"
+    end
+    return ok, r1, r2
 end
 
 local function getRemotes()
@@ -9238,10 +9480,35 @@ local function saveMacrosToDisk()
     end
 end
 
+local function isRateLimitText(v)
+    if type(v) ~= "string" then return false end
+    local low = v:lower()
+    return low:find("too fast", 1, true) ~= nil
+        or low:find("wait a bit", 1, true) ~= nil
+        or low:find("rate limit", 1, true) ~= nil
+end
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
+    if inLobby then
+        local now = os.clock()
+        local rlUntil = tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0
+        if now < rlUntil then
+            return false, "rate_limited"
+        end
+        local lastAt = tonumber(ENV._AA_LAST_LOBBY_REMOTE_AT) or 0
+        local gap = (lastAt + 0.55) - now
+        if gap > 0 then
+            task.wait(gap)
+            if os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+                return false, "rate_limited"
+            end
+        end
+        ENV._AA_LAST_LOBBY_REMOTE_AT = os.clock()
+    end
     local args = table.pack(...)
-    return pcall(function()
+    local ok, r1, r2 = pcall(function()
         if remote:IsA("RemoteFunction") then
             return remote:InvokeServer(table.unpack(args, 1, args.n))
         elseif remote:IsA("RemoteEvent") then
@@ -9250,6 +9517,11 @@ local function invokeRemote(remote, ...)
         end
         return false, "unsupported_remote"
     end)
+    if inLobby and (isRateLimitText(r1) or isRateLimitText(r2)) then
+        ENV._AA_RATE_LIMIT_UNTIL = math.max(tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0, os.clock() + 8.0)
+        return false, "rate_limited"
+    end
+    return ok, r1, r2
 end
 
 local function getRemotes()
@@ -17037,7 +17309,31 @@ local BRAIN_STYLE = {
     idle    = { tag = "IDLE",  color = C.dim,    hex = "#9A9EB2" },
 }
 
+local function checkToastForRateLimit(txt)
+    if type(txt) ~= "string" or txt == "" then return end
+    local low = txt:lower()
+    if low:find("too fast", 1, true) or low:find("wait a bit", 1, true) then
+        ENV._AA_RATE_LIMIT_UNTIL = math.max(tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0, os.clock() + 8.0)
+    end
+end
+
+local function ensureRateLimitWatcher()
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local msgGui = pgui and pgui:FindFirstChild("MessageGui")
+    if not msgGui or msgGui == S._rlMsgGui then return end
+    S._rlMsgGui = msgGui
+    addConnection(msgGui.DescendantAdded, function(inst)
+        if inst:IsA("TextLabel") then
+            checkToastForRateLimit(inst.Text)
+            addConnection(inst:GetPropertyChangedSignal("Text"), function()
+                checkToastForRateLimit(inst.Text)
+            end)
+        end
+    end)
+end
+
 local function refreshLiveFooter(now, currentYen, active)
+    ensureRateLimitWatcher()
     local inMatch = workspace:FindFirstChild("_BASES") ~= nil
     local pSt = S.placeRunning and safeEngineState(AutoPlace) or nil
     local mSt = S.mainRunning and safeEngineState(AutoMain) or nil
@@ -17051,8 +17347,17 @@ local function refreshLiveFooter(now, currentYen, active)
     if now >= (S.toastUntil or 0) then
         local chipTag, chipCol, thoughtRich
 
+        -- 0) Lobby rate-limit shield active
+        local rlUntil = tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0
+        if not inMatch and now < rlUntil then
+            local rem = math.max(1, math.ceil(rlUntil - now))
+            chipTag = "WAIT"
+            chipCol = C.gold
+            thoughtRich = "<font color=\"#FBCD74\"><b>⏸</b></font> <font color=\"#F0F2F8\">Rate limit shield (" .. tostring(rem) .. "s) · Pausing lobby requests</font>"
+        end
+
         -- 1) Live action flash from AutoPlace (Placed / Upgraded / Buff / Leak / Sell)
-        if inMatch and pSt and type(pSt.actionFlash) == "string" and pSt.actionFlash ~= "" then
+        if not thoughtRich and inMatch and pSt and type(pSt.actionFlash) == "string" and pSt.actionFlash ~= "" then
             local stMeta = BRAIN_STYLE[pSt.actionFlashKind or "place"] or BRAIN_STYLE.place
             chipTag = stMeta.tag
             chipCol = stMeta.color

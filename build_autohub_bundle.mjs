@@ -34,6 +34,141 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 local TweenService = game:GetService("TweenService")
+local StarterGui = game:GetService("StarterGui")
+
+local AA_UNIVERSE_ID = 3183403065
+local AA_KNOWN_PLACES = {
+    [8304191830] = true, -- Lobby
+    [8349889591] = true, -- Match
+}
+
+if not game:IsLoaded() then
+    pcall(function() game.Loaded:Wait() end)
+end
+do
+    local tWait = os.clock()
+    while (tonumber(game.GameId) or 0) == 0 and (os.clock() - tWait) < 2.0 do
+        task.wait(0.1)
+    end
+end
+
+local currentGameId = tonumber(game.GameId) or 0
+local currentPlaceId = tonumber(game.PlaceId) or 0
+if currentGameId ~= AA_UNIVERSE_ID and not AA_KNOWN_PLACES[currentPlaceId] then
+    warn(string.format("[BBP Center] Blocked: Not Anime Adventures (GameId=%d, PlaceId=%d). Script aborted.", currentGameId, currentPlaceId))
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = "BBP Center · Wrong Game",
+            Text = "ใช้ได้เฉพาะ Anime Adventures เท่านั้น (ไม่รันในแมพนี้)",
+            Duration = 6,
+        })
+    end)
+    pcall(function()
+        local parent
+        if type(gethui) == "function" then
+            local ok, h = pcall(gethui)
+            if ok and typeof(h) == "Instance" then parent = h end
+        end
+        if not parent then
+            local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+            if ok and typeof(cg) == "Instance" then parent = cg end
+        end
+        if not parent then
+            local lp = Players.LocalPlayer or Players.PlayerAdded:Wait()
+            if lp then parent = lp:FindFirstChildOfClass("PlayerGui") end
+        end
+        if not parent then return end
+
+        local old = parent:FindFirstChild("BBP_WrongGameAlert")
+        if old then pcall(function() old:Destroy() end) end
+
+        local sg = Instance.new("ScreenGui")
+        sg.Name = "BBP_WrongGameAlert"
+        sg.ResetOnSpawn = false
+        sg.IgnoreGuiInset = true
+        sg.DisplayOrder = 9999
+        sg.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+
+        local card = Instance.new("Frame")
+        card.AnchorPoint = Vector2.new(0.5, 0.5)
+        card.Position = UDim2.fromScale(0.5, 0.5)
+        card.Size = UDim2.fromOffset(360, 174)
+        card.BackgroundColor3 = Color3.fromRGB(16, 16, 24)
+        card.BorderSizePixel = 0
+        card.ClipsDescendants = true
+        card.Parent = sg
+        local cc = Instance.new("UICorner"); cc.CornerRadius = UDim.new(0, 14); cc.Parent = card
+        local cs = Instance.new("UIStroke"); cs.Color = Color3.fromRGB(227, 90, 104); cs.Thickness = 1.2; cs.Parent = card
+
+        local bar = Instance.new("Frame")
+        bar.Size = UDim2.new(1, 0, 0, 3)
+        bar.BackgroundColor3 = Color3.fromRGB(227, 90, 104)
+        bar.BorderSizePixel = 0
+        bar.Parent = card
+
+        local badge = Instance.new("TextLabel")
+        badge.Position = UDim2.fromOffset(16, 14)
+        badge.Size = UDim2.fromOffset(92, 20)
+        badge.BackgroundColor3 = Color3.fromRGB(54, 22, 28)
+        badge.Text = "WRONG GAME"
+        badge.TextColor3 = Color3.fromRGB(255, 118, 130)
+        badge.TextSize = 10
+        badge.Font = Enum.Font.GothamBold
+        badge.Parent = card
+        local bc = Instance.new("UICorner"); bc.CornerRadius = UDim.new(0, 10); bc.Parent = badge
+
+        local title = Instance.new("TextLabel")
+        title.Position = UDim2.fromOffset(116, 14)
+        title.Size = UDim2.new(1, -132, 0, 20)
+        title.BackgroundTransparency = 1
+        title.Text = "BBP Center · Anime Adventures"
+        title.TextColor3 = Color3.fromRGB(242, 242, 248)
+        title.TextSize = 13
+        title.Font = Enum.Font.GothamBold
+        title.TextXAlignment = Enum.TextXAlignment.Left
+        title.Parent = card
+
+        local bodyLbl = Instance.new("TextLabel")
+        bodyLbl.Position = UDim2.fromOffset(16, 44)
+        bodyLbl.Size = UDim2.new(1, -32, 0, 74)
+        bodyLbl.BackgroundTransparency = 1
+        bodyLbl.TextWrapped = true
+        bodyLbl.TextYAlignment = Enum.TextYAlignment.Top
+        bodyLbl.TextXAlignment = Enum.TextXAlignment.Left
+        bodyLbl.Text = string.format(
+            "สคริปต์นี้สำหรับแมพ Anime Adventures เท่านั้น\\nระบบหยุดการรันอัตโนมัติแล้ว เพื่อป้องกันการทำงานผิดแมพ\\n\\nDetected GameId: %d  ·  PlaceId: %d",
+            currentGameId, currentPlaceId
+        )
+        bodyLbl.TextColor3 = Color3.fromRGB(196, 200, 218)
+        bodyLbl.TextSize = 12
+        bodyLbl.Font = Enum.Font.GothamMedium
+        bodyLbl.Parent = card
+
+        local btn = Instance.new("TextButton")
+        btn.Position = UDim2.new(0, 16, 1, -40)
+        btn.Size = UDim2.new(1, -32, 0, 28)
+        btn.BackgroundColor3 = Color3.fromRGB(36, 24, 34)
+        btn.BorderSizePixel = 0
+        btn.Text = "OK · ปิดแจ้งเตือน"
+        btn.TextColor3 = Color3.fromRGB(255, 160, 174)
+        btn.TextSize = 12
+        btn.Font = Enum.Font.GothamBold
+        btn.Parent = card
+        local btc = Instance.new("UICorner"); btc.CornerRadius = UDim.new(0, 8); btc.Parent = btn
+        local bts = Instance.new("UIStroke"); bts.Color = Color3.fromRGB(227, 90, 104); bts.Transparency = 0.5; bts.Parent = btn
+
+        btn.MouseButton1Click:Connect(function()
+            if sg then sg:Destroy() end
+        end)
+        sg.Parent = parent
+        task.delay(6.5, function()
+            if sg and sg.Parent then
+                pcall(function() sg:Destroy() end)
+            end
+        end)
+    end)
+    return
+end
 
 -- ============================================================================
 -- BBP CENTER BOOTLOADER (shows immediately on inject & waits for character)

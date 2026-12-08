@@ -14,7 +14,28 @@ end
 
 local Players = game:GetService("Players")
 local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+
+do
+    local tWait = os.clock()
+    while (tonumber(game.GameId) or 0) == 0 and (os.clock() - tWait) < 2.0 do
+        task.wait(0.1)
+    end
+    local gid = tonumber(game.GameId) or 0
+    local pid = tonumber(game.PlaceId) or 0
+    if gid ~= 3183403065 and pid ~= 8304191830 and pid ~= 8349889591 then
+        warn(string.format("[BBP Center] Blocked: Not Anime Adventures (GameId=%d, PlaceId=%d). Loader aborted.", gid, pid))
+        pcall(function()
+            StarterGui:SetCore("SendNotification", {
+                Title = "BBP Center · Wrong Game",
+                Text = "สคริปต์นี้สำหรับ Anime Adventures เท่านั้น (ไม่รันในแมพนี้)",
+                Duration = 6,
+            })
+        end)
+        return
+    end
+end
 
 local ENV = _G
 do

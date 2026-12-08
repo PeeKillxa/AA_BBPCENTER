@@ -17,6 +17,12 @@ local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 local PARTY_API_URL  = "https://nexuse-website.vercel.app/api/party"
 local CACHE_FILE     = "nexus_party_sync_cache.json"
 local LOBBY_PLACE_ID = 8304191830
+local AA_UNIVERSE_ID = 3183403065
+local function isAnimeAdventuresGame()
+    local gid = tonumber(game.GameId) or 0
+    local pid = tonumber(game.PlaceId) or 0
+    return gid == AA_UNIVERSE_ID or pid == LOBBY_PLACE_ID or pid == 8349889591
+end
 
 local RAW_HUB_URL = "https://raw.githubusercontent.com/PeeKillxa/AA_BBPCENTER/main/AutoHub_AllInOne.luau"
 local CDN_HUB_URL = "https://cdn.jsdelivr.net/gh/PeeKillxa/AA_BBPCENTER@main/AutoHub_AllInOne.luau"
@@ -180,6 +186,24 @@ local function verifyParty(cfg)
 end
 
 task.spawn(function()
+    do
+        local tWait = os.clock()
+        while (tonumber(game.GameId) or 0) == 0 and (os.clock() - tWait) < 2.0 do
+            task.wait(0.1)
+        end
+        if not isAnimeAdventuresGame() then
+            warn(string.format("[AutoHub PartyExec] Blocked: Not Anime Adventures (GameId=%d, PlaceId=%d). Not launching AutoHub.", tonumber(game.GameId) or 0, tonumber(game.PlaceId) or 0))
+            pcall(function()
+                game:GetService("StarterGui"):SetCore("SendNotification", {
+                    Title = "BBP Center · Wrong Game",
+                    Text = "สคริปต์นี้สำหรับ Anime Adventures เท่านั้น (ไม่รันในแมพนี้)",
+                    Duration = 6,
+                })
+            end)
+            return
+        end
+    end
+
     local cfg = fetchLivePartyConfig()
     local targetLobby = tonumber(cfg.lobby_place_id) or LOBBY_PLACE_ID
     local lobbyOnly = (cfg.lobby_only ~= false)

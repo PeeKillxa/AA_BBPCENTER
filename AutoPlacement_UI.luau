@@ -23,7 +23,24 @@ local GuiService = game:GetService("GuiService")
 local UserInputService = game:GetService("UserInputService")
 local TweenService = game:GetService("TweenService")
 local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
 local LocalPlayer = Players.LocalPlayer
+
+do
+    local gid = tonumber(game.GameId) or 0
+    local pid = tonumber(game.PlaceId) or 0
+    if gid ~= 3183403065 and pid ~= 8304191830 and pid ~= 8349889591 then
+        warn(string.format("[BBP Center UI] Blocked: Not Anime Adventures (GameId=%d, PlaceId=%d).", gid, pid))
+        pcall(function()
+            StarterGui:SetCore("SendNotification", {
+                Title = "BBP Center · Wrong Game",
+                Text = "สคริปต์นี้สำหรับ Anime Adventures เท่านั้น (ไม่รันในแมพนี้)",
+                Duration = 6,
+            })
+        end)
+        return
+    end
+end
 
 local ENV = _G
 do

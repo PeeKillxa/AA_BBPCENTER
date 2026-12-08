@@ -6379,6 +6379,7 @@ local state = {
     peakKills = 0,
     peakDmg = 0,
     lastPlacedUnitsText = nil,
+    lastPlacedUnitsTd = 0,
     lastBaseHp = nil,
 }
 
@@ -6403,6 +6404,19 @@ local function formatCommas(n)
     local s = tostring(math.abs(num))
     local formatted = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
     return neg and ("-" .. formatted) or formatted
+end
+
+local function formatShort(n)
+    local num = tonumber(n) or 0
+    local abs = math.abs(num)
+    if abs >= 1e9 then
+        return string.format("%.2fB", num / 1e9)
+    elseif abs >= 1e6 then
+        return string.format("%.2fM", num / 1e6)
+    elseif abs >= 1e3 then
+        return string.format("%.1fk", num / 1e3)
+    end
+    return formatCommas(num)
 end
 
 local function formatDuration(seconds)
@@ -6633,11 +6647,33 @@ local function collectPortalsColumn(emojiMap)
     return table.concat(out, "\n")
 end
 
+local function readUnitTakedowns(ust)
+    if not ust then return 0 end
+    return tonumber(
+        readValue(ust, "takedown_count", nil)
+        or readValue(ust, "kill_count", nil)
+        or readValue(ust, "takedowns", nil)
+        or readValue(ust, "kills", nil)
+        or readValue(ust, "total_takedowns", 0)
+    ) or 0
+end
+
+local function readUnitDamage(ust)
+    if not ust then return 0 end
+    return tonumber(
+        readValue(ust, "total_damage", nil)
+        or readValue(ust, "damage_dealt", nil)
+        or readValue(ust, "damage", 0)
+    ) or 0
+end
+
 local function readLiveCombatStats()
     local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
     local lpKills = tonumber(st and (
         readValue(st, "kills", nil)
+        or readValue(st, "takedown_count", nil)
         or readValue(st, "takedowns", nil)
+        or readValue(st, "kill_count", nil)
         or readValue(st, "total_kills", nil)
         or readValue(st, "total_takedowns", nil)
     )) or 0
@@ -6654,8 +6690,8 @@ local function readLiveCombatStats()
             local ust = u:FindFirstChild("_stats")
             local ownerVal = ust and (ust:FindFirstChild("player") or ust:FindFirstChild("owner"))
             if ownerVal and ownerVal.Value == LocalPlayer then
-                unitKills += tonumber(readValue(ust, "kills", nil) or readValue(ust, "takedowns", nil) or readValue(ust, "total_takedowns", 0)) or 0
-                unitDmg += tonumber(readValue(ust, "damage_dealt", nil) or readValue(ust, "total_damage", nil) or readValue(ust, "damage", 0)) or 0
+                unitKills += readUnitTakedowns(ust)
+                unitDmg += readUnitDamage(ust)
             end
         end
     end
@@ -6688,6 +6724,7 @@ local function collectPlacedUnitsText()
     if unitsFolder and LocalPlayer then
         local grouped = {}
         local order = {}
+        local totalTakedowns = 0
         for _, u in ipairs(unitsFolder:GetChildren()) do
             local st = u:FindFirstChild("_stats")
             local ownerVal = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
@@ -6697,46 +6734,55 @@ local function collectPlacedUnitsText()
                 local name = (type(def) == "table" and def.name) or uid
                 local upg = tonumber(readValue(st, "upgrade", 0)) or 0
                 local maxUpg = (type(def) == "table" and type(def.upgrade) == "table" and #def.upgrade) or 0
-                local kills = tonumber(readValue(st, "kills", nil))
-                    or tonumber(readValue(st, "takedowns", nil))
-                    or tonumber(readValue(st, "total_takedowns", 0))
-                    or 0
+                local kills = readUnitTakedowns(st)
+                local dmg = readUnitDamage(st)
+                totalTakedowns += kills
                 local g = grouped[uid]
                 if not g then
-                    g = { name = name, count = 0, kills = 0, upg = 0, maxUpg = maxUpg }
+                    g = { name = name, count = 0, kills = 0, dmg = 0, upg = 0, maxUpg = maxUpg }
                     grouped[uid] = g
                     table.insert(order, g)
                 end
                 g.count += 1
                 g.kills += kills
+                g.dmg += dmg
                 if upg > g.upg then g.upg = upg end
             end
         end
         if #order > 0 then
             table.sort(order, function(a, b)
                 if a.kills ~= b.kills then return a.kills > b.kills end
+                if a.dmg ~= b.dmg then return a.dmg > b.dmg end
                 return a.count > b.count
             end)
             local lines = {}
             for i, g in ipairs(order) do
                 if i <= 10 then
-                    table.insert(lines, string.format("[ %d ] %s = %s ⚔️ - [Upg %d/%d]",
-                        g.count, g.name, formatCommas(g.kills), g.upg, g.maxUpg))
+                    if g.dmg > 0 then
+                        table.insert(lines, string.format("[ %d ] %s = %s ⚔️ (%s DMG) - [Upg %d/%d]",
+                            g.count, g.name, formatCommas(g.kills), formatShort(g.dmg), g.upg, g.maxUpg))
+                    else
+                        table.insert(lines, string.format("[ %d ] %s = %s ⚔️ - [Upg %d/%d]",
+                            g.count, g.name, formatCommas(g.kills), g.upg, g.maxUpg))
+                    end
                 end
             end
-            return table.concat(lines, "\n")
+            return table.concat(lines, "\n"), totalTakedowns
         end
     end
-    return nil
+    return nil, 0
 end
 
 local function collectUnitsSection(isTest)
-    local livePlaced = collectPlacedUnitsText()
-    if livePlaced then
+    local livePlaced, liveTd = collectPlacedUnitsText()
+    if livePlaced and (liveTd > 0 or not state.lastPlacedUnitsText or (state.lastPlacedUnitsTd or 0) == 0) then
         return livePlaced
     end
     if not isTest and type(state.lastPlacedUnitsText) == "string" and state.lastPlacedUnitsText ~= "" then
         return state.lastPlacedUnitsText
+    end
+    if livePlaced then
+        return livePlaced
     end
 
     -- Lobby / unplaced fallback: show equipped loadout
@@ -7473,6 +7519,7 @@ function AutoWebhook.Start(userCfg)
     state.peakKills = 0
     state.peakDmg = 0
     state.lastPlacedUnitsText = nil
+    state.lastPlacedUnitsTd = 0
     state.lastBaseHp = nil
     syncWebhookEnvFlags()
 
@@ -7520,8 +7567,11 @@ function AutoWebhook.Start(userCfg)
                 local lk, ldmg = readLiveCombatStats()
                 if lk > (state.peakKills or 0) then state.peakKills = lk end
                 if ldmg > (state.peakDmg or 0) then state.peakDmg = ldmg end
-                local pTxt = collectPlacedUnitsText()
-                if pTxt then state.lastPlacedUnitsText = pTxt end
+                local pTxt, pTd = collectPlacedUnitsText()
+                if pTxt and (pTd >= (state.lastPlacedUnitsTd or 0) or not state.lastPlacedUnitsText) then
+                    state.lastPlacedUnitsText = pTxt
+                    state.lastPlacedUnitsTd = pTd
+                end
                 local bhp = readBaseHealth()
                 if bhp ~= nil then state.lastBaseHp = bhp end
             end

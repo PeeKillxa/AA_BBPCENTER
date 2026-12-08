@@ -18,10 +18,16 @@ local PARTY_API_URL  = "https://nexuse-website.vercel.app/api/party"
 local CACHE_FILE     = "nexus_party_sync_cache.json"
 local LOBBY_PLACE_ID = 8304191830
 local AA_UNIVERSE_ID = 3183403065
+local APL_UNIVERSE_ID = 10774764208
 local function isAnimeAdventuresGame()
     local gid = tonumber(game.GameId) or 0
     local pid = tonumber(game.PlaceId) or 0
     return gid == AA_UNIVERSE_ID or pid == LOBBY_PLACE_ID or pid == 8349889591
+end
+local function isAnimePixelLegendsGame()
+    local gid = tonumber(game.GameId) or 0
+    local pid = tonumber(game.PlaceId) or 0
+    return gid == APL_UNIVERSE_ID or pid == 127888232241302
 end
 
 local RAW_HUB_URL = "https://raw.githubusercontent.com/PeeKillxa/AA_BBPCENTER/main/AutoHub_AllInOne.luau"
@@ -191,12 +197,17 @@ task.spawn(function()
         while (tonumber(game.GameId) or 0) == 0 and (os.clock() - tWait) < 2.0 do
             task.wait(0.1)
         end
+        if isAnimePixelLegendsGame() then
+            print("[AutoHub PartyExec] Anime Pixel Legends detected -> launching APL Hub immediately")
+            launchAutoHub()
+            return
+        end
         if not isAnimeAdventuresGame() then
-            warn(string.format("[AutoHub PartyExec] Blocked: Not Anime Adventures (GameId=%d, PlaceId=%d). Not launching AutoHub.", tonumber(game.GameId) or 0, tonumber(game.PlaceId) or 0))
+            warn(string.format("[AutoHub PartyExec] Blocked: Unsupported game (GameId=%d, PlaceId=%d). Not launching AutoHub.", tonumber(game.GameId) or 0, tonumber(game.PlaceId) or 0))
             pcall(function()
                 game:GetService("StarterGui"):SetCore("SendNotification", {
                     Title = "BBP Center · Wrong Game",
-                    Text = "สคริปต์นี้สำหรับ Anime Adventures เท่านั้น (ไม่รันในแมพนี้)",
+                    Text = "รองรับเฉพาะ Anime Adventures & Anime Pixel Legends เท่านั้น",
                     Duration = 6,
                 })
             end)

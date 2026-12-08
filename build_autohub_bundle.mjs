@@ -14,6 +14,8 @@ const miscSrc = await readFile(join(root, "AutoMisc.luau"), "utf8");
 const eventsSrc = await readFile(join(root, "AutoEvents.luau"), "utf8");
 const extrasSrc = await readFile(join(root, "AutoExtras.luau"), "utf8");
 const uiSrc = await readFile(join(root, "AutoPlacement_UI.luau"), "utf8");
+const aplEngineSrc = await readFile(join(root, "APL_Engine.luau"), "utf8");
+const aplUiSrc = await readFile(join(root, "APL_UI.luau"), "utf8");
 const logoBase64 = (await readFile(join(root, "assets", "bbp-center.png"))).toString("base64");
 
 function wrapLongString(text) {
@@ -38,8 +40,13 @@ local StarterGui = game:GetService("StarterGui")
 
 local AA_UNIVERSE_ID = 3183403065
 local AA_KNOWN_PLACES = {
-    [8304191830] = true, -- Lobby
-    [8349889591] = true, -- Match
+    [8304191830] = true, -- AA Lobby
+    [8349889591] = true, -- AA Match
+}
+
+local APL_UNIVERSE_ID = 10774764208
+local APL_KNOWN_PLACES = {
+    [127888232241302] = true, -- Anime Pixel Legends
 }
 
 if not game:IsLoaded() then
@@ -54,12 +61,16 @@ end
 
 local currentGameId = tonumber(game.GameId) or 0
 local currentPlaceId = tonumber(game.PlaceId) or 0
-if currentGameId ~= AA_UNIVERSE_ID and not AA_KNOWN_PLACES[currentPlaceId] then
-    warn(string.format("[BBP Center] Blocked: Not Anime Adventures (GameId=%d, PlaceId=%d). Script aborted.", currentGameId, currentPlaceId))
+local isAA = (currentGameId == AA_UNIVERSE_ID) or (AA_KNOWN_PLACES[currentPlaceId] == true)
+local isAPL = (currentGameId == APL_UNIVERSE_ID) or (APL_KNOWN_PLACES[currentPlaceId] == true)
+local activeGameLabel = isAPL and "Anime Pixel Legends" or "Anime Adventures"
+
+if not isAA and not isAPL then
+    warn(string.format("[BBP Center] Blocked: Unsupported game (GameId=%d, PlaceId=%d). Supports Anime Adventures & Anime Pixel Legends only.", currentGameId, currentPlaceId))
     pcall(function()
         StarterGui:SetCore("SendNotification", {
             Title = "BBP Center · Wrong Game",
-            Text = "ใช้ได้เฉพาะ Anime Adventures เท่านั้น (ไม่รันในแมพนี้)",
+            Text = "รองรับเฉพาะ Anime Adventures & Anime Pixel Legends เท่านั้น",
             Duration = 6,
         })
     end)
@@ -92,7 +103,7 @@ if currentGameId ~= AA_UNIVERSE_ID and not AA_KNOWN_PLACES[currentPlaceId] then
         local card = Instance.new("Frame")
         card.AnchorPoint = Vector2.new(0.5, 0.5)
         card.Position = UDim2.fromScale(0.5, 0.5)
-        card.Size = UDim2.fromOffset(360, 174)
+        card.Size = UDim2.fromOffset(376, 188)
         card.BackgroundColor3 = Color3.fromRGB(16, 16, 24)
         card.BorderSizePixel = 0
         card.ClipsDescendants = true
@@ -121,7 +132,7 @@ if currentGameId ~= AA_UNIVERSE_ID and not AA_KNOWN_PLACES[currentPlaceId] then
         title.Position = UDim2.fromOffset(116, 14)
         title.Size = UDim2.new(1, -132, 0, 20)
         title.BackgroundTransparency = 1
-        title.Text = "BBP Center · Anime Adventures"
+        title.Text = "BBP Center · Unsupported Map"
         title.TextColor3 = Color3.fromRGB(242, 242, 248)
         title.TextSize = 13
         title.Font = Enum.Font.GothamBold
@@ -130,13 +141,13 @@ if currentGameId ~= AA_UNIVERSE_ID and not AA_KNOWN_PLACES[currentPlaceId] then
 
         local bodyLbl = Instance.new("TextLabel")
         bodyLbl.Position = UDim2.fromOffset(16, 44)
-        bodyLbl.Size = UDim2.new(1, -32, 0, 74)
+        bodyLbl.Size = UDim2.new(1, -32, 0, 88)
         bodyLbl.BackgroundTransparency = 1
         bodyLbl.TextWrapped = true
         bodyLbl.TextYAlignment = Enum.TextYAlignment.Top
         bodyLbl.TextXAlignment = Enum.TextXAlignment.Left
         bodyLbl.Text = string.format(
-            "สคริปต์นี้สำหรับแมพ Anime Adventures เท่านั้น\\nระบบหยุดการรันอัตโนมัติแล้ว เพื่อป้องกันการทำงานผิดแมพ\\n\\nDetected GameId: %d  ·  PlaceId: %d",
+            "สคริปต์นี้รองรับเฉพาะแมพ:\\n  • Anime Adventures\\n  • Anime Pixel Legends\\n\\nไม่รันในแมพนี้ (GameId: %d · PlaceId: %d)",
             currentGameId, currentPlaceId
         )
         bodyLbl.TextColor3 = Color3.fromRGB(196, 200, 218)
@@ -277,7 +288,7 @@ local function bootMount()
         sub.Position = UDim2.fromOffset(58, 33)
         sub.Size = UDim2.new(1, -148, 0, 14)
         sub.BackgroundTransparency = 1
-        sub.Text = "Anime Adventures · Boot Check"
+        sub.Text = activeGameLabel .. " · Boot Check"
         sub.TextColor3 = Color3.fromRGB(142, 142, 164)
         sub.TextSize = 10
         sub.Font = Enum.Font.Gotham
@@ -317,7 +328,7 @@ local function bootMount()
 
         local stepsMeta = {
             "Game & Player Session",
-            "Character Rig Loaded",
+            isAPL and "Client HUD Ready" or "Character Rig Loaded",
             "Game Services & Remotes",
             "Core Engines & Hub UI",
         }
@@ -475,47 +486,73 @@ local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 bootSetStep(1, "done", LocalPlayer and LocalPlayer.Name or "Ready")
 bootSetProgress(0.26, "Session detected: " .. tostring(LocalPlayer and LocalPlayer.Name or "Player"))
 
--- Step 2: Character Rig (HumanoidRootPart + Humanoid)
-bootSetStep(2, "active", "Waiting spawn...")
-do
+-- Step 2: Character Rig (AA) or HUD Ready (APL)
+if isAPL then
+    bootSetStep(2, "active", "Waiting HUD...")
     local t0 = os.clock()
-    local charReady = false
-    while (os.clock() - t0) < 25 do
-        local ch = LocalPlayer.Character
-        if ch and ch.Parent and ch:FindFirstChild("HumanoidRootPart") and ch:FindFirstChildOfClass("Humanoid") then
-            charReady = true
+    local hudReady = false
+    while (os.clock() - t0) < 10 do
+        local pgui = LocalPlayer:FindFirstChild("PlayerGui")
+        if pgui and (pgui:FindFirstChild("RollBrawl") or ReplicatedStorage:FindFirstChild("Remotes")) then
+            hudReady = true
             break
         end
-        local elapsed = math.floor(os.clock() - t0)
-        bootSetStep(2, "active", string.format("Spawning (%ds)", elapsed))
-        bootSetProgress(0.26 + math.min(0.18, (elapsed / 25) * 0.18), "Waiting for character model to load...")
-        task.wait(0.2)
+        task.wait(0.15)
     end
-    if charReady then
-        bootSetStep(2, "done", "Spawned")
-    else
-        bootSetStep(2, "warn", "Timeout")
+    bootSetStep(2, hudReady and "done" or "warn", hudReady and "HUD Ready" or "Partial")
+    bootSetProgress(0.46, "HUD ready · checking game services...")
+else
+    bootSetStep(2, "active", "Waiting spawn...")
+    do
+        local t0 = os.clock()
+        local charReady = false
+        while (os.clock() - t0) < 25 do
+            local ch = LocalPlayer.Character
+            if ch and ch.Parent and ch:FindFirstChild("HumanoidRootPart") and ch:FindFirstChildOfClass("Humanoid") then
+                charReady = true
+                break
+            end
+            local elapsed = math.floor(os.clock() - t0)
+            bootSetStep(2, "active", string.format("Spawning (%ds)", elapsed))
+            bootSetProgress(0.26 + math.min(0.18, (elapsed / 25) * 0.18), "Waiting for character model to load...")
+            task.wait(0.2)
+        end
+        if charReady then
+            bootSetStep(2, "done", "Spawned")
+        else
+            bootSetStep(2, "warn", "Timeout")
+        end
     end
+    bootSetProgress(0.46, "Character ready · checking game services...")
 end
-bootSetProgress(0.46, "Character ready · checking game services...")
 
--- Step 3: Game Services (ReplicatedStorage.endpoints + PlayerGui)
+-- Step 3: Game Services
 bootSetStep(3, "active", "Scanning...")
 do
     local t0 = os.clock()
     local svcReady = false
     while (os.clock() - t0) < 15 do
-        local hasEp = ReplicatedStorage:FindFirstChild("endpoints") ~= nil
-        local hasGui = LocalPlayer:FindFirstChild("PlayerGui") ~= nil
-        if hasEp and hasGui then
-            svcReady = true
-            break
+        if isAPL then
+            local hasRemotes = ReplicatedStorage:FindFirstChild("Remotes") ~= nil
+            local hasShared = ReplicatedStorage:FindFirstChild("Shared") ~= nil
+            local hasClient = ReplicatedStorage:FindFirstChild("Client") ~= nil
+            if hasRemotes and hasShared and hasClient then
+                svcReady = true
+                break
+            end
+        else
+            local hasEp = ReplicatedStorage:FindFirstChild("endpoints") ~= nil
+            local hasGui = LocalPlayer:FindFirstChild("PlayerGui") ~= nil
+            if hasEp and hasGui then
+                svcReady = true
+                break
+            end
         end
         task.wait(0.2)
     end
     bootSetStep(3, svcReady and "done" or "warn", svcReady and "Connected" or "Partial")
 end
-bootSetProgress(0.58, "Loading BBP Center engines...")
+bootSetProgress(0.58, "Loading BBP Center (" .. activeGameLabel .. ")...")
 
 local ENV = _G
 do
@@ -614,55 +651,83 @@ if not ENV._AP_TELEPORT_HOOKED then
     end)
 end
 
-local SRC_PLACE   = ${wrapLongString(placeSrc)}
-local SRC_MAIN    = ${wrapLongString(mainSrc)}
-local SRC_SUMMER  = ${wrapLongString(summerSrc)}
-local SRC_WEBHOOK = ${wrapLongString(webhookSrc)}
-local SRC_MISC    = ${wrapLongString(miscSrc)}
-local SRC_EVENTS  = ${wrapLongString(eventsSrc)}
-local SRC_EXTRAS  = ${wrapLongString(extrasSrc)}
-local SRC_UI      = ${wrapLongString(uiSrc)}
 local LOGO_BASE64 = ${JSON.stringify(logoBase64)}
 
-bootSetStep(4, "active", "1/8 Placement")
-local okBoot, bootErr = xpcall(function()
-    bootSetProgress(0.62, "Loading AutoPlacement (1/8)...")
-    ENV._AP_ENGINE = assert(loadstring(SRC_PLACE, "@AutoPlacement.luau"))()
-    bootSetStep(4, "active", "2/8 Main")
-    bootSetProgress(0.67, "Loading AutoMain (2/8)...")
-    ENV._AM_ENGINE = assert(loadstring(SRC_MAIN, "@AutoMain.luau"))()
-    bootSetStep(4, "active", "3/8 Summer")
-    bootSetProgress(0.72, "Loading AutoSummer (3/8)...")
-    ENV._AS_ENGINE = assert(loadstring(SRC_SUMMER, "@AutoSummer.luau"))()
-    bootSetStep(4, "active", "4/8 Webhook")
-    bootSetProgress(0.77, "Loading AutoWebhook (4/8)...")
-    ENV._AW_ENGINE = assert(loadstring(SRC_WEBHOOK, "@AutoWebhook.luau"))()
-    bootSetStep(4, "active", "5/8 Misc")
-    bootSetProgress(0.82, "Loading AutoMisc (5/8)...")
-    ENV._AMISC_ENGINE = assert(loadstring(SRC_MISC, "@AutoMisc.luau"))()
-    bootSetStep(4, "active", "6/8 Events")
-    bootSetProgress(0.86, "Loading AutoEvents (6/8)...")
-    ENV._AEV_ENGINE = assert(loadstring(SRC_EVENTS, "@AutoEvents.luau"))()
-    bootSetStep(4, "active", "7/8 Extras")
-    bootSetProgress(0.90, "Loading AutoExtras (7/8)...")
-    ENV._AEX_ENGINE = assert(loadstring(SRC_EXTRAS, "@AutoExtras.luau"))()
+local okBoot, bootErr
+if isAPL then
+    local SRC_APL_ENGINE = ${wrapLongString(aplEngineSrc)}
+    local SRC_APL_UI     = ${wrapLongString(aplUiSrc)}
 
-    if isTeleportAutoloadEnabled() then
-        pcall(queueReloadNow)
+    bootSetStep(4, "active", "1/2 Engine")
+    okBoot, bootErr = xpcall(function()
+        bootSetProgress(0.74, "Loading APL_Engine (1/2)...")
+        ENV._APL_ENGINE = assert(loadstring(SRC_APL_ENGINE, "@APL_Engine.luau"))()
+
+        if isTeleportAutoloadEnabled() then
+            pcall(queueReloadNow)
+        end
+
+        bootSetStep(4, "active", "2/2 UI")
+        bootSetProgress(0.92, "Launching BBP APL UI (2/2)...")
+        assert(loadstring(SRC_APL_UI, "@APL_UI.luau"))(LOGO_BASE64)
+    end, debug.traceback)
+    if okBoot then
+        bootSetStep(4, "done", "2/2 Loaded")
+        bootFinish(true, "Anime Pixel Legends ready!")
+    else
+        bootSetStep(4, "warn", "Failed")
+        bootFinish(false, "Load error — check F9 console")
+        error(bootErr, 0)
     end
-
-    bootSetStep(4, "active", "8/8 UI")
-    bootSetProgress(0.95, "Launching BBP Center UI (8/8)...")
-    assert(loadstring(SRC_UI, "@AutoPlacement_UI.luau"))(LOGO_BASE64)
-end, debug.traceback)
-
-if okBoot then
-    bootSetStep(4, "done", "8/8 Loaded")
-    bootFinish(true, "BBP Center ready · enjoy!")
 else
-    bootSetStep(4, "warn", "Failed")
-    bootFinish(false, "Load error — check F9 console")
-    error(bootErr, 0)
+    local SRC_PLACE   = ${wrapLongString(placeSrc)}
+    local SRC_MAIN    = ${wrapLongString(mainSrc)}
+    local SRC_SUMMER  = ${wrapLongString(summerSrc)}
+    local SRC_WEBHOOK = ${wrapLongString(webhookSrc)}
+    local SRC_MISC    = ${wrapLongString(miscSrc)}
+    local SRC_EVENTS  = ${wrapLongString(eventsSrc)}
+    local SRC_EXTRAS  = ${wrapLongString(extrasSrc)}
+    local SRC_UI      = ${wrapLongString(uiSrc)}
+
+    bootSetStep(4, "active", "1/8 Placement")
+    okBoot, bootErr = xpcall(function()
+        bootSetProgress(0.62, "Loading AutoPlacement (1/8)...")
+        ENV._AP_ENGINE = assert(loadstring(SRC_PLACE, "@AutoPlacement.luau"))()
+        bootSetStep(4, "active", "2/8 Main")
+        bootSetProgress(0.67, "Loading AutoMain (2/8)...")
+        ENV._AM_ENGINE = assert(loadstring(SRC_MAIN, "@AutoMain.luau"))()
+        bootSetStep(4, "active", "3/8 Summer")
+        bootSetProgress(0.72, "Loading AutoSummer (3/8)...")
+        ENV._AS_ENGINE = assert(loadstring(SRC_SUMMER, "@AutoSummer.luau"))()
+        bootSetStep(4, "active", "4/8 Webhook")
+        bootSetProgress(0.77, "Loading AutoWebhook (4/8)...")
+        ENV._AW_ENGINE = assert(loadstring(SRC_WEBHOOK, "@AutoWebhook.luau"))()
+        bootSetStep(4, "active", "5/8 Misc")
+        bootSetProgress(0.82, "Loading AutoMisc (5/8)...")
+        ENV._AMISC_ENGINE = assert(loadstring(SRC_MISC, "@AutoMisc.luau"))()
+        bootSetStep(4, "active", "6/8 Events")
+        bootSetProgress(0.86, "Loading AutoEvents (6/8)...")
+        ENV._AEV_ENGINE = assert(loadstring(SRC_EVENTS, "@AutoEvents.luau"))()
+        bootSetStep(4, "active", "7/8 Extras")
+        bootSetProgress(0.90, "Loading AutoExtras (7/8)...")
+        ENV._AEX_ENGINE = assert(loadstring(SRC_EXTRAS, "@AutoExtras.luau"))()
+
+        if isTeleportAutoloadEnabled() then
+            pcall(queueReloadNow)
+        end
+
+        bootSetStep(4, "active", "8/8 UI")
+        bootSetProgress(0.95, "Launching BBP Center UI (8/8)...")
+        assert(loadstring(SRC_UI, "@AutoPlacement_UI.luau"))(LOGO_BASE64)
+    end, debug.traceback)
+    if okBoot then
+        bootSetStep(4, "done", "8/8 Loaded")
+        bootFinish(true, "Anime Adventures ready!")
+    else
+        bootSetStep(4, "warn", "Failed")
+        bootFinish(false, "Load error — check F9 console")
+        error(bootErr, 0)
+    end
 end
 `;
 

@@ -1,0 +1,1183 @@
+--[[
+    APL_Engine.luau — BBP Center Automation Core for Anime Pixel Legends (UPD3+)
+    Verified against live client modules (ReplicatedStorage.Shared / Client / Remotes).
+    STRICTLY avoids honeypot/admin remotes (GiveGems, AddCurrency, GiveReward, GiveUnit, UnlockAll, Admin*).
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local HttpService = game:GetService("HttpService")
+local VirtualUser = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+
+local ENV = _G
+do
+    if type(getgenv) == "function" then
+        local ok, g = pcall(getgenv)
+        if ok and type(g) == "table" then ENV = g end
+    end
+end
+
+local APL = {}
+
+local AA_APL_GAME_ID = 10774764208
+local AA_APL_PLACE_ID = 127888232241302
+
+-- All verified active codes ordered by minimum level requirement (1,600,000 Gems total)
+APL.CODES = {
+    { code = "40KCCU",  minLevel = 1,  gems = 100000, ore = 20000,  crest = 400  },
+    { code = "60KCCU",  minLevel = 15, gems = 100000, ore = 30000,  crest = 150  },
+    { code = "50KCCU",  minLevel = 30, gems = 200000, ore = 50000,  crest = 500  },
+    { code = "100KCCU", minLevel = 40, gems = 300000, ore = 50000,  crest = 500  },
+    { code = "150KCCU", minLevel = 50, gems = 300000, ore = 50000,  crest = 500  },
+    { code = "200KCCU", minLevel = 50, gems = 150000, ore = 50000,  crest = 500  },
+    { code = "310KCCU", minLevel = 55, gems = 450000, ore = 100000, crest = 1500 },
+}
+
+-- Friendly labels for Standard 20-min rotating Mythic pool
+APL.FEATURED_LABELS = {
+    tempest    = "Tempest Slime (Rimuru · Water)",
+    flamemask  = "Masked Flame Swordswoman (Shizu)",
+    knight     = "Phantom Knight (Tank S · ตัวขาว)",
+    overseer   = "Pure-White Devil (Albedo · Tank S)",
+    pride      = "Lion of Pride (Escanor)",
+    sorcerer   = "Sorcerer King (Ainz)",
+    herohunter = "Hero Hunter (Garou)",
+    shadow     = "Shadow Hunter (Sung Jinwoo)",
+    firefoot   = "Devil's Footprints (Shinra)",
+    ashknight  = "Ashen Knight Commander",
+    elias      = "Thorn Mage (Elias)",
+}
+
+APL.RAID_BOSS_LIST = {
+    { key = "raid_gun",  name = "Gun Devil (บอสปืน · Gem Farm)" },
+    { key = "rb_golem",  name = "Siege Golem (โกเลม)" },
+    { key = "rb_twin",   name = "Twin Devils" },
+    { key = "rb_flame",  name = "Flame Devil" },
+    { key = "rb_frost",  name = "Frost Devil" },
+    { key = "rb_skull",  name = "Skeleton Knight" },
+    { key = "rb_void",   name = "Void" },
+    { key = "sb_gold",   name = "Golden Sky Emperor" },
+}
+
+APL.AUCTION_PRESETS = {
+    { query = "3x Speed",         label = "3x Battle Speed Pass",  defaultMax = 2200000 },
+    { query = "VIP",              label = "VIP (+25% Gems) Pass",  defaultMax = 2500000 },
+    { query = "Skip Summon",      label = "Skip Summon Pass",      defaultMax = 1500000 },
+    { query = "Final Moon Fang",  label = "Final Moon Fang (S)",   defaultMax = 3500000 },
+    { query = "Number One Hero",  label = "Number One Hero (S)",   defaultMax = 4500000 },
+    { query = "Crimson Lioness",  label = "Crimson Lioness (A)",   defaultMax = 2800000 },
+    { query = "Gun Devil's Maw",  label = "Gun Devil's Maw (S)",   defaultMax = 3000000 },
+    { query = "Ten-Tails",        label = "Ten-Tails Pet (S)",     defaultMax = 3500000 },
+    { query = "Wish Dragon",      label = "Wish Dragon Pet (S)",   defaultMax = 4500000 },
+}
+
+local DEFAULT_CONFIG = {
+    TickRate = 1.0,
+
+    -- 1. Farm & Combat
+    FarmMode = "Off",          -- "Off" | "Raid" | "Story" | "Infinite" | "Smart"
+    SmartTargetLevel = 55,     -- In Smart mode: Infinite until this level, then Auto Raid
+    RaidBoss = "raid_gun",
+    RaidDiff = "Auto",         -- "Auto" | "Normal" | "Nightmare" | "Abyss"
+    StoryDiff = "Normal",      -- "Normal" | "Hard" | "Nightmare" | "Abyss"
+    StoryAutoMode = "next",    -- "next" | "repeat"
+    AutoWorldBoss = false,
+    AutoBattleOn = true,
+    AutoMaxSpeed = true,
+    AntiAFK = true,
+
+    -- 2. Codes & Claims
+    AutoRedeemCodes = true,
+    AutoClaimAll = true,
+    AutoClaimDaily = true,
+    AutoClaimOffline = true,
+    AutoClaimAuctionMail = true,
+
+    -- 3. Food / Cooking (Ramen)
+    AutoFoodBuff = false,
+    FoodTarget = "AutoGem",    -- "AutoGem" | "taiyaki" | "parfait"
+    FoodRefillBelowMins = 240, -- Refill when remaining < 4h (stacks up to 5h)
+
+    -- 4. Banner Sniper & Summon
+    AutoFreeSummon = true,
+    AutoBannerSniper = false,
+    SniperWanted = { tempest = true, flamemask = true },
+    SniperBannerMode = "Standard", -- "Standard" | "Event"
+    SniperEventId = "cloverrivals",
+    SniperTier = "normal",     -- "normal" | "gold" | "diamond"
+    SniperBatch = 10,
+    SniperKeepGems = 50000,
+    SniperStopOwned = true,
+
+    -- 5. Upgrades & Progression
+    AutoLevelTeam = false,
+    AutoAwakenTeam = false,
+    AutoUpgradeEquippedGear = false,
+    GearUpgradeKeepGems = 100000,
+
+    -- 6. Auction House Sniper (Lv.50+)
+    AutoAuctionSniper = false,
+    AuctionQuery = "3x Speed",
+    AuctionMaxPrice = 2000000,
+    AuctionKeepGems = 100000,
+    AuctionScanInterval = 8,
+    AuctionDryRun = false,
+
+    -- 7. Discord Webhook
+    WebhookEnabled = false,
+    WebhookUrl = "",
+    WebhookIntervalMins = 30,
+    WebhookNotifySnipe = true,
+    WebhookNotifyCode = true,
+}
+
+local state = {
+    running = false,
+    thread = nil,
+    afkConn = nil,
+    cfg = nil,
+    mods = nil,
+
+    -- Session telemetry
+    sessionStartAt = os.clock(),
+    sessionStartGems = nil,
+    sessionStartLevel = nil,
+    lastGems = 0,
+    gemsPerHour = 0,
+
+    -- AI Brain live state
+    thought = "Standing by",
+    thoughtKind = "idle",
+    nextAction = "Toggle any module to begin",
+    actionFlashText = nil,
+    actionFlashKind = nil,
+    actionFlashUntil = 0,
+    lastLog = {},
+
+    -- Cooldowns & caches
+    triedCodes = {},
+    redeemedCodes = {},
+    nextCodeAt = 0,
+    nextClaimAt = 0,
+    nextFoodAt = 0,
+    nextFarmAt = 0,
+    nextRollAt = 0,
+    nextUpgradeAt = 0,
+    nextWorldBossAt = 0,
+    nextAuctionAt = 0,
+    nextAuctionMailAt = 0,
+    nextWebhookAt = 0,
+    rateLimitUntil = 0,
+    lastAuctionMatches = {},
+    snipedListings = {},
+    lastSettingSyncAt = 0,
+}
+
+local function deepCopy(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, sv in pairs(v) do out[k] = deepCopy(sv) end
+    return out
+end
+
+local function mergeConfig(userCfg)
+    local cfg = deepCopy(DEFAULT_CONFIG)
+    if type(userCfg) == "table" then
+        for k, v in pairs(userCfg) do
+            if type(v) == "table" and type(cfg[k]) == "table" then
+                cfg[k] = deepCopy(v)
+            else
+                cfg[k] = v
+            end
+        end
+    end
+    return cfg
+end
+
+local function pushLog(msg)
+    local entry = string.format("[%s] %s", os.date("%H:%M:%S"), tostring(msg))
+    table.insert(state.lastLog, 1, entry)
+    while #state.lastLog > 40 do
+        table.remove(state.lastLog)
+    end
+end
+
+local function flashAction(text, kind, dur)
+    state.actionFlashText = tostring(text)
+    state.actionFlashKind = kind or "act"
+    state.actionFlashUntil = os.clock() + (dur or 2.2)
+    pushLog(text)
+end
+
+local function formatCommas(n)
+    local num = math.floor(tonumber(n) or 0)
+    local neg = num < 0
+    local s = tostring(math.abs(num))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+    return neg and ("-" .. out) or out
+end
+
+local function formatShort(n)
+    local num = tonumber(n) or 0
+    local abs = math.abs(num)
+    if abs >= 1e9 then return string.format("%.2fB", num / 1e9) end
+    if abs >= 1e6 then return string.format("%.2fM", num / 1e6) end
+    if abs >= 1e3 then return string.format("%.1fk", num / 1e3) end
+    return formatCommas(num)
+end
+
+local UI_THREAD_ID = 8
+local function getThreadIdFn()
+    if type(getthreadidentity) == "function" then return getthreadidentity end
+    if type(getidentity) == "function" then return getidentity end
+    if type(get_thread_identity) == "function" then return get_thread_identity end
+    if type(syn) == "table" and type(syn.get_thread_identity) == "function" then return syn.get_thread_identity end
+    return nil
+end
+local function setThreadIdFn()
+    if type(setthreadidentity) == "function" then return setthreadidentity end
+    if type(setidentity) == "function" then return setidentity end
+    if type(set_thread_identity) == "function" then return set_thread_identity end
+    if type(syn) == "table" and type(syn.set_thread_identity) == "function" then return syn.set_thread_identity end
+    return nil
+end
+do
+    local gf = getThreadIdFn()
+    if gf then
+        local okId, curId = pcall(gf)
+        if okId and type(curId) == "number" and curId >= 3 then
+            UI_THREAD_ID = curId
+        end
+    end
+end
+local function restoreCapability()
+    local sf = setThreadIdFn()
+    if sf then pcall(sf, UI_THREAD_ID) end
+end
+local function safeCallGame(fn, ...)
+    local args = table.pack(...)
+    local co = coroutine.create(function()
+        return pcall(fn, table.unpack(args, 1, args.n))
+    end)
+    local cOk, pOk, r1, r2, r3 = coroutine.resume(co)
+    restoreCapability()
+    if coroutine.status(co) ~= "dead" then return false, "yielded" end
+    if cOk and pOk then return true, r1, r2, r3 end
+    return false, cOk and r1 or pOk
+end
+
+local function loadModules()
+    if state.mods and state.mods.UI and state.mods.Net then
+        return state.mods
+    end
+    local shared = ReplicatedStorage:FindFirstChild("Shared")
+    local client = ReplicatedStorage:FindFirstChild("Client")
+    local function safeReq(parent, name)
+        local m = parent and parent:FindFirstChild(name)
+        if not m then return nil end
+        local ok, mod = safeCallGame(require, m)
+        return (ok and type(mod) == "table") and mod or nil
+    end
+    state.mods = {
+        Net      = safeReq(shared, "Net"),
+        Defs     = safeReq(shared, "Defs"),
+        Meta     = safeReq(shared, "Meta"),
+        Raid     = safeReq(shared, "Raid"),
+        Ramen    = safeReq(shared, "Ramen"),
+        Story    = safeReq(shared, "Story"),
+        Auction  = safeReq(shared, "Auction"),
+        Equip    = safeReq(shared, "Equip"),
+        Crests   = safeReq(shared, "Crests"),
+        Pets     = safeReq(shared, "Pets"),
+        UI       = safeReq(client, "UI"),
+        BannerUI = safeReq(client, "BannerUI"),
+    }
+    restoreCapability()
+    return state.mods
+end
+
+local function getData()
+    local m = loadModules()
+    if m.UI and type(m.UI.Data) == "function" then
+        local ok, d = safeCallGame(m.UI.Data)
+        if ok and type(d) == "table" then return d end
+    end
+    return nil
+end
+
+local function serverNow()
+    local m = loadModules()
+    if m.Defs and type(m.Defs.ServerNow) == "function" then
+        local ok, t = safeCallGame(m.Defs.ServerNow)
+        if ok and type(t) == "number" then return t end
+    end
+    return os.time()
+end
+
+local function isRateLimitMsg(msg)
+    if type(msg) ~= "string" then return false end
+    local low = msg:lower()
+    return low:find("too fast", 1, true) ~= nil
+        or low:find("slow down", 1, true) ~= nil
+        or low:find("wait", 1, true) ~= nil
+        or low:find("rate", 1, true) ~= nil
+end
+
+local function invokeRF(name, ...)
+    local now = os.clock()
+    if now < (state.rateLimitUntil or 0) then
+        return false, { ok = false, msg = "rate_limited" }
+    end
+    local m = loadModules()
+    if not m.Net or type(m.Net.Func) ~= "function" then
+        return false, { ok = false, msg = "net_missing" }
+    end
+    local okR, rf = pcall(m.Net.Func, name)
+    if not okR or not rf then
+        return false, { ok = false, msg = "remote_missing" }
+    end
+    local args = table.pack(...)
+    local ok, res = pcall(function()
+        return rf:InvokeServer(table.unpack(args, 1, args.n))
+    end)
+    if ok and type(res) == "table" and not res.ok and isRateLimitMsg(res.msg) then
+        state.rateLimitUntil = os.clock() + 3.5
+    end
+    return ok, res
+end
+
+local function fireRE(name, ...)
+    local m = loadModules()
+    if not m.Net or type(m.Net.Event) ~= "function" then return false end
+    local okR, re = pcall(m.Net.Event, name)
+    if not okR or not re then return false end
+    local args = table.pack(...)
+    return pcall(function()
+        re:FireServer(table.unpack(args, 1, args.n))
+    end)
+end
+
+-- ============================================================================
+-- DISCORD WEBHOOK HELPER
+-- ============================================================================
+local function getHttpRequestFn()
+    if type(request) == "function" then return request end
+    if type(http_request) == "function" then return http_request end
+    if type(syn) == "table" and type(syn.request) == "function" then return syn.request end
+    if type(fluxus) == "table" and type(fluxus.request) == "function" then return fluxus.request end
+    return nil
+end
+
+function APL.SendWebhook(title, desc, colorHex, fields)
+    local cfg = state.cfg or DEFAULT_CONFIG
+    local url = tostring(cfg.WebhookUrl or ""):match("^%s*(.-)%s*$") or ""
+    if not url:find("^https?://") then return false, "Invalid webhook URL" end
+    local req = getHttpRequestFn()
+    if not req then return false, "Executor HTTP request unavailable" end
+    local payload = {
+        username = "BBP Center · Anime Pixel Legends",
+        embeds = {
+            {
+                title = tostring(title or "APL Update"),
+                description = tostring(desc or ""),
+                color = tonumber(colorHex) or 0x9C68FA,
+                fields = fields or {},
+                footer = { text = string.format("BBP Center · %s · %s", LocalPlayer.Name, os.date("%H:%M:%S")) },
+            },
+        },
+    }
+    local ok, res = pcall(req, {
+        Url = url,
+        Method = "POST",
+        Headers = { ["Content-Type"] = "application/json" },
+        Body = HttpService:JSONEncode(payload),
+    })
+    local code = type(res) == "table" and tonumber(res.StatusCode or res.status_code) or 0
+    return ok and (code == 0 or (code >= 200 and code < 300)), code
+end
+
+-- ============================================================================
+-- LIVE TELEMETRY SNAPSHOT
+-- ============================================================================
+function APL.GetTeamPower(d)
+    d = d or getData()
+    local m = loadModules()
+    if d and m.Meta and type(m.Meta.TeamPower) == "function" then
+        local ok, pw = pcall(m.Meta.TeamPower, d)
+        if ok and type(pw) == "number" then return math.floor(pw) end
+    end
+    return 0
+end
+
+function APL.GetFeaturedInfo()
+    local m = loadModules()
+    local fid, endsAt = nil, 0
+    if m.BannerUI and type(m.BannerUI.FeaturedNow) == "function" then
+        local ok, r1, r2 = safeCallGame(m.BannerUI.FeaturedNow)
+        if ok and type(r1) == "string" then fid = r1 end
+        if ok and type(r2) == "number" then endsAt = r2 end
+    end
+    local now = serverNow()
+    if endsAt <= now then
+        local period = (m.Defs and m.Defs.FeaturedPool and tonumber(m.Defs.FeaturedPool.period)) or 1200
+        endsAt = now + (period - (now % period))
+    end
+    local left = math.max(0, math.floor(endsAt - now))
+    local charDef = fid and m.Defs and m.Defs.Chars and m.Defs.Chars[fid]
+    local name = (type(charDef) == "table" and charDef.name) or APL.FEATURED_LABELS[fid] or tostring(fid or "Unknown")
+    return {
+        id = fid,
+        name = name,
+        label = APL.FEATURED_LABELS[fid] or name,
+        secondsLeft = left,
+    }
+end
+
+function APL.GetFoodStatus(d)
+    d = d or getData()
+    local m = loadModules()
+    if not d or not m.Ramen then
+        return { active = false, name = "None", leftSec = 0, taiyakiHave = 0, taiyakiCook = 0, parfaitHave = 0, parfaitCook = 0 }
+    end
+    local meal, left = nil, 0
+    if type(m.Ramen.Meal) == "function" then
+        local ok, r1, r2 = pcall(m.Ramen.Meal, d)
+        if ok then meal, left = r1, tonumber(r2) or 0 end
+    end
+    local function safeNum(fn, ...)
+        if type(fn) ~= "function" then return 0 end
+        local ok, n = pcall(fn, ...)
+        return ok and (tonumber(n) or 0) or 0
+    end
+    return {
+        active = meal ~= nil and left > 0,
+        id = meal and meal.id or nil,
+        name = meal and meal.name or "None",
+        leftSec = math.max(0, math.floor(left)),
+        taiyakiHave = safeNum(m.Ramen.Have, d, "taiyaki"),
+        taiyakiCook = safeNum(m.Ramen.MaxCook, d, "taiyaki"),
+        parfaitHave = safeNum(m.Ramen.Have, d, "parfait"),
+        parfaitCook = safeNum(m.Ramen.MaxCook, d, "parfait"),
+    }
+end
+
+function APL.GetSnapshot()
+    local d = getData()
+    local gems = tonumber(d and d.gems) or 0
+    local level = tonumber(d and d.level) or 1
+    local ore = tonumber(d and d.ore) or 0
+    local crestTokens = tonumber(d and d.crestTokens) or 0
+    local wave = tonumber(d and d.wave) or 0
+    local best = tonumber(d and d.best) or 0
+    local power = APL.GetTeamPower(d)
+
+    if state.sessionStartGems == nil and d then
+        state.sessionStartGems = gems
+        state.sessionStartLevel = level
+        state.sessionStartAt = os.clock()
+    end
+    state.lastGems = gems
+    local elapsedHr = math.max(1 / 3600, (os.clock() - state.sessionStartAt) / 3600)
+    local gained = gems - (state.sessionStartGems or gems)
+    if elapsedHr >= (15 / 3600) then
+        state.gemsPerHour = math.floor(gained / elapsedHr)
+    end
+
+    local now = os.clock()
+    local flashOn = state.actionFlashText ~= nil and now < (state.actionFlashUntil or 0)
+    return {
+        running = state.running,
+        inGame = d ~= nil,
+        gems = gems,
+        gainedGems = gained,
+        gemsPerHour = state.gemsPerHour,
+        level = level,
+        ore = ore,
+        crestTokens = crestTokens,
+        wave = wave,
+        best = best,
+        power = power,
+        speed = tonumber(d and d.speed) or 1,
+        auto = d and d.auto == true or false,
+        raidAuto = d and d.raidAuto == true or false,
+        storyAuto = d and d.storyAuto or false,
+        featured = APL.GetFeaturedInfo(),
+        food = APL.GetFoodStatus(d),
+        thought = state.thought,
+        thoughtKind = state.thoughtKind,
+        nextAction = state.nextAction,
+        actionFlash = flashOn and state.actionFlashText or nil,
+        actionFlashKind = flashOn and state.actionFlashKind or nil,
+        redeemedCodes = state.redeemedCodes,
+        triedCodes = state.triedCodes,
+        lastAuctionMatches = state.lastAuctionMatches,
+        logs = state.lastLog,
+        rateLimited = now < (state.rateLimitUntil or 0),
+    }
+end
+
+-- ============================================================================
+-- FEATURE STEPS
+-- ============================================================================
+function APL.RedeemCodeNow(codeStr)
+    codeStr = tostring(codeStr or ""):match("^%s*(.-)%s*$") or ""
+    if codeStr == "" then return false, "Empty code" end
+    local ok, res = invokeRF("Code", codeStr)
+    if ok and type(res) == "table" then
+        if res.ok then
+            state.redeemedCodes[codeStr] = true
+            state.triedCodes[codeStr] = "redeemed"
+            flashAction("Redeemed code " .. codeStr .. "!", "code", 3.0)
+            local cfg = state.cfg or DEFAULT_CONFIG
+            if cfg.WebhookEnabled and cfg.WebhookNotifyCode then
+                task.spawn(APL.SendWebhook, "Code Redeemed: " .. codeStr, "Successfully claimed level-gated code rewards!", 0x6EE2A8)
+            end
+            return true, "Redeemed"
+        else
+            local msg = tostring(res.msg or "failed")
+            local low = msg:lower()
+            if low:find("already", 1, true) or low:find("used", 1, true) or low:find("expired", 1, true) or low:find("invalid", 1, true) then
+                state.triedCodes[codeStr] = msg
+            end
+            return false, msg
+        end
+    end
+    return false, "invoke_failed"
+end
+
+local function stepCodes(cfg, d)
+    if not cfg.AutoRedeemCodes or os.clock() < state.nextCodeAt then return false end
+    state.nextCodeAt = os.clock() + 12.0
+    local lvl = tonumber(d.level) or 1
+    for _, entry in ipairs(APL.CODES) do
+        if lvl >= entry.minLevel and not state.redeemedCodes[entry.code] and not state.triedCodes[entry.code] then
+            state.thought = string.format("Redeeming code %s (Lv.%d unlocked)...", entry.code, entry.minLevel)
+            state.thoughtKind = "code"
+            APL.RedeemCodeNow(entry.code)
+            state.nextCodeAt = os.clock() + 1.5
+            return true
+        end
+    end
+    return false
+end
+
+function APL.ClaimAllNow()
+    local claimed = 0
+    for _, kind in ipairs({ "all", "daily", "group", "bonus", "offline" }) do
+        local ok, res = invokeRF("Claim", kind)
+        if ok and type(res) == "table" and res.ok then
+            claimed += 1
+        end
+        task.wait(0.25)
+    end
+    if claimed > 0 then
+        flashAction("Claimed " .. tostring(claimed) .. " reward categories", "claim", 2.4)
+    end
+    return claimed
+end
+
+local function stepClaims(cfg)
+    if os.clock() < state.nextClaimAt then return false end
+    state.nextClaimAt = os.clock() + 45.0
+    local did = false
+    if cfg.AutoClaimAll then
+        local ok, res = invokeRF("Claim", "all")
+        if ok and type(res) == "table" and res.ok then
+            did = true
+            flashAction("Claimed Missions & Milestones", "claim", 2.0)
+        end
+        task.wait(0.2)
+        local okB, resB = invokeRF("Claim", "bonus")
+        if okB and type(resB) == "table" and resB.ok then did = true end
+    end
+    if cfg.AutoClaimDaily then
+        local ok, res = invokeRF("Claim", "daily")
+        if ok and type(res) == "table" and res.ok then
+            did = true
+            flashAction("Claimed Daily Reward", "claim", 2.0)
+        end
+    end
+    if cfg.AutoClaimOffline then
+        local ok, res = invokeRF("Claim", "offline")
+        if ok and type(res) == "table" and res.ok then
+            did = true
+            flashAction("Claimed Offline Rewards", "claim", 2.0)
+        end
+    end
+    return did
+end
+
+local function stepFood(cfg, d)
+    if not cfg.AutoFoodBuff or os.clock() < state.nextFoodAt then return false end
+    state.nextFoodAt = os.clock() + 20.0
+    local m = loadModules()
+    if not m.Ramen then return false end
+
+    local f = APL.GetFoodStatus(d)
+    local thresholdSec = (tonumber(cfg.FoodRefillBelowMins) or 240) * 60
+    local mealId = cfg.FoodTarget
+    if mealId == "AutoGem" then
+        if (f.parfaitHave + f.parfaitCook) > 0 then
+            mealId = "parfait"
+        else
+            mealId = "taiyaki"
+        end
+    end
+
+    -- Skip if already eating this exact meal with enough duration remaining
+    if f.active and f.id == mealId and f.leftSec >= thresholdSec then
+        return false
+    end
+    -- Don't overwrite Parfait (+25%) with Taiyaki (+10%) while Parfait is still running
+    if f.active and f.id == "parfait" and mealId == "taiyaki" and f.leftSec > 60 then
+        return false
+    end
+
+    local have = (mealId == "parfait") and f.parfaitHave or f.taiyakiHave
+    local canCook = (mealId == "parfait") and f.parfaitCook or f.taiyakiCook
+    local maxTime = tonumber(m.Ramen.MaxTime) or 18000
+    local perMeal = tonumber(m.Ramen.Duration) or 3600
+    local currentLeft = (f.active and f.id == mealId) and f.leftSec or 0
+    local needMeals = math.max(1, math.floor((maxTime - currentLeft) / perMeal))
+
+    if have < needMeals and canCook > 0 then
+        local cookQty = math.min(canCook, needMeals - have)
+        if cookQty > 0 then
+            state.thought = string.format("Cooking %dx %s...", cookQty, mealId:upper())
+            state.thoughtKind = "food"
+            local okC, resC = invokeRF("Ramen", "cook", mealId, cookQty)
+            if okC and type(resC) == "table" and resC.ok then
+                have += cookQty
+                flashAction(string.format("Cooked %dx %s", cookQty, mealId:upper()), "food", 2.0)
+                task.wait(0.35)
+            end
+        end
+    end
+
+    if have > 0 then
+        local eatQty = math.min(have, needMeals)
+        if eatQty > 0 then
+            state.thought = string.format("Eating %dx %s (topping up 5h buff)...", eatQty, mealId:upper())
+            state.thoughtKind = "food"
+            local okE, resE = invokeRF("Ramen", "eat", mealId, eatQty)
+            if okE and type(resE) == "table" and resE.ok then
+                flashAction(string.format("Ate %dx %s (+Gems buff topped up)", eatQty, mealId:upper()), "food", 2.5)
+                return true
+            end
+        end
+    end
+    return false
+end
+
+local function stepBattleSettings(cfg, d)
+    if os.clock() < state.lastSettingSyncAt then return end
+    state.lastSettingSyncAt = os.clock() + 4.0
+    if cfg.AutoBattleOn and d.auto ~= true then
+        fireRE("Setting", "auto", true)
+    end
+    if cfg.AutoMaxSpeed then
+        local passes = type(d.passes) == "table" and d.passes or {}
+        local passOwn = type(d.passOwn) == "table" and d.passOwn or {}
+        local has3x = passes.speed3 == true or passOwn.speed3 == true or passes["3x"] == true
+        local targetSpeed = has3x and 3 or 2
+        if (tonumber(d.speed) or 1) < targetSpeed then
+            fireRE("Setting", "speed", targetSpeed)
+        end
+    end
+end
+
+local function pickRaidDiffIndex(cfg, power)
+    if cfg.RaidDiff == "Normal" then return 1 end
+    if cfg.RaidDiff == "Nightmare" then return 2 end
+    if cfg.RaidDiff == "Abyss" then return 3 end
+    -- Auto pick highest difficulty where TeamPower >= recommended
+    if power >= 135000 then return 3 end
+    if power >= 69000 then return 2 end
+    return 1
+end
+
+local function stepFarmMode(cfg, d)
+    local mode = cfg.FarmMode or "Off"
+    if mode == "Off" then return false end
+
+    local m = loadModules()
+    local lvl = tonumber(d.level) or 1
+    local power = APL.GetTeamPower(d)
+
+    local effectiveMode = mode
+    if mode == "Smart" then
+        local targetLv = tonumber(cfg.SmartTargetLevel) or 55
+        if lvl < targetLv then
+            effectiveMode = "Infinite"
+        else
+            effectiveMode = "Raid"
+        end
+    end
+
+    if cfg.AutoWorldBoss and os.clock() >= state.nextWorldBossAt then
+        state.nextWorldBossAt = os.clock() + 30.0
+        local okW, resW = invokeRF("WorldBoss", "fight")
+        if okW and type(resW) == "table" and resW.ok then
+            flashAction("Entered World Boss!", "farm", 2.5)
+            return true
+        end
+    end
+
+    if os.clock() < state.nextFarmAt then return false end
+
+    if effectiveMode == "Raid" then
+        if d.raidAuto ~= true then
+            fireRE("Setting", "raidAuto", true)
+        end
+        local diffIdx = pickRaidDiffIndex(cfg, power)
+        local diffName = ({ "Normal", "Nightmare", "Abyss" })[diffIdx] or "Normal"
+        local bossKey = cfg.RaidBoss or "raid_gun"
+        state.nextFarmAt = os.clock() + 8.0
+        -- Only invoke create/start if we're not already inside an active raid (check raidAuto or try create safely)
+        local okC, resC = invokeRF("Raid", "create", diffIdx, bossKey)
+        if okC and type(resC) == "table" and resC.ok then
+            task.wait(0.25)
+            invokeRF("Raid", "start")
+            flashAction(string.format("Started Solo Raid: %s (%s)", bossKey, diffName), "farm", 2.5)
+            return true
+        end
+    elseif effectiveMode == "Story" then
+        local wantAuto = (cfg.StoryAutoMode == "repeat") and "repeat" or true
+        if d.storyAuto ~= wantAuto then
+            fireRE("Setting", "storyAuto", wantAuto)
+        end
+        state.nextFarmAt = os.clock() + 10.0
+        if m.Story and type(m.Story.Continue) == "function" then
+            local diffMap = { Normal = 1, Hard = 2, Nightmare = 3, Abyss = 4 }
+            local diffId = diffMap[cfg.StoryDiff or "Normal"] or 1
+            local okN, stg = pcall(m.Story.Continue, d, diffId)
+            if okN and type(stg) == "number" and stg >= 1 then
+                local okRun, resRun = invokeRF("Story", "run", stg, diffId)
+                if okRun and type(resRun) == "table" and resRun.ok then
+                    flashAction(string.format("Started Story Stage %d (%s)", stg, cfg.StoryDiff), "farm", 2.2)
+                    return true
+                end
+            end
+        end
+    elseif effectiveMode == "Infinite" then
+        state.nextFarmAt = os.clock() + 15.0
+        if d.raidAuto == true then
+            fireRE("Setting", "raidAuto", false)
+        end
+        if m.UI and type(m.UI.EnterInfinite) == "function" then
+            pcall(m.UI.EnterInfinite)
+        end
+    end
+    return false
+end
+
+local function stepSummonAndSniper(cfg, d)
+    if os.clock() < state.nextRollAt then return false end
+    local m = loadModules()
+    if not m.Defs then return false end
+
+    local now = serverNow()
+    local feat = APL.GetFeaturedInfo()
+
+    -- 1. Auto Free 10x Summon
+    if cfg.AutoFreeSummon and type(m.Defs.FreeLeft) == "function" then
+        local okF, left = pcall(m.Defs.FreeLeft, d, now)
+        if okF and (tonumber(left) or 999) <= 0 then
+            state.nextRollAt = os.clock() + 2.5
+            local okR, resR = invokeRF("Roll", 10, nil, "free", feat.id, nil)
+            if okR and type(resR) == "table" and resR.ok then
+                flashAction("Claimed Free 10x Summon!", "summon", 2.5)
+                return true
+            end
+        end
+    end
+
+    -- 2. Banner Sniper
+    if not cfg.AutoBannerSniper then return false end
+    local gems = tonumber(d.gems) or 0
+    local keepGems = tonumber(cfg.SniperKeepGems) or 0
+    if gems <= keepGems then return false end
+
+    local bannerId = nil
+    local featArg = nil
+    local targetLabel = ""
+
+    if cfg.SniperBannerMode == "Event" then
+        bannerId = cfg.SniperEventId or "cloverrivals"
+        local bDef = m.Defs.BannerById and m.Defs.BannerById[bannerId]
+        if not bDef or (type(m.Defs.BannerLive) == "function" and not m.Defs.BannerLive(bDef, now)) then
+            return false
+        end
+        targetLabel = bDef.name or bannerId
+    else
+        -- Standard 20-min rotating banner
+        local wanted = type(cfg.SniperWanted) == "table" and cfg.SniperWanted or {}
+        if not feat.id or wanted[feat.id] ~= true then
+            return false
+        end
+        if cfg.SniperStopOwned and type(d.owned) == "table" and d.owned[feat.id] then
+            return false
+        end
+        featArg = feat.id
+        targetLabel = feat.name
+    end
+
+    local tier = cfg.SniperTier or "normal"
+    local batch = tonumber(cfg.SniperBatch) or 10
+    local costPer10 = (tier == "diamond" and 7500) or (tier == "gold" and 1500) or 1000
+    if (gems - costPer10) < keepGems then return false end
+
+    local waitGap = 1.5
+    if type(m.Defs.SummonWait) == "function" then
+        local okW, w = pcall(m.Defs.SummonWait, batch)
+        if okW and type(w) == "number" then waitGap = math.max(1.0, w + 0.15) end
+    end
+    state.nextRollAt = os.clock() + waitGap
+
+    local okRoll, resRoll = invokeRF("Roll", batch, bannerId, nil, featArg, tier)
+    if okRoll and type(resRoll) == "table" and resRoll.ok then
+        flashAction(string.format("Banner Snipe x%d (%s · %s)", batch, targetLabel, tier), "summon", 2.0)
+        if cfg.SniperStopOwned and featArg then
+            local nd = getData()
+            if nd and type(nd.owned) == "table" and nd.owned[featArg] then
+                flashAction("SNIPED WANTED UNIT: " .. targetLabel .. "!", "snipe", 4.0)
+                if cfg.WebhookEnabled and cfg.WebhookNotifySnipe then
+                    task.spawn(APL.SendWebhook, "Banner Sniper HIT: " .. targetLabel, "Pulled wanted featured unit on Standard Banner!", 0xF266A5)
+                end
+            end
+        end
+        return true
+    end
+    return false
+end
+
+local function stepUpgrades(cfg, d)
+    if os.clock() < state.nextUpgradeAt then return false end
+    if not (cfg.AutoLevelTeam or cfg.AutoAwakenTeam or cfg.AutoUpgradeEquippedGear) then return false end
+    state.nextUpgradeAt = os.clock() + 8.0
+
+    local team = type(d.team) == "table" and d.team or {}
+    local lvMap = type(d.lv) == "table" and d.lv or {}
+    local evoMap = type(d.evo) == "table" and d.evo or {}
+    local scrolls = type(d.scrolls) == "table" and d.scrolls or {}
+
+    if cfg.AutoLevelTeam then
+        for _, cid in pairs(team) do
+            if type(cid) == "string" and cid ~= "" then
+                local curLv = tonumber(lvMap[cid]) or 1
+                local cap = (evoMap[cid] and 80) or 60
+                if curLv < cap then
+                    for tier = 3, 1, -1 do
+                        local have = tonumber(scrolls[tier] or scrolls[tostring(tier)]) or 0
+                        if have > 0 then
+                            local useCnt = math.min(have, 10)
+                            local okL, resL = invokeRF("Level", "scroll", cid, tier, useCnt)
+                            if okL and type(resL) == "table" and resL.ok then
+                                flashAction(string.format("Leveled %s (+%dx Scroll T%d)", cid, useCnt, tier), "upgrade", 2.0)
+                                state.nextUpgradeAt = os.clock() + 1.2
+                                return true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    if cfg.AutoAwakenTeam then
+        for _, cid in pairs(team) do
+            if type(cid) == "string" and cid ~= "" then
+                local curLv = tonumber(lvMap[cid]) or 1
+                if curLv >= 60 and not evoMap[cid] then
+                    local okE, resE = invokeRF("Evolve", cid)
+                    if okE and type(resE) == "table" and resE.ok then
+                        flashAction("Awakened " .. cid .. "!", "upgrade", 3.0)
+                        state.nextUpgradeAt = os.clock() + 1.5
+                        return true
+                    end
+                end
+            end
+        end
+    end
+
+    if cfg.AutoUpgradeEquippedGear then
+        local gems = tonumber(d.gems) or 0
+        if gems > (tonumber(cfg.GearUpgradeKeepGems) or 100000) then
+            local equip = type(d.equip) == "table" and d.equip or {}
+            local gearBag = type(d.gear) == "table" and d.gear or {}
+            for _, cid in pairs(team) do
+                local slots = type(cid) == "string" and equip[cid]
+                if type(slots) == "table" then
+                    for _, gid in pairs(slots) do
+                        local gObj = gearBag[gid]
+                        local gLv = tonumber(type(gObj) == "table" and (gObj.lv or gObj.plus or gObj.u)) or 0
+                        if gObj and gLv < 5 then
+                            local okG, resG = invokeRF("Gear", "upgrade", gid)
+                            if okG and type(resG) == "table" and resG.ok then
+                                flashAction("Upgraded equipped gear #" .. tostring(gid), "upgrade", 1.8)
+                                state.nextUpgradeAt = os.clock() + 1.2
+                                return true
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function stepAuction(cfg, d)
+    local lvl = tonumber(d.level) or 1
+    if lvl < 50 then return false end
+
+    -- 1. Auto Claim Auction Mail (refunded gems & won items)
+    if cfg.AutoClaimAuctionMail and os.clock() >= state.nextAuctionMailAt then
+        state.nextAuctionMailAt = os.clock() + 30.0
+        local okM, resM = invokeRF("Auction", "claim", "all")
+        if okM and type(resM) == "table" and resM.ok and ((tonumber(resM.n) or 0) > 0 or (tonumber(resM.gems) or 0) > 0) then
+            flashAction(string.format("Claimed Auction Mail (+%s Gems)", formatShort(resM.gems or 0)), "claim", 2.8)
+        end
+    end
+
+    -- 2. Auction House Buy-Now Sniper
+    if not cfg.AutoAuctionSniper or os.clock() < state.nextAuctionAt then return false end
+    state.nextAuctionAt = os.clock() + math.max(5, tonumber(cfg.AuctionScanInterval) or 8)
+
+    local query = tostring(cfg.AuctionQuery or ""):match("^%s*(.-)%s*$") or ""
+    if query == "" then return false end
+    local maxPrice = tonumber(cfg.AuctionMaxPrice) or 0
+    if maxPrice <= 0 then return false end
+    local gems = tonumber(d.gems) or 0
+    local keepGems = tonumber(cfg.AuctionKeepGems) or 0
+
+    local m = loadModules()
+    local okB, resB = invokeRF("Auction", "browse", {
+        cat = "all",
+        sort = "low",
+        page = 1,
+        q = query,
+        buy = true,
+    })
+    if not okB or type(resB) ~= "table" or not resB.ok or type(resB.list) ~= "table" then
+        return false
+    end
+
+    local matches = {}
+    for _, item in ipairs(resB.list) do
+        local bo = tonumber(item.bo) or 0
+        local itemName = (m.Auction and type(m.Auction.Name) == "function" and type(item.g) == "table")
+            and tostring(m.Auction.Name(item.g))
+            or query
+        table.insert(matches, { id = item.id, name = itemName, bo = bo, seller = tostring(item.n or "?") })
+
+        if bo > 0 and bo <= maxPrice and not item.mine and not state.snipedListings[item.id] then
+            if (gems - bo) >= keepGems then
+                state.snipedListings[item.id] = true
+                if cfg.AuctionDryRun then
+                    flashAction(string.format("[DryRun] Snipe Hit: %s @ %s Gems", itemName, formatShort(bo)), "snipe", 3.5)
+                else
+                    local okBuy, resBuy = invokeRF("Auction", "buynow", item.id, bo)
+                    if okBuy and type(resBuy) == "table" and resBuy.ok then
+                        flashAction(string.format("SNIPED %s for %s Gems!", itemName, formatShort(bo)), "snipe", 4.5)
+                        if cfg.WebhookEnabled and cfg.WebhookNotifySnipe then
+                            task.spawn(APL.SendWebhook,
+                                "Auction Sniped: " .. itemName,
+                                string.format("Bought **%s** for **%s Gems** (Seller: %s)", itemName, formatCommas(bo), tostring(item.n or "?")),
+                                0x6EE2A8
+                            )
+                        end
+                        state.nextAuctionMailAt = os.clock() + 1.5
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    state.lastAuctionMatches = matches
+    return false
+end
+
+local function stepWebhook(cfg)
+    if not cfg.WebhookEnabled then return end
+    local mins = math.max(5, tonumber(cfg.WebhookIntervalMins) or 30)
+    if state.nextWebhookAt == 0 then
+        state.nextWebhookAt = os.clock() + mins * 60
+        return
+    end
+    if os.clock() < state.nextWebhookAt then return end
+    state.nextWebhookAt = os.clock() + mins * 60
+
+    local snap = APL.GetSnapshot()
+    task.spawn(APL.SendWebhook,
+        "Anime Pixel Legends · Farm Report",
+        string.format("Mode: **%s** · Active Thought: `%s`", tostring(cfg.FarmMode), tostring(snap.thought)),
+        0x9C68FA,
+        {
+            { name = "Gems", value = string.format("💎 %s (+%s/hr)", formatCommas(snap.gems), formatShort(snap.gemsPerHour)), inline = true },
+            { name = "Level & Power", value = string.format("Lv.%d · ⚔️ %s", snap.level, formatShort(snap.power)), inline = true },
+            { name = "Food Buff", value = snap.food.active and string.format("%s (%dm left)", snap.food.name, math.floor(snap.food.leftSec / 60)) or "None", inline = true },
+            { name = "Banner Now", value = string.format("%s (%dm)", snap.featured.name, math.floor(snap.featured.secondsLeft / 60)), inline = true },
+        }
+    )
+end
+
+local function computeBrainSummary(cfg, d)
+    local lvl = tonumber(d.level) or 1
+    local power = APL.GetTeamPower(d)
+    local feat = APL.GetFeaturedInfo()
+    local food = APL.GetFoodStatus(d)
+
+    -- Compute current high-level thought
+    if os.clock() < (state.rateLimitUntil or 0) then
+        state.thought = "Rate-limit cooldown · pausing remotes"
+        state.thoughtKind = "wait"
+    elseif cfg.FarmMode == "Smart" then
+        local tLv = tonumber(cfg.SmartTargetLevel) or 55
+        if lvl < tLv then
+            state.thought = string.format("Smart Farm: Grinding Infinite Lv.%d/%d (Wave %d)", lvl, tLv, tonumber(d.wave) or 0)
+            state.thoughtKind = "farm"
+        else
+            local diffIdx = pickRaidDiffIndex(cfg, power)
+            local diffName = ({ "Normal", "Nightmare", "Abyss" })[diffIdx]
+            state.thought = string.format("Smart Farm: Auto Raid %s (%s) · %s/hr", tostring(cfg.RaidBoss), diffName, formatShort(state.gemsPerHour))
+            state.thoughtKind = "farm"
+        end
+    elseif cfg.FarmMode == "Raid" then
+        local diffIdx = pickRaidDiffIndex(cfg, power)
+        local diffName = ({ "Normal", "Nightmare", "Abyss" })[diffIdx]
+        state.thought = string.format("Farming Raid %s (%s) · Power %s", tostring(cfg.RaidBoss), diffName, formatShort(power))
+        state.thoughtKind = "farm"
+    elseif cfg.FarmMode == "Story" then
+        state.thought = string.format("Farming Story (%s · %s)", tostring(cfg.StoryDiff), tostring(cfg.StoryAutoMode))
+        state.thoughtKind = "farm"
+    elseif cfg.FarmMode == "Infinite" then
+        state.thought = string.format("Grinding Infinite · Wave %d (Best %d)", tonumber(d.wave) or 0, tonumber(d.best) or 0)
+        state.thoughtKind = "farm"
+    else
+        state.thought = "Monitoring codes, banner, food & auction..."
+        state.thoughtKind = "idle"
+    end
+
+    -- Compute crisp Row-2 Next Action summary
+    local parts = {}
+    -- Next level-locked code
+    for _, c in ipairs(APL.CODES) do
+        if not state.redeemedCodes[c.code] and not state.triedCodes[c.code] then
+            if lvl < c.minLevel then
+                table.insert(parts, string.format("CODE %s @ Lv.%d", c.code, c.minLevel))
+            else
+                table.insert(parts, string.format("REDEEM %s NOW", c.code))
+            end
+            break
+        end
+    end
+    -- Food buff status
+    if cfg.AutoFoodBuff then
+        if food.active then
+            table.insert(parts, string.format("FOOD %s %dh%02dm", food.name, math.floor(food.leftSec / 3600), math.floor((food.leftSec % 3600) / 60)))
+        else
+            table.insert(parts, "FOOD None (waiting ingr)")
+        end
+    end
+    -- Banner Sniper
+    if cfg.AutoBannerSniper then
+        local wanted = type(cfg.SniperWanted) == "table" and cfg.SniperWanted or {}
+        local isHit = feat.id and wanted[feat.id] == true
+        table.insert(parts, string.format("BANNER %s%s (%dm)", feat.id or "?", isHit and " [MATCH!]" or "", math.floor(feat.secondsLeft / 60)))
+    end
+    -- Auction Sniper
+    if cfg.AutoAuctionSniper then
+        if lvl < 50 then
+            table.insert(parts, string.format("AH Locked (Lv.%d/50)", lvl))
+        else
+            table.insert(parts, string.format("SNIPE '%s' <=%s", tostring(cfg.AuctionQuery), formatShort(cfg.AuctionMaxPrice)))
+        end
+    end
+    state.nextAction = (#parts > 0) and table.concat(parts, "  │  ") or string.format("Gems/hr: +%s  │  Featured: %s (%dm)", formatShort(state.gemsPerHour), feat.name, math.floor(feat.secondsLeft / 60))
+end
+
+function APL.Step(userCfg)
+    local cfg = userCfg or state.cfg or DEFAULT_CONFIG
+    local d = getData()
+    if not d then
+        state.thought = "Waiting for game data sync..."
+        state.thoughtKind = "wait"
+        return
+    end
+
+    stepBattleSettings(cfg, d)
+    if stepCodes(cfg, d) then return end
+    stepClaims(cfg)
+    stepFood(cfg, d)
+    stepSummonAndSniper(cfg, d)
+    stepUpgrades(cfg, d)
+    stepAuction(cfg, d)
+    stepFarmMode(cfg, d)
+    stepWebhook(cfg)
+    computeBrainSummary(cfg, d)
+end
+
+function APL.SetConfig(userCfg)
+    state.cfg = mergeConfig(userCfg)
+    return state.cfg
+end
+
+function APL.GetConfig()
+    return deepCopy(state.cfg or DEFAULT_CONFIG)
+end
+
+function APL.GetDefaultConfig()
+    return deepCopy(DEFAULT_CONFIG)
+end
+
+function APL.Start(userCfg)
+    APL.Stop()
+    state.cfg = mergeConfig(userCfg)
+    state.running = true
+    state.sessionStartAt = os.clock()
+    state.sessionStartGems = nil
+    state.thought = "Initializing BBP APL Engine..."
+    state.thoughtKind = "wait"
+    pushLog("Engine started")
+
+    if state.cfg.AntiAFK then
+        state.afkConn = LocalPlayer.Idled:Connect(function()
+            pcall(function()
+                VirtualUser:CaptureController()
+                VirtualUser:ClickButton2(Vector2.new())
+            end)
+        end)
+    end
+
+    state.thread = task.spawn(function()
+        while state.running do
+            local activeCfg = state.cfg or DEFAULT_CONFIG
+            local ok, err = pcall(APL.Step, activeCfg)
+            if not ok then
+                warn("[BBP APL]", err)
+            end
+            task.wait(math.max(0.35, tonumber(activeCfg.TickRate) or 1.0))
+        end
+    end)
+    return APL
+end
+
+function APL.Stop()
+    state.running = false
+    state.thought = "Idle"
+    state.thoughtKind = "idle"
+    if state.afkConn then
+        pcall(function() state.afkConn:Disconnect() end)
+        state.afkConn = nil
+    end
+    if state.thread then
+        pcall(task.cancel, state.thread)
+        state.thread = nil
+    end
+end
+
+ENV._APL_ENGINE = APL
+return APL

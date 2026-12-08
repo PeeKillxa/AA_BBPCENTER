@@ -1,0 +1,1368 @@
+--[[
+    APL_UI.luau — BBP Center Dark Control Center for Anime Pixel Legends
+    Standalone dark-neon interface (no external UI libraries).
+    Integrates with APL_Engine.luau via getgenv()._APL_ENGINE.
+    RightControl toggles visibility; UiScale & settings persist in BBP_APL_Config.json.
+]]
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
+local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
+
+local ENV = _G
+do
+    if type(getgenv) == "function" then
+        local ok, g = pcall(getgenv)
+        if ok and type(g) == "table" then ENV = g end
+    end
+end
+
+local UI_THREAD_ID = 8
+local function restoreUiCapability()
+    local sf = (type(setthreadidentity) == "function" and setthreadidentity)
+        or (type(setidentity) == "function" and setidentity)
+        or (type(set_thread_identity) == "function" and set_thread_identity)
+        or (type(syn) == "table" and type(syn.set_thread_identity) == "function" and syn.set_thread_identity)
+        or nil
+    if sf then pcall(sf, UI_THREAD_ID) end
+end
+restoreUiCapability()
+
+-- Game Guard: Anime Pixel Legends only (GameId 10774764208 / PlaceId 127888232241302)
+do
+    local gid = tonumber(game.GameId) or 0
+    local pid = tonumber(game.PlaceId) or 0
+    if gid ~= 10774764208 and pid ~= 127888232241302 then
+        warn(string.format("[BBP APL] Blocked: Not Anime Pixel Legends (GameId=%d, PlaceId=%d).", gid, pid))
+        pcall(function()
+            StarterGui:SetCore("SendNotification", {
+                Title = "BBP Center · Wrong Game",
+                Text = "สคริปต์นี้สำหรับ Anime Pixel Legends เท่านั้น",
+                Duration = 6,
+            })
+        end)
+        return
+    end
+end
+
+if type(ENV._APL_UI_CLEANUP) == "function" then
+    pcall(ENV._APL_UI_CLEANUP)
+end
+
+local APL = ENV._APL_ENGINE
+if type(APL) ~= "table" and type(readfile) == "function" and type(loadstring) == "function" then
+    for _, path in ipairs({ "APL_Engine.luau", "AnimePixelLegends_Hub/APL_Engine.luau" }) do
+        if type(isfile) ~= "function" or isfile(path) then
+            local ok, mod = pcall(function() return loadstring(readfile(path), "@" .. path)() end)
+            if ok and type(mod) == "table" then APL = mod break end
+        end
+    end
+end
+if type(APL) ~= "table" then
+    error("[BBP APL UI] APL_Engine not loaded in getgenv()._APL_ENGINE")
+end
+
+local CONFIG_FILE = "BBP_APL_Config.json"
+local cfg = APL.GetDefaultConfig()
+local meta = { UiScale = 100, AutoStartEngine = true }
+
+local function loadConfig()
+    if type(readfile) ~= "function" then return end
+    if type(isfile) == "function" and not isfile(CONFIG_FILE) then return end
+    local ok, raw = pcall(readfile, CONFIG_FILE)
+    if not ok or type(raw) ~= "string" or #raw < 2 then return end
+    local okD, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not okD or type(dec) ~= "table" then return end
+    if type(dec.cfg) == "table" then
+        for k, v in pairs(dec.cfg) do
+            if cfg[k] ~= nil then cfg[k] = v end
+        end
+    end
+    if type(dec.meta) == "table" then
+        for k, v in pairs(dec.meta) do meta[k] = v end
+    end
+end
+
+local function saveConfig()
+    if type(writefile) ~= "function" then return false end
+    local ok = pcall(function()
+        writefile(CONFIG_FILE, HttpService:JSONEncode({ cfg = cfg, meta = meta }))
+    end)
+    return ok
+end
+
+loadConfig()
+
+-- Palette (matches BBP Center dark-neon)
+local C = {
+    base = Color3.fromRGB(11, 11, 17),
+    card = Color3.fromRGB(19, 19, 29),
+    header = Color3.fromRGB(14, 14, 22),
+    raised = Color3.fromRGB(27, 27, 40),
+    hover = Color3.fromRGB(36, 36, 52),
+    border = Color3.fromRGB(38, 38, 56),
+    pink = Color3.fromRGB(242, 102, 165),
+    purple = Color3.fromRGB(156, 104, 250),
+    cyan = Color3.fromRGB(124, 214, 236),
+    green = Color3.fromRGB(110, 226, 168),
+    gold = Color3.fromRGB(251, 205, 116),
+    red = Color3.fromRGB(227, 90, 104),
+    text = Color3.fromRGB(240, 242, 248),
+    muted = Color3.fromRGB(154, 158, 178),
+    dim = Color3.fromRGB(106, 110, 130),
+}
+local FONT = Enum.Font.GothamMedium
+local BOLD = Enum.Font.GothamBold
+local WIDTH, HEIGHT = 860, 548
+
+local S = {
+    disposed = false,
+    visible = true,
+    currentTab = 1,
+    conns = {},
+    toastUntil = 0,
+    pulseOn = false,
+    repainters = {},
+    windowPos = nil,
+}
+
+local function addConn(sig, fn)
+    local c = sig:Connect(fn)
+    table.insert(S.conns, c)
+    return c
+end
+
+local function fmtCommas(n)
+    local num = math.floor(tonumber(n) or 0)
+    local neg = num < 0
+    local s = tostring(math.abs(num))
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+    return neg and ("-" .. out) or out
+end
+
+local function fmtShort(n)
+    local num = tonumber(n) or 0
+    local abs = math.abs(num)
+    if abs >= 1e9 then return string.format("%.2fB", num / 1e9) end
+    if abs >= 1e6 then return string.format("%.2fM", num / 1e6) end
+    if abs >= 1e3 then return string.format("%.1fk", num / 1e3) end
+    return fmtCommas(num)
+end
+
+local function escRich(s)
+    return tostring(s or ""):gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;")
+end
+
+local function new(cls, props, parent)
+    local inst = Instance.new(cls)
+    for k, v in pairs(props or {}) do inst[k] = v end
+    if parent then inst.Parent = parent end
+    return inst
+end
+
+local function corner(p, r)
+    return new("UICorner", { CornerRadius = UDim.new(0, r or 8) }, p)
+end
+
+local function stroke(p, col, thick, trans)
+    return new("UIStroke", { Color = col or C.border, Thickness = thick or 1, Transparency = trans or 0 }, p)
+end
+
+local function tween(obj, props, dur)
+    if not obj or not obj.Parent then return end
+    pcall(function()
+        TweenService:Create(obj, TweenInfo.new(dur or 0.18, Enum.EasingStyle.Quart, Enum.EasingDirection.Out), props):Play()
+    end)
+end
+
+local function getUiScale()
+    return math.clamp((tonumber(meta.UiScale) or 100) / 100, 0.55, 1.35)
+end
+
+-- Mount ScreenGui
+local guiParent
+if type(gethui) == "function" then
+    local ok, h = pcall(gethui)
+    if ok and typeof(h) == "Instance" then guiParent = h end
+end
+if not guiParent then
+    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok and typeof(cg) == "Instance" then guiParent = cg end
+end
+if not guiParent then guiParent = LocalPlayer:WaitForChild("PlayerGui") end
+local oldGui = guiParent:FindFirstChild("BBP_APL_ControlCenter")
+if oldGui then pcall(function() oldGui:Destroy() end) end
+
+local root = new("ScreenGui", {
+    Name = "BBP_APL_ControlCenter",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    DisplayOrder = 8600,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+})
+if not pcall(function() root.Parent = guiParent end) then
+    root.Parent = LocalPlayer:WaitForChild("PlayerGui")
+end
+
+local main = new("Frame", {
+    Name = "Window",
+    BackgroundColor3 = C.base,
+    BorderSizePixel = 0,
+    AnchorPoint = Vector2.new(0.5, 0.5),
+    Position = UDim2.fromScale(0.5, 0.5),
+    Size = UDim2.fromOffset(WIDTH, HEIGHT),
+    ClipsDescendants = true,
+}, root)
+corner(main, 12)
+stroke(main, C.border)
+local winScale = new("UIScale", { Name = "WindowScale", Scale = getUiScale() }, main)
+
+local pill = new("TextButton", {
+    Name = "OpenPill",
+    BackgroundColor3 = C.purple,
+    BorderSizePixel = 0,
+    Position = UDim2.new(0.5, -72, 0, 12),
+    Size = UDim2.fromOffset(144, 34),
+    Text = "Open BBP APL",
+    TextColor3 = Color3.new(1, 1, 1),
+    TextSize = 12,
+    Font = BOLD,
+    AutoButtonColor = false,
+    Visible = false,
+}, root)
+corner(pill, 10)
+stroke(pill, C.pink, 1, 0.3)
+
+-- Header
+local header = new("Frame", {
+    Name = "Header",
+    BackgroundColor3 = C.header,
+    BorderSizePixel = 0,
+    Size = UDim2.new(1, 0, 0, 52),
+    Active = true,
+}, main)
+new("Frame", {
+    BackgroundColor3 = C.border,
+    BorderSizePixel = 0,
+    Position = UDim2.new(0, 0, 1, -1),
+    Size = UDim2.new(1, 0, 0, 1),
+}, header)
+
+local mono = new("TextLabel", {
+    BackgroundColor3 = Color3.new(1, 1, 1),
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(14, 9),
+    Size = UDim2.fromOffset(34, 34),
+    Text = "BBP",
+    TextColor3 = Color3.new(1, 1, 1),
+    TextSize = 11,
+    Font = BOLD,
+}, header)
+corner(mono, 9)
+new("UIGradient", {
+    Color = ColorSequence.new(C.pink, C.purple),
+    Rotation = 35,
+}, mono)
+
+new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(58, 7),
+    Size = UDim2.fromOffset(220, 20),
+    Text = "Anime Pixel Legends",
+    TextColor3 = C.text,
+    TextSize = 15,
+    Font = BOLD,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, header)
+new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(58, 28),
+    Size = UDim2.fromOffset(220, 16),
+    Text = "BBP Center · v1.0 Hub",
+    TextColor3 = C.dim,
+    TextSize = 10,
+    Font = FONT,
+    TextXAlignment = Enum.TextXAlignment.Left,
+}, header)
+
+local hdrGems = new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.new(1, -280, 0, 8),
+    Size = UDim2.fromOffset(190, 18),
+    Text = "💎 0",
+    TextColor3 = C.cyan,
+    TextSize = 12,
+    Font = BOLD,
+    TextXAlignment = Enum.TextXAlignment.Right,
+}, header)
+local hdrRate = new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.new(1, -280, 0, 26),
+    Size = UDim2.fromOffset(190, 16),
+    Text = "Lv.1 · ⚔️ 0",
+    TextColor3 = C.muted,
+    TextSize = 10,
+    Font = FONT,
+    TextXAlignment = Enum.TextXAlignment.Right,
+}, header)
+
+local hideBtn = new("TextButton", {
+    BackgroundColor3 = C.raised,
+    BorderSizePixel = 0,
+    Position = UDim2.new(1, -40, 0, 11),
+    Size = UDim2.fromOffset(28, 30),
+    Text = "×",
+    TextColor3 = C.muted,
+    TextSize = 17,
+    Font = BOLD,
+    AutoButtonColor = false,
+}, header)
+corner(hideBtn, 8)
+stroke(hideBtn, C.border)
+
+local masterBtn = new("TextButton", {
+    BackgroundColor3 = C.raised,
+    BorderSizePixel = 0,
+    Position = UDim2.new(1, -82, 0, 11),
+    Size = UDim2.fromOffset(36, 30),
+    Text = "OFF",
+    TextColor3 = C.muted,
+    TextSize = 10,
+    Font = BOLD,
+    AutoButtonColor = false,
+}, header)
+corner(masterBtn, 8)
+local masterStroke = stroke(masterBtn, C.border)
+
+-- Draggable header
+do
+    local dragging, dragStart, startPos
+    addConn(header.InputBegan, function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = inp.Position
+            startPos = main.Position
+        end
+    end)
+    addConn(UserInputService.InputChanged, function(inp)
+        if dragging and (inp.UserInputType == Enum.UserInputType.MouseMovement or inp.UserInputType == Enum.UserInputType.Touch) then
+            local d = inp.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+        end
+    end)
+    addConn(UserInputService.InputEnded, function(inp)
+        if inp.UserInputType == Enum.UserInputType.MouseButton1 or inp.UserInputType == Enum.UserInputType.Touch then
+            dragging = false
+        end
+    end)
+end
+
+-- Sidebar + Content + 2-Row Live AI Brain Footer
+local FOOTER_H = 44
+local SIDE_W = 166
+
+local sidebar = new("Frame", {
+    Name = "Sidebar",
+    BackgroundColor3 = C.header,
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(0, 52),
+    Size = UDim2.new(0, SIDE_W, 1, -(52 + FOOTER_H)),
+}, main)
+new("Frame", {
+    BackgroundColor3 = C.border,
+    BorderSizePixel = 0,
+    Position = UDim2.new(1, -1, 0, 0),
+    Size = UDim2.new(0, 1, 1, 0),
+}, sidebar)
+
+local contentArea = new("Frame", {
+    Name = "Content",
+    BackgroundColor3 = C.base,
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(SIDE_W, 52),
+    Size = UDim2.new(1, -SIDE_W, 1, -(52 + FOOTER_H)),
+    ClipsDescendants = true,
+}, main)
+
+local footer = new("Frame", {
+    Name = "Footer",
+    BackgroundColor3 = C.header,
+    BorderSizePixel = 0,
+    AnchorPoint = Vector2.new(0, 1),
+    Position = UDim2.new(0, 0, 1, 0),
+    Size = UDim2.new(1, 0, 0, FOOTER_H),
+}, main)
+new("Frame", {
+    BackgroundColor3 = C.border,
+    BorderSizePixel = 0,
+    Size = UDim2.new(1, 0, 0, 1),
+}, footer)
+local glowLine = new("Frame", {
+    BackgroundColor3 = Color3.new(1, 1, 1),
+    BorderSizePixel = 0,
+    Size = UDim2.new(0.45, 0, 0, 1),
+    BackgroundTransparency = 0.2,
+}, footer)
+new("UIGradient", {
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, C.pink),
+        ColorSequenceKeypoint.new(0.55, C.purple),
+        ColorSequenceKeypoint.new(1, C.cyan),
+    }),
+    Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0),
+        NumberSequenceKeypoint.new(1, 1),
+    }),
+}, glowLine)
+
+local brainChip = new("Frame", {
+    BackgroundColor3 = C.raised,
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(10, 5),
+    Size = UDim2.fromOffset(58, 17),
+}, footer)
+corner(brainChip, 5)
+local brainStroke = stroke(brainChip, C.border, 1, 0.35)
+local brainDot = new("Frame", {
+    BackgroundColor3 = C.dim,
+    BorderSizePixel = 0,
+    Position = UDim2.fromOffset(5, 5),
+    Size = UDim2.fromOffset(6, 6),
+}, brainChip)
+corner(brainDot, 3)
+local brainTag = new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(14, 0),
+    Size = UDim2.new(1, -16, 1, 0),
+    Text = "IDLE",
+    TextColor3 = C.muted,
+    TextSize = 9,
+    Font = BOLD,
+}, brainChip)
+
+local footerThought = new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(74, 4),
+    Size = UDim2.new(1, -210, 0, 18),
+    Text = "Standing by",
+    TextColor3 = C.text,
+    TextSize = 11,
+    Font = FONT,
+    RichText = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+}, footer)
+
+local footerStatus = new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.new(1, -132, 0, 4),
+    Size = UDim2.fromOffset(122, 18),
+    Text = "Idle",
+    TextColor3 = C.muted,
+    TextSize = 11,
+    Font = BOLD,
+    TextXAlignment = Enum.TextXAlignment.Right,
+}, footer)
+
+local footerQueue = new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.fromOffset(12, 23),
+    Size = UDim2.new(1, -140, 0, 17),
+    Text = "<font color=\"#6A6E82\">All engines standby · Click ON to run</font>",
+    TextColor3 = C.muted,
+    TextSize = 11,
+    Font = FONT,
+    RichText = true,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    TextTruncate = Enum.TextTruncate.AtEnd,
+}, footer)
+
+new("TextLabel", {
+    BackgroundTransparency = 1,
+    Position = UDim2.new(1, -124, 0, 23),
+    Size = UDim2.fromOffset(114, 17),
+    Text = "RightControl · Hide",
+    TextColor3 = C.dim,
+    TextSize = 10,
+    Font = FONT,
+    TextXAlignment = Enum.TextXAlignment.Right,
+}, footer)
+
+local function setBrainChip(tag, col)
+    brainTag.Text = tag
+    brainTag.TextColor3 = col
+    brainDot.BackgroundColor3 = col
+    brainStroke.Color = col
+end
+
+local function showToast(msg)
+    S.toastUntil = os.clock() + 2.2
+    setBrainChip("SYNC", C.pink)
+    footerThought.Text = "<font color=\"#F0F2F8\">" .. escRich(msg) .. "</font>"
+end
+
+local function commitConfig(msg)
+    APL.SetConfig(cfg)
+    saveConfig()
+    if msg then showToast(msg) end
+end
+
+-- Visibility toggle (preserves getUiScale()!)
+local function setVisible(v)
+    S.visible = v == true
+    winScale.Scale = getUiScale()
+    main.Visible = S.visible
+    pill.Visible = not S.visible
+end
+
+addConn(hideBtn.MouseButton1Click, function() setVisible(false) end)
+addConn(pill.MouseButton1Click, function() setVisible(true) end)
+addConn(UserInputService.InputBegan, function(inp, gpe)
+    if not gpe and inp.KeyCode == Enum.KeyCode.RightControl then
+        setVisible(not S.visible)
+    end
+end)
+
+local function syncMasterButton()
+    local on = APL.GetSnapshot().running
+    masterBtn.Text = on and "ON" or "OFF"
+    masterBtn.BackgroundColor3 = on and Color3.fromRGB(24, 52, 42) or C.raised
+    masterBtn.TextColor3 = on and C.green or C.muted
+    masterStroke.Color = on and C.green or C.border
+end
+
+addConn(masterBtn.MouseButton1Click, function()
+    if APL.GetSnapshot().running then
+        APL.Stop()
+        showToast("Engine stopped")
+    else
+        APL.Start(cfg)
+        showToast("Engine started!")
+    end
+    syncMasterButton()
+end)
+
+-- ============================================================================
+-- COMPONENT BUILDERS
+-- ============================================================================
+local TAB_NAMES = {
+    "Farm & Modes",
+    "Codes & Claims",
+    "Banner Sniper",
+    "Food & Upgrades",
+    "Auction Sniper",
+    "Webhook & Config",
+}
+local tabBtns = {}
+local tabPages = {}
+
+local function selectTab(idx)
+    S.currentTab = idx
+    for i, b in ipairs(tabBtns) do
+        local act = (i == idx)
+        b.BackgroundColor3 = act and Color3.fromRGB(32, 24, 46) or Color3.new(0, 0, 0)
+        b.BackgroundTransparency = act and 0 or 1
+        b.TextColor3 = act and C.text or C.muted
+    end
+    for i, p in ipairs(tabPages) do
+        p.Visible = (i == idx)
+    end
+end
+
+for i, title in ipairs(TAB_NAMES) do
+    local b = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(32, 24, 46),
+        BackgroundTransparency = (i == 1) and 0 or 1,
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(8, 10 + (i - 1) * 38),
+        Size = UDim2.new(1, -16, 0, 32),
+        Text = "  " .. title,
+        TextColor3 = (i == 1) and C.text or C.muted,
+        TextSize = 12,
+        Font = BOLD,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        AutoButtonColor = false,
+    }, sidebar)
+    corner(b, 8)
+    addConn(b.MouseButton1Click, function() selectTab(i) end)
+    tabBtns[i] = b
+
+    local scroll = new("ScrollingFrame", {
+        Name = "Page_" .. i,
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(10, 8),
+        Size = UDim2.new(1, -20, 1, -16),
+        ScrollBarThickness = 3,
+        ScrollBarImageColor3 = C.dim,
+        CanvasSize = UDim2.fromOffset(0, 0),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        Visible = (i == 1),
+    }, contentArea)
+    new("UIListLayout", {
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 8),
+    }, scroll)
+    tabPages[i] = scroll
+end
+
+local function makeCard(parent, title, accentCol)
+    local card = new("Frame", {
+        BackgroundColor3 = C.card,
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, -4, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, parent)
+    corner(card, 10)
+    stroke(card, C.border)
+    new("UIPadding", {
+        PaddingTop = UDim.new(0, 10),
+        PaddingBottom = UDim.new(0, 10),
+        PaddingLeft = UDim.new(0, 12),
+        PaddingRight = UDim.new(0, 12),
+    }, card)
+    new("UIListLayout", {
+        SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 7),
+    }, card)
+    if title then
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Size = UDim2.new(1, 0, 0, 18),
+            Text = title,
+            TextColor3 = accentCol or C.pink,
+            TextSize = 12,
+            Font = BOLD,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, card)
+    end
+    return card
+end
+
+local function addToggle(parent, labelText, subText, getFn, setFn)
+    local row = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, subText and 34 or 24),
+    }, parent)
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Position = UDim2.fromOffset(0, 1),
+        Size = UDim2.new(1, -56, 0, 18),
+        Text = labelText,
+        TextColor3 = C.text,
+        TextSize = 12,
+        Font = FONT,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    if subText then
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(0, 18),
+            Size = UDim2.new(1, -56, 0, 14),
+            Text = subText,
+            TextColor3 = C.dim,
+            TextSize = 10,
+            Font = FONT,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, row)
+    end
+    local track = new("TextButton", {
+        BackgroundColor3 = C.raised,
+        BorderSizePixel = 0,
+        Position = UDim2.new(1, -44, 0.5, -11),
+        Size = UDim2.fromOffset(44, 22),
+        Text = "",
+        AutoButtonColor = false,
+    }, row)
+    corner(track, 11)
+    local knob = new("Frame", {
+        BackgroundColor3 = Color3.new(1, 1, 1),
+        BorderSizePixel = 0,
+        Position = UDim2.fromOffset(3, 3),
+        Size = UDim2.fromOffset(16, 16),
+    }, track)
+    corner(knob, 8)
+
+    local function paint()
+        local on = getFn() == true
+        tween(track, { BackgroundColor3 = on and C.pink or C.raised }, 0.14)
+        tween(knob, { Position = on and UDim2.fromOffset(25, 3) or UDim2.fromOffset(3, 3) }, 0.14)
+    end
+    paint()
+    table.insert(S.repainters, paint)
+    addConn(track.MouseButton1Click, function()
+        setFn(not (getFn() == true))
+        paint()
+    end)
+    return row
+end
+
+local function addChoiceRow(parent, labelText, options, getFn, setFn)
+    local box = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, parent)
+    new("UIListLayout", { SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 5) }, box)
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 16),
+        Text = labelText,
+        TextColor3 = C.muted,
+        TextSize = 11,
+        Font = BOLD,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, box)
+    local wrap = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, box)
+    new("UIGridLayout", {
+        CellPadding = UDim2.fromOffset(6, 6),
+        CellSize = UDim2.fromOffset(math.max(94, math.floor(620 / math.min(5, #options)) - 6), 26),
+    }, wrap)
+
+    local btns = {}
+    local function paint()
+        local cur = getFn()
+        for _, item in ipairs(btns) do
+            local sel = (item.val == cur)
+            item.btn.BackgroundColor3 = sel and Color3.fromRGB(48, 28, 62) or C.raised
+            item.btn.TextColor3 = sel and C.pink or C.muted
+            item.st.Color = sel and C.pink or C.border
+        end
+    end
+    for _, opt in ipairs(options) do
+        local val = type(opt) == "table" and opt.value or opt
+        local txt = type(opt) == "table" and opt.label or tostring(opt)
+        local b = new("TextButton", {
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Text = txt,
+            TextColor3 = C.muted,
+            TextSize = 11,
+            Font = BOLD,
+            AutoButtonColor = false,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, wrap)
+        corner(b, 7)
+        local st = stroke(b, C.border)
+        table.insert(btns, { btn = b, st = st, val = val })
+        addConn(b.MouseButton1Click, function()
+            setFn(val)
+            paint()
+        end)
+    end
+    paint()
+    table.insert(S.repainters, paint)
+    return box
+end
+
+local function addInputRow(parent, labelText, placeholder, getFn, setFn, isNumber)
+    local row = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 28),
+    }, parent)
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(0.42, 0, 1, 0),
+        Text = labelText,
+        TextColor3 = C.text,
+        TextSize = 12,
+        Font = FONT,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    local tb = new("TextBox", {
+        BackgroundColor3 = C.raised,
+        BorderSizePixel = 0,
+        Position = UDim2.new(0.44, 0, 0, 1),
+        Size = UDim2.new(0.56, 0, 0, 26),
+        Text = tostring(getFn() or ""),
+        PlaceholderText = placeholder or "",
+        PlaceholderColor3 = C.dim,
+        TextColor3 = C.text,
+        TextSize = 11,
+        Font = FONT,
+        ClearTextOnFocus = false,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, row)
+    corner(tb, 7)
+    stroke(tb, C.border)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 8), PaddingRight = UDim.new(0, 8) }, tb)
+    addConn(tb.FocusLost, function()
+        if isNumber then
+            local n = tonumber((tb.Text:gsub(",", "")))
+            if n then setFn(n) end
+            tb.Text = tostring(getFn())
+        else
+            setFn(tb.Text)
+        end
+    end)
+    table.insert(S.repainters, function()
+        if not tb:IsFocused() then tb.Text = tostring(getFn() or "") end
+    end)
+    return tb
+end
+
+local function addActionButton(parent, text, col, onClick)
+    local b = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(28, 24, 42),
+        BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 30),
+        Text = text,
+        TextColor3 = col or C.text,
+        TextSize = 12,
+        Font = BOLD,
+        AutoButtonColor = false,
+    }, parent)
+    corner(b, 8)
+    stroke(b, col or C.purple, 1, 0.35)
+    addConn(b.MouseButton1Click, onClick)
+    return b
+end
+
+-- ============================================================================
+-- TAB 1: FARM & DASHBOARD
+-- ============================================================================
+local statGemsLbl, statPowerLbl, statFoodLbl, statFeatLbl
+do
+    local p = tabPages[1]
+    local grid = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -4, 0, 62),
+    }, p)
+    new("UIGridLayout", {
+        CellPadding = UDim2.fromOffset(8, 8),
+        CellSize = UDim2.new(0.25, -6, 0, 60),
+    }, grid)
+
+    local function makeStatTile(title, col)
+        local f = new("Frame", { BackgroundColor3 = C.card, BorderSizePixel = 0 }, grid)
+        corner(f, 9)
+        stroke(f, C.border)
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(10, 7),
+            Size = UDim2.new(1, -20, 0, 14),
+            Text = title,
+            TextColor3 = C.dim,
+            TextSize = 10,
+            Font = BOLD,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, f)
+        local val = new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(10, 24),
+            Size = UDim2.new(1, -20, 0, 28),
+            Text = "—",
+            TextColor3 = col,
+            TextSize = 12,
+            Font = BOLD,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextWrapped = true,
+        }, f)
+        return val
+    end
+    statGemsLbl  = makeStatTile("GEMS & RATE", C.cyan)
+    statPowerLbl = makeStatTile("LEVEL & POWER", C.gold)
+    statFoodLbl  = makeStatTile("FOOD BUFF (5H)", C.green)
+    statFeatLbl  = makeStatTile("20M FEATURED", C.pink)
+
+    local cMode = makeCard(p, "SMART FARM & AUTO MODE", C.pink)
+    addChoiceRow(cMode, "Active Farm Mode", {
+        { value = "Off",      label = "Off" },
+        { value = "Smart",    label = "Smart (Lv→Raid)" },
+        { value = "Raid",     label = "Auto Raid" },
+        { value = "Story",    label = "Auto Story" },
+        { value = "Infinite", label = "Infinite" },
+    }, function() return cfg.FarmMode end, function(v) cfg.FarmMode = v; commitConfig("Farm Mode: " .. v) end)
+
+    addInputRow(cMode, "Smart Mode Target Level", "55", function() return cfg.SmartTargetLevel end, function(n)
+        cfg.SmartTargetLevel = math.clamp(math.floor(n), 1, 200)
+        commitConfig("Smart target Lv." .. cfg.SmartTargetLevel)
+    end, true)
+
+    local cRaid = makeCard(p, "RAID BOSS CONFIGURATION (GEM FARM)", C.purple)
+    local bossOpts = {}
+    for _, b in ipairs(APL.RAID_BOSS_LIST) do
+        table.insert(bossOpts, { value = b.key, label = b.name:match("^[^(]+"):gsub("%s+$", "") })
+    end
+    addChoiceRow(cRaid, "Target Raid Boss (Gun Devil = best gem farm)", bossOpts,
+        function() return cfg.RaidBoss end, function(v) cfg.RaidBoss = v; commitConfig("Raid Boss: " .. v) end)
+    addChoiceRow(cRaid, "Raid Difficulty (Auto picks by Team Power)", { "Auto", "Normal", "Nightmare", "Abyss" },
+        function() return cfg.RaidDiff end, function(v) cfg.RaidDiff = v; commitConfig("Raid Diff: " .. v) end)
+
+    local cQol = makeCard(p, "STORY & BATTLE QOL", C.cyan)
+    addChoiceRow(cQol, "Story Difficulty", { "Normal", "Hard", "Nightmare", "Abyss" },
+        function() return cfg.StoryDiff end, function(v) cfg.StoryDiff = v; commitConfig("Story Diff: " .. v) end)
+    addToggle(cQol, "Auto World Boss", "Automatically joins World Boss fight when active",
+        function() return cfg.AutoWorldBoss end, function(v) cfg.AutoWorldBoss = v; commitConfig("Auto World Boss") end)
+    addToggle(cQol, "Auto Battle Ultimates & Items", "Keeps native in-game Auto Ultimates enabled",
+        function() return cfg.AutoBattleOn end, function(v) cfg.AutoBattleOn = v; commitConfig("Auto Battle") end)
+    addToggle(cQol, "Auto Max Speed (2x / 3x)", "Locks battle speed to highest owned multiplier",
+        function() return cfg.AutoMaxSpeed end, function(v) cfg.AutoMaxSpeed = v; commitConfig("Auto Max Speed") end)
+    addToggle(cQol, "Anti-AFK Protection", "Prevents 20-minute Roblox idle disconnect",
+        function() return cfg.AntiAFK end, function(v) cfg.AntiAFK = v; commitConfig("Anti-AFK") end)
+end
+
+-- ============================================================================
+-- TAB 2: CODES & CLAIMS
+-- ============================================================================
+local codeBadgeRefs = {}
+do
+    local p = tabPages[2]
+    local c1 = makeCard(p, "AUTO LEVEL-GATED CODES (1,600,000 GEMS TOTAL)", C.green)
+    addToggle(c1, "Auto Redeem Codes on Level Unlock", "Automatically claims codes as soon as your level qualifies",
+        function() return cfg.AutoRedeemCodes end, function(v) cfg.AutoRedeemCodes = v; commitConfig("Auto Codes") end)
+    addActionButton(c1, "Redeem All Unlocked Codes Now", C.green, function()
+        task.spawn(function()
+            local snap = APL.GetSnapshot()
+            local redeemed = 0
+            for _, entry in ipairs(APL.CODES) do
+                if snap.level >= entry.minLevel and not snap.redeemedCodes[entry.code] then
+                    local ok = APL.RedeemCodeNow(entry.code)
+                    if ok then redeemed += 1 end
+                    task.wait(0.45)
+                end
+            end
+            showToast("Code sweep done (" .. redeemed .. " newly claimed)")
+        end)
+    end)
+
+    for _, entry in ipairs(APL.CODES) do
+        local row = new("Frame", {
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Size = UDim2.new(1, 0, 0, 30),
+        }, c1)
+        corner(row, 7)
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(10, 0),
+            Size = UDim2.fromOffset(92, 30),
+            Text = entry.code,
+            TextColor3 = C.text,
+            TextSize = 12,
+            Font = BOLD,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, row)
+        new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(104, 0),
+            Size = UDim2.new(1, -210, 1, 0),
+            Text = string.format("Lv.%d+  ·  💎 %s  ·  Ore %s  ·  Crest %d",
+                entry.minLevel, fmtShort(entry.gems), fmtShort(entry.ore), entry.crest),
+            TextColor3 = C.muted,
+            TextSize = 11,
+            Font = FONT,
+            TextXAlignment = Enum.TextXAlignment.Left,
+        }, row)
+        local pillLbl = new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.new(1, -96, 0, 0),
+            Size = UDim2.fromOffset(86, 30),
+            Text = "CHECK",
+            TextColor3 = C.dim,
+            TextSize = 10,
+            Font = BOLD,
+            TextXAlignment = Enum.TextXAlignment.Right,
+        }, row)
+        codeBadgeRefs[entry.code] = { lbl = pillLbl, minLevel = entry.minLevel }
+    end
+
+    local c2 = makeCard(p, "AUTO REWARDS & CLAIMS", C.cyan)
+    addToggle(c2, "Auto Claim Missions & Milestones", "Periodically invokes Claim('all') + Claim('bonus')",
+        function() return cfg.AutoClaimAll end, function(v) cfg.AutoClaimAll = v; commitConfig("Auto Claim All") end)
+    addToggle(c2, "Auto Claim Daily Login", "Automatically claims daily reward",
+        function() return cfg.AutoClaimDaily end, function(v) cfg.AutoClaimDaily = v; commitConfig("Auto Claim Daily") end)
+    addToggle(c2, "Auto Claim Offline Rewards", "Claims offline AFK earnings automatically",
+        function() return cfg.AutoClaimOffline end, function(v) cfg.AutoClaimOffline = v; commitConfig("Auto Claim Offline") end)
+    addToggle(c2, "Auto Claim Auction Mail", "Auto-reclaims won items & refunded outbid gems (Lv.50+)",
+        function() return cfg.AutoClaimAuctionMail end, function(v) cfg.AutoClaimAuctionMail = v; commitConfig("Auto Auction Mail") end)
+    addActionButton(c2, "Claim All Rewards Now", C.cyan, function()
+        task.spawn(function()
+            local n = APL.ClaimAllNow()
+            showToast("Claim sweep done (" .. n .. " claimed)")
+        end)
+    end)
+end
+
+-- ============================================================================
+-- TAB 3: 20-MIN BANNER SNIPER
+-- ============================================================================
+local bannerNowLbl
+do
+    local p = tabPages[3]
+    local cTop = makeCard(p, "LIVE 20-MINUTE STANDARD ROTATION", C.pink)
+    bannerNowLbl = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 24),
+        Text = "Featured Now: Scanning...",
+        TextColor3 = C.gold,
+        TextSize = 13,
+        Font = BOLD,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, cTop)
+
+    addToggle(cTop, "Auto Free 10x Summon", "Claims free 10x summon as soon as cooldown resets",
+        function() return cfg.AutoFreeSummon end, function(v) cfg.AutoFreeSummon = v; commitConfig("Auto Free Summon") end)
+    addToggle(cTop, "Enable Banner Sniper", "Auto-pulls ONLY when a selected Wanted Mythic is live!",
+        function() return cfg.AutoBannerSniper end, function(v) cfg.AutoBannerSniper = v; commitConfig("Banner Sniper") end)
+    addChoiceRow(cTop, "Banner Target", { "Standard", "Event" },
+        function() return cfg.SniperBannerMode end, function(v) cfg.SniperBannerMode = v; commitConfig("Banner Mode: " .. v) end)
+    addChoiceRow(cTop, "Summon Luck Tier", {
+        { value = "normal",  label = "Normal (1k)" },
+        { value = "gold",    label = "Gold (1.5k)" },
+        { value = "diamond", label = "Diamond (7.5k)" },
+    }, function() return cfg.SniperTier end, function(v) cfg.SniperTier = v; commitConfig("Summon Tier: " .. v) end)
+    addInputRow(cTop, "Keep Minimum Gems", "50000", function() return cfg.SniperKeepGems end, function(n)
+        cfg.SniperKeepGems = math.max(0, math.floor(n))
+        commitConfig("Keep Gems: " .. fmtShort(cfg.SniperKeepGems))
+    end, true)
+    addToggle(cTop, "Stop Pulling Once Owned", "Stops sniping that unit once you own at least 1 copy",
+        function() return cfg.SniperStopOwned end, function(v) cfg.SniperStopOwned = v; commitConfig("Stop Owned") end)
+
+    local cPool = makeCard(p, "WANTED FEATURED MYTHICS (STANDARD 20-MIN POOL)", C.purple)
+    local grid = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, cPool)
+    new("UIGridLayout", {
+        CellPadding = UDim2.fromOffset(6, 6),
+        CellSize = UDim2.new(0.5, -4, 0, 28),
+    }, grid)
+
+    local orderedKeys = { "tempest", "flamemask", "knight", "overseer", "pride", "sorcerer", "herohunter", "shadow", "firefoot", "ashknight", "elias" }
+    for _, key in ipairs(orderedKeys) do
+        local b = new("TextButton", {
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Text = "  " .. (APL.FEATURED_LABELS[key] or key),
+            TextColor3 = C.muted,
+            TextSize = 11,
+            Font = BOLD,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            AutoButtonColor = false,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, grid)
+        corner(b, 7)
+        local st = stroke(b, C.border)
+        local function paint()
+            local sel = type(cfg.SniperWanted) == "table" and cfg.SniperWanted[key] == true
+            b.BackgroundColor3 = sel and Color3.fromRGB(48, 28, 62) or C.raised
+            b.TextColor3 = sel and C.pink or C.muted
+            st.Color = sel and C.pink or C.border
+        end
+        paint()
+        table.insert(S.repainters, paint)
+        addConn(b.MouseButton1Click, function()
+            if type(cfg.SniperWanted) ~= "table" then cfg.SniperWanted = {} end
+            cfg.SniperWanted[key] = not (cfg.SniperWanted[key] == true)
+            paint()
+            commitConfig("Updated Wanted Mythics")
+        end)
+    end
+end
+
+-- ============================================================================
+-- TAB 4: FOOD (5H BUFF) & UPGRADES
+-- ============================================================================
+local foodInfoLbl
+do
+    local p = tabPages[4]
+    local cFood = makeCard(p, "AUTO COOKING & 5-HOUR GEM FOOD MAINTAINER", C.green)
+    foodInfoLbl = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 34),
+        Text = "Loading kitchen inventory...",
+        TextColor3 = C.text,
+        TextSize = 11,
+        Font = FONT,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, cFood)
+    addToggle(cFood, "Auto Cook & Maintain 5h Gem Food Buff", "Cooks Taiyaki (+10% Gems) / Cosmic Parfait (+25% Gems) & keeps buff topped up",
+        function() return cfg.AutoFoodBuff end, function(v) cfg.AutoFoodBuff = v; commitConfig("Auto Food Buff") end)
+    addChoiceRow(cFood, "Target Gem Food", {
+        { value = "AutoGem", label = "Auto Best (+25% / +10%)" },
+        { value = "parfait", label = "Cosmic Parfait (+25%)" },
+        { value = "taiyaki", label = "Taiyaki Fish (+10%)" },
+    }, function() return cfg.FoodTarget end, function(v) cfg.FoodTarget = v; commitConfig("Food: " .. v) end)
+    addInputRow(cFood, "Refill When Below (mins)", "240", function() return cfg.FoodRefillBelowMins end, function(n)
+        cfg.FoodRefillBelowMins = math.clamp(math.floor(n), 15, 290)
+        commitConfig("Food refill < " .. cfg.FoodRefillBelowMins .. "m")
+    end, true)
+
+    local cUpg = makeCard(p, "AUTO TEAM LEVEL, AWAKEN & GEAR UPGRADE", C.gold)
+    addToggle(cUpg, "Auto Level Active Team (EXP Scrolls)", "Automatically feeds EXP Scrolls to your 4 active squad heroes up to cap",
+        function() return cfg.AutoLevelTeam end, function(v) cfg.AutoLevelTeam = v; commitConfig("Auto Level Team") end)
+    addToggle(cUpg, "Auto Awaken Lv.60 Heroes", "Auto-triggers Awaken (Evolve) once an active hero reaches Lv.60",
+        function() return cfg.AutoAwakenTeam end, function(v) cfg.AutoAwakenTeam = v; commitConfig("Auto Awaken") end)
+    addToggle(cUpg, "Auto Upgrade Equipped Gear (+1 → +5)", "Upgrades equipped gear on active team using Gems (above Keep Gems)",
+        function() return cfg.AutoUpgradeEquippedGear end, function(v) cfg.AutoUpgradeEquippedGear = v; commitConfig("Auto Gear +5") end)
+    addInputRow(cUpg, "Keep Gems Floor (Gear)", "100000", function() return cfg.GearUpgradeKeepGems end, function(n)
+        cfg.GearUpgradeKeepGems = math.max(0, math.floor(n))
+        commitConfig("Gear Keep Gems updated")
+    end, true)
+end
+
+-- ============================================================================
+-- TAB 5: AUCTION HOUSE SNIPER (LV.50+)
+-- ============================================================================
+local ahResultsLbl
+do
+    local p = tabPages[5]
+    local cAh = makeCard(p, "AUCTION HOUSE BUY-NOW SNIPER (UNLOCKS AT LV.50)", C.gold)
+    addToggle(cAh, "Enable Auction House Sniper", "Scans Auction House & auto-buys matching listings at or below Max Price",
+        function() return cfg.AutoAuctionSniper end, function(v) cfg.AutoAuctionSniper = v; commitConfig("Auction Sniper") end)
+    addToggle(cAh, "Dry-Run Mode (Alert Only · Don't Spend Gems)", "Test your query & price threshold safely before live sniping",
+        function() return cfg.AuctionDryRun end, function(v) cfg.AuctionDryRun = v; commitConfig("Auction DryRun") end)
+
+    local qBox = addInputRow(cAh, "Search Query", "3x Speed", function() return cfg.AuctionQuery end, function(s)
+        cfg.AuctionQuery = s; commitConfig("Auction Query: " .. s)
+    end, false)
+    local pBox = addInputRow(cAh, "Max Buy-Now Price (Gems)", "2000000", function() return cfg.AuctionMaxPrice end, function(n)
+        cfg.AuctionMaxPrice = math.max(0, math.floor(n)); commitConfig("Max Price: " .. fmtShort(cfg.AuctionMaxPrice))
+    end, true)
+    addInputRow(cAh, "Keep Minimum Gems", "100000", function() return cfg.AuctionKeepGems end, function(n)
+        cfg.AuctionKeepGems = math.max(0, math.floor(n)); commitConfig("AH Keep Gems updated")
+    end, true)
+    addInputRow(cAh, "Scan Interval (seconds)", "8", function() return cfg.AuctionScanInterval end, function(n)
+        cfg.AuctionScanInterval = math.clamp(math.floor(n), 5, 120); commitConfig("Scan every " .. cfg.AuctionScanInterval .. "s")
+    end, true)
+
+    local cPre = makeCard(p, "QUICK SNIPE PRESETS (GAMEPASSES, SECRETS & PETS)", C.purple)
+    local grid = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, cPre)
+    new("UIGridLayout", {
+        CellPadding = UDim2.fromOffset(6, 6),
+        CellSize = UDim2.new(0.333, -5, 0, 28),
+    }, grid)
+    for _, pre in ipairs(APL.AUCTION_PRESETS) do
+        local b = new("TextButton", {
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Text = pre.label,
+            TextColor3 = C.text,
+            TextSize = 10,
+            Font = BOLD,
+            AutoButtonColor = false,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+        }, grid)
+        corner(b, 7)
+        stroke(b, C.border)
+        addConn(b.MouseButton1Click, function()
+            cfg.AuctionQuery = pre.query
+            cfg.AuctionMaxPrice = pre.defaultMax
+            qBox.Text = pre.query
+            pBox.Text = tostring(pre.defaultMax)
+            commitConfig("Preset: " .. pre.query .. " <= " .. fmtShort(pre.defaultMax))
+        end)
+    end
+
+    local cRes = makeCard(p, "LATEST AUCTION SCAN RESULTS", C.cyan)
+    ahResultsLbl = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 90),
+        Text = "Enable Auction Sniper (Lv.50+) to view live lowest Buy-Now prices...",
+        TextColor3 = C.muted,
+        TextSize = 11,
+        Font = FONT,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+    }, cRes)
+end
+
+-- ============================================================================
+-- TAB 6: WEBHOOK, SCALE & LOGS
+-- ============================================================================
+local logLbl
+do
+    local p = tabPages[6]
+    local cWh = makeCard(p, "DISCORD WEBHOOK TELEMETRY", C.purple)
+    addToggle(cWh, "Enable Discord Webhook", "Sends periodic Gems/hr reports + instant Snipe & Code alerts",
+        function() return cfg.WebhookEnabled end, function(v) cfg.WebhookEnabled = v; commitConfig("Webhook toggled") end)
+    addInputRow(cWh, "Webhook URL", "https://discord.com/api/webhooks/...",
+        function() return cfg.WebhookUrl end, function(s) cfg.WebhookUrl = s; commitConfig("Webhook URL saved") end, false)
+    addInputRow(cWh, "Report Interval (minutes)", "30", function() return cfg.WebhookIntervalMins end, function(n)
+        cfg.WebhookIntervalMins = math.clamp(math.floor(n), 5, 240); commitConfig("Webhook interval updated")
+    end, true)
+    addActionButton(cWh, "Send Test Webhook Now", C.purple, function()
+        task.spawn(function()
+            local snap = APL.GetSnapshot()
+            local ok, code = APL.SendWebhook("BBP Center · Test Connected!",
+                string.format("Player: **%s** · Lv.%d · 💎 %s · ⚔️ %s", LocalPlayer.Name, snap.level, fmtCommas(snap.gems), fmtShort(snap.power)),
+                0xF266A5)
+            showToast(ok and "Webhook sent OK!" or ("Webhook error: " .. tostring(code)))
+        end)
+    end)
+
+    local cUi = makeCard(p, "UI SCALE & PROFILE", C.cyan)
+    addChoiceRow(cUi, "UI Scale (Saved Automatically)", {
+        { value = 70,  label = "70%" },
+        { value = 85,  label = "85%" },
+        { value = 100, label = "100%" },
+        { value = 115, label = "115%" },
+    }, function() return meta.UiScale end, function(v)
+        meta.UiScale = v
+        winScale.Scale = getUiScale()
+        saveConfig()
+        showToast("UI Scale: " .. v .. "%")
+    end)
+    addActionButton(cUi, "Save Config Now", C.green, function()
+        commitConfig("Config saved to " .. CONFIG_FILE)
+    end)
+
+    local cLog = makeCard(p, "LIVE ACTIVITY LOG", C.muted)
+    logLbl = new("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 110),
+        Text = "Ready.",
+        TextColor3 = C.muted,
+        TextSize = 10,
+        Font = FONT,
+        TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        TextYAlignment = Enum.TextYAlignment.Top,
+    }, cLog)
+end
+
+-- ============================================================================
+-- LIVE 0.5S REFRESH LOOP
+-- ============================================================================
+local KIND_STYLE = {
+    farm    = { tag = "FARM",   col = C.pink,   hex = "#F266A5" },
+    code    = { tag = "CODE",   col = C.green,  hex = "#6EE2A8" },
+    claim   = { tag = "CLAIM",  col = C.cyan,   hex = "#7CD6EC" },
+    food    = { tag = "FOOD",   col = C.green,  hex = "#6EE2A8" },
+    summon  = { tag = "ROLL",   col = C.purple, hex = "#9C68FA" },
+    snipe   = { tag = "SNIPE",  col = C.gold,   hex = "#FBCD74" },
+    upgrade = { tag = "UPG",    col = C.cyan,   hex = "#7CD6EC" },
+    wait    = { tag = "WAIT",   col = C.gold,   hex = "#FBCD74" },
+    idle    = { tag = "IDLE",   col = C.dim,    hex = "#9A9EB2" },
+}
+
+local function refreshUI()
+    if S.disposed then return end
+    restoreUiCapability()
+    local snap = APL.GetSnapshot()
+    syncMasterButton()
+
+    hdrGems.Text = string.format("💎 %s  (+%s/hr)", fmtCommas(snap.gems), fmtShort(snap.gemsPerHour))
+    hdrRate.Text = string.format("Lv.%d  ·  ⚔️ %s  ·  Wave %d", snap.level, fmtShort(snap.power), snap.wave)
+
+    statGemsLbl.Text  = string.format("%s\n+%s / hr", fmtShort(snap.gems), fmtShort(snap.gemsPerHour))
+    statPowerLbl.Text = string.format("Lv.%d\n⚔️ %s", snap.level, fmtShort(snap.power))
+    if snap.food.active then
+        statFoodLbl.Text = string.format("%s\n%dh %02dm left", snap.food.name, math.floor(snap.food.leftSec / 3600), math.floor((snap.food.leftSec % 3600) / 60))
+    else
+        statFoodLbl.Text = "None\n(No buff)"
+    end
+    statFeatLbl.Text = string.format("%s\n%dm %02ds left", snap.featured.name, math.floor(snap.featured.secondsLeft / 60), snap.featured.secondsLeft % 60)
+
+    if bannerNowLbl then
+        bannerNowLbl.Text = string.format("Live Now: %s  (%02d:%02d left)",
+            snap.featured.label, math.floor(snap.featured.secondsLeft / 60), snap.featured.secondsLeft % 60)
+    end
+    if foodInfoLbl then
+        foodInfoLbl.Text = string.format(
+            "Active: %s (%dh %02dm)   |   Taiyaki (+10%%): %d bag · %d cookable   |   Parfait (+25%%): %d bag · %d cookable",
+            snap.food.name, math.floor(snap.food.leftSec / 3600), math.floor((snap.food.leftSec % 3600) / 60),
+            snap.food.taiyakiHave, snap.food.taiyakiCook, snap.food.parfaitHave, snap.food.parfaitCook
+        )
+    end
+
+    for codeStr, ref in pairs(codeBadgeRefs) do
+        if snap.redeemedCodes[codeStr] then
+            ref.lbl.Text = "✓ CLAIMED"
+            ref.lbl.TextColor3 = C.green
+        elseif snap.triedCodes[codeStr] then
+            ref.lbl.Text = "USED"
+            ref.lbl.TextColor3 = C.dim
+        elseif snap.level >= ref.minLevel then
+            ref.lbl.Text = "READY!"
+            ref.lbl.TextColor3 = C.pink
+        else
+            ref.lbl.Text = "LV." .. tostring(ref.minLevel)
+            ref.lbl.TextColor3 = C.muted
+        end
+    end
+
+    if ahResultsLbl and S.currentTab == 5 then
+        if snap.level < 50 then
+            ahResultsLbl.Text = string.format("Auction House unlocks at Level 50 (Current: Lv.%d — use Smart Mode or Infinite to level up!)", snap.level)
+        elseif #snap.lastAuctionMatches == 0 then
+            ahResultsLbl.Text = "No Buy-Now listings matched query '" .. tostring(cfg.AuctionQuery) .. "' yet..."
+        else
+            local lines = {}
+            for i = 1, math.min(6, #snap.lastAuctionMatches) do
+                local m = snap.lastAuctionMatches[i]
+                table.insert(lines, string.format("#%d  %s  —  💎 %s  (by %s)", i, m.name, fmtCommas(m.bo), m.seller))
+            end
+            ahResultsLbl.Text = table.concat(lines, "\n")
+        end
+    end
+
+    if logLbl and S.currentTab == 6 then
+        local out = {}
+        for i = 1, math.min(7, #snap.logs) do table.insert(out, snap.logs[i]) end
+        logLbl.Text = (#out > 0) and table.concat(out, "\n") or "No events yet."
+    end
+
+    -- Update 2-Row Live AI Brain Footer
+    local now = os.clock()
+    if now >= (S.toastUntil or 0) then
+        if snap.actionFlash then
+            local metaSt = KIND_STYLE[snap.actionFlashKind or "farm"] or KIND_STYLE.farm
+            setBrainChip(metaSt.tag, metaSt.col)
+            footerThought.Text = "<font color=\"" .. metaSt.hex .. "\"><b>⚡</b></font> <font color=\"#F0F2F8\">" .. escRich(snap.actionFlash) .. "</font>"
+        else
+            local metaSt = KIND_STYLE[snap.thoughtKind or "idle"] or KIND_STYLE.idle
+            setBrainChip(metaSt.tag, metaSt.col)
+            footerThought.Text = "<font color=\"" .. metaSt.hex .. "\"><b>●</b></font> <font color=\"#F0F2F8\">" .. escRich(snap.thought) .. "</font>"
+        end
+    end
+    footerQueue.Text = "<font color=\"#9A9EB2\">" .. escRich(snap.nextAction) .. "</font>"
+    footerStatus.Text = snap.running and ("Wave " .. tostring(snap.wave)) or "Paused"
+    footerStatus.TextColor3 = snap.running and C.green or C.muted
+
+    if snap.running then
+        S.pulseOn = not S.pulseOn
+        brainDot.BackgroundTransparency = S.pulseOn and 0 or 0.45
+    else
+        brainDot.BackgroundTransparency = 0
+    end
+end
+
+local bgThread = task.spawn(function()
+    while not S.disposed do
+        pcall(refreshUI)
+        task.wait(0.5)
+    end
+end)
+
+ENV._APL_UI_CLEANUP = function()
+    S.disposed = true
+    pcall(APL.Stop)
+    pcall(task.cancel, bgThread)
+    for _, c in ipairs(S.conns) do pcall(function() c:Disconnect() end) end
+    S.conns = {}
+    if root and root.Parent then pcall(function() root:Destroy() end) end
+end
+
+if meta.AutoStartEngine then
+    APL.Start(cfg)
+else
+    APL.SetConfig(cfg)
+end
+refreshUI()
+showToast("BBP Center APL Hub v1.0 loaded!")

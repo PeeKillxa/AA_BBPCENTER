@@ -17,6 +17,8 @@ local HttpService = game:GetService("HttpService")
 local StarterGui = game:GetService("StarterGui")
 local LocalPlayer = Players.LocalPlayer or Players.PlayerAdded:Wait()
 
+local isAA = false
+local isAPL = false
 do
     local tWait = os.clock()
     while (tonumber(game.GameId) or 0) == 0 and (os.clock() - tWait) < 2.0 do
@@ -24,12 +26,14 @@ do
     end
     local gid = tonumber(game.GameId) or 0
     local pid = tonumber(game.PlaceId) or 0
-    if gid ~= 3183403065 and pid ~= 8304191830 and pid ~= 8349889591 then
-        warn(string.format("[BBP Center] Blocked: Not Anime Adventures (GameId=%d, PlaceId=%d). Loader aborted.", gid, pid))
+    isAA = (gid == 3183403065) or (pid == 8304191830) or (pid == 8349889591)
+    isAPL = (gid == 10774764208) or (pid == 127888232241302)
+    if not isAA and not isAPL then
+        warn(string.format("[BBP Center] Blocked: Unsupported game (GameId=%d, PlaceId=%d). Loader aborted.", gid, pid))
         pcall(function()
             StarterGui:SetCore("SendNotification", {
                 Title = "BBP Center · Wrong Game",
-                Text = "สคริปต์นี้สำหรับ Anime Adventures เท่านั้น (ไม่รันในแมพนี้)",
+                Text = "รองรับเฉพาะ Anime Adventures & Anime Pixel Legends เท่านั้น",
                 Duration = 6,
             })
         end)
@@ -172,7 +176,24 @@ if not ENV._AP_TELEPORT_HOOKED then
     end)
 end
 
--- 1. Load Placement Engine
+if isAPL then
+    local aplOk, aplEng, aplErr = loadModuleFile("APL_Engine.luau")
+    if aplOk and type(aplEng) == "table" and type(aplEng.Start) == "function" then
+        ENV._APL_ENGINE = aplEng
+    else
+        warn("[AutoHub Loader] APL_Engine:", aplErr)
+    end
+    if isTeleportAutoloadEnabled() then
+        pcall(queueReloadNow)
+    end
+    local aplUiOk, _, aplUiErr = loadModuleFile("APL_UI.luau")
+    if not aplUiOk then
+        warn("[AutoHub Loader] APL_UI:", aplUiErr)
+    end
+    return
+end
+
+-- 1. Load Placement Engine (Anime Adventures)
 local apOk, apEngine, apErr = loadModuleFile("AutoPlacement.luau")
 if apOk and type(apEngine) == "table" and type(apEngine.Start) == "function" then
     ENV._AP_ENGINE = apEngine

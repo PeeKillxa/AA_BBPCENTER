@@ -577,6 +577,7 @@ local state = {
     lastPlaceAt = {},
     failStreak = {},
     blockedUntil = {},
+    badSpots = {},
     learnedGlobalCap = {},
     learnedUnitCap = {},
     lastSpawnAttempt = nil,
@@ -1038,6 +1039,8 @@ function AutoPlace.ScanMap(cfg)
                             roadPos = Vector3.new(proj.roadX, proj.roadY, proj.roadZ),
                             inst = hit.Instance,
                             surface = isHill and "hill" or "ground",
+                            isValidGround = isGround,
+                            isValidHill = isHill,
                         }
                         table.insert(list, spot)
                         if isHill then hillCount += 1 else groundCount += 1 end
@@ -1064,7 +1067,7 @@ function AutoPlace.ScanMap(cfg)
     return ss
 end
 
-local function isFarmDef(def)
+local function isFarmDef(def, unitId)
     if type(def) ~= "table" then return false end
     if def.farm_amount ~= nil or def._NO_ATTACKS_UNIT == true or def.is_farm == true then
         return true
@@ -1072,7 +1075,19 @@ local function isFarmDef(def)
     if type(def.unit_type) == "string" and def.unit_type:lower():find("farm", 1, true) then
         return true
     end
-    if type(def.upgrade) == "table" and type(def.upgrade[1]) == "table" and def.upgrade[1].farm_amount ~= nil then
+    if type(def.upgrade) == "table" then
+        for _, upg in pairs(def.upgrade) do
+            if type(upg) == "table" and upg.farm_amount ~= nil then
+                return true
+            end
+        end
+    end
+    local idLow = tostring(unitId or def.id or ""):lower()
+    local nameLow = tostring(def.name or ""):lower()
+    if idLow:find("bulma", 1, true) or idLow:find("bulby", 1, true)
+        or idLow:find("speedwagon", 1, true) or idLow:find("takaroda", 1, true)
+        or nameLow:find("bulby", 1, true) or nameLow:find("bulma", 1, true)
+        or nameLow:find("speedcart", 1, true) or nameLow == "c.e.o." then
         return true
     end
     return false
@@ -1121,7 +1136,7 @@ local function getEquippedSlots(core, cfg)
                     cap = cap,
                     gameCap = gameCap,
                     globalCap = globalCap,
-                    isFarm = isFarmDef(def),
+                    isFarm = isFarmDef(def, unitId),
                 })
             end
         end
@@ -1207,10 +1222,13 @@ local function snapshotPlacedUnits(core, cfg)
                 globalCountById[pend.id] = (globalCountById[pend.id] or 0) + 1
             end
         elseif pend.uuid and pend.beforeCount ~= nil then
-            -- Pending spawn expired without any new unit appearing in _UNITS -> server rejected it (often nil return)
+            -- Pending spawn expired without any new unit appearing in _UNITS -> server rejected this spot (often nil return)
+            if pend.spotIdx then
+                state.badSpots[pend.spotIdx] = now + 60
+            end
             local streak = (state.failStreak[pend.uuid] or 0) + 1
             state.failStreak[pend.uuid] = streak
-            local backoff = math.min(20, 2.5 * (2 ^ (streak - 1)))
+            local backoff = streak <= 4 and 0.45 or math.min(20, 2.5 * (2 ^ (streak - 5)))
             state.blockedUntil[pend.uuid] = math.max(state.blockedUntil[pend.uuid] or 0, now + backoff)
         end
     end
@@ -1364,6 +1382,7 @@ function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane, overrideAnc
 
     local minGap = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap
     local bestSpot, bestScore = nil, math.huge
+    local nowSpot = os.clock()
 
     local radiiToTry = unitEntry.isFarm
         and { cfg.SpotMaxWidth, math.huge }
@@ -1372,7 +1391,8 @@ function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane, overrideAnc
     for _, searchR in ipairs(radiiToTry) do
         for _, spot in ipairs(ss.list) do
             local laneOk = (spot.k == targetLane) or (searchR == math.huge and not resolved.lockLane)
-            if laneOk then
+            local spotBlocked = (state.badSpots[spot.i] or 0) > nowSpot
+            if laneOk and not spotBlocked then
                 local validSurface = isValidHit(core, spot.inst, def, placeAnywhere)
                 if validSurface and isSpotFree(spot, minGap, placed, placeAnywhere) then
                     local inRadius = true
@@ -1387,12 +1407,17 @@ function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane, overrideAnc
                     if inRadius then
                         local score
                         if unitEntry.isFarm then
-                            score = (resolved.pointMode and dAnchor * 0.4 or 0) - spot.off + math.abs(spot.t - targetT) * 2
+                            -- Strongly prefer real GroundRaycastParts even when PlaceAnywhere is enabled (avoid unplaceable edge cliffs/props!)
+                            local propPenalty = (spot.isValidGround == true) and 0 or (spot.isValidHill == true and 400 or 1000)
+                            score = propPenalty + (resolved.pointMode and dAnchor * 0.4 or 0) - spot.off + math.abs(spot.t - targetT) * 2
                         else
                             local surfacePenalty = 0
+                            if placeAnywhere and not spot.isValidGround and not spot.isValidHill then
+                                surfacePenalty += 500
+                            end
                             if def.hybrid_placement then
-                                if cfg.HybridPreferHill and spot.surface ~= "hill" then surfacePenalty = 4
-                                elseif not cfg.HybridPreferHill and spot.surface ~= "ground" then surfacePenalty = 4 end
+                                if cfg.HybridPreferHill and spot.surface ~= "hill" then surfacePenalty += 4
+                                elseif not cfg.HybridPreferHill and spot.surface ~= "ground" then surfacePenalty += 4 end
                             end
                             if resolved.pointMode then
                                 score = dAnchor * 2.0 + spot.off * 0.4 + surfacePenalty
@@ -1602,7 +1627,7 @@ local function collectUpgradeCandidates(core, cfg, placed)
                             id = id,
                             cost = nextLvl.cost,
                             upg = upg,
-                            isFarm = isFarmDef(def),
+                            isFarm = isFarmDef(def, id),
                             farmAmt = tonumber(def.farm_amount) or 0,
                         }
                         if entry.isFarm then
@@ -2459,6 +2484,7 @@ local function resetMatchState(bases, terrain, ground, hill, clearSpots)
     state.pending = {}
     state.failStreak = {}
     state.blockedUntil = {}
+    state.badSpots = {}
     state.learnedGlobalCap = {}
     state.learnedUnitCap = {}
     state.lastSpawnAttempt = nil
@@ -2698,6 +2724,7 @@ function AutoPlace.Step(cfg)
                             table.insert(state.pending, {
                                 uuid = unitEntry.uuid,
                                 id = unitEntry.id,
+                                spotIdx = spot.i,
                                 pos = spot.pos,
                                 radius = unitEntry.isFarm and cfg.FarmGap or cfg.UnitGap,
                                 isFarm = unitEntry.isFarm,
@@ -2715,7 +2742,11 @@ function AutoPlace.Step(cfg)
                                 or errLower:find("limit", 1, true)
                                 or errLower:find("max", 1, true)
                                 or errLower:find("cap", 1, true)
-                            local backoff = isLimitErr and 15 or math.min(20, 1.5 * (2 ^ (streak - 1)))
+                            if not isLimitErr and spot and spot.i then
+                                state.badSpots[spot.i] = now + 60
+                            end
+                            local backoff = isLimitErr and 15
+                                or (streak <= 4 and 0.40 or math.min(20, 1.5 * (2 ^ (streak - 5))))
                             state.blockedUntil[unitEntry.uuid] = now + backoff
                             if isLimitErr and unitEntry.id then
                                 state.blockedUntil[unitEntry.id] = now + backoff
@@ -2848,6 +2879,7 @@ function AutoPlace.Start(userCfg)
     state.lastVoteSkip = 0
     state.failStreak = {}
     state.blockedUntil = {}
+    state.badSpots = {}
     state.learnedGlobalCap = {}
     state.learnedUnitCap = {}
     state.lastSpawnAttempt = nil

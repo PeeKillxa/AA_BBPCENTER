@@ -166,7 +166,7 @@ if not isAA and not isAPL then
         btn.Font = Enum.Font.GothamBold
         btn.Parent = card
         local btc = Instance.new("UICorner"); btc.CornerRadius = UDim.new(0, 8); btc.Parent = btn
-        local bts = Instance.new("UIStroke"); bts.Color = Color3.fromRGB(227, 90, 104); bts.Transparency = 0.5; bts.Parent = btn
+        local bts = Instance.new("UIStroke"); bts.ApplyStrokeMode = Enum.ApplyStrokeMode.Border; bts.Color = Color3.fromRGB(227, 90, 104); bts.Transparency = 0.5; bts.Parent = btn
 
         btn.MouseButton1Click:Connect(function()
             if sg then sg:Destroy() end

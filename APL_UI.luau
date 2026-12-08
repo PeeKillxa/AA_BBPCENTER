@@ -110,9 +110,9 @@ local C = {
     green = Color3.fromRGB(110, 226, 168),
     gold = Color3.fromRGB(251, 205, 116),
     red = Color3.fromRGB(227, 90, 104),
-    text = Color3.fromRGB(240, 242, 248),
-    muted = Color3.fromRGB(154, 158, 178),
-    dim = Color3.fromRGB(106, 110, 130),
+    text = Color3.fromRGB(244, 246, 252),
+    muted = Color3.fromRGB(178, 184, 204),
+    dim = Color3.fromRGB(122, 128, 150),
 }
 local FONT = Enum.Font.GothamMedium
 local BOLD = Enum.Font.GothamBold
@@ -168,7 +168,12 @@ local function corner(p, r)
 end
 
 local function stroke(p, col, thick, trans)
-    return new("UIStroke", { Color = col or C.border, Thickness = thick or 1, Transparency = trans or 0 }, p)
+    return new("UIStroke", {
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+        Color = col or C.border,
+        Thickness = thick or 1,
+        Transparency = trans or 0,
+    }, p)
 end
 
 local function tween(obj, props, dur)
@@ -723,7 +728,7 @@ local function addChoiceRow(parent, labelText, options, getFn, setFn)
     }, box)
     new("UIGridLayout", {
         CellPadding = UDim2.fromOffset(6, 6),
-        CellSize = UDim2.fromOffset(math.max(94, math.floor(620 / math.min(5, #options)) - 6), 26),
+        CellSize = UDim2.fromOffset(math.max(96, math.floor(620 / math.min(5, #options)) - 6), 28),
     }, wrap)
 
     local btns = {}
@@ -731,9 +736,10 @@ local function addChoiceRow(parent, labelText, options, getFn, setFn)
         local cur = getFn()
         for _, item in ipairs(btns) do
             local sel = (item.val == cur)
-            item.btn.BackgroundColor3 = sel and Color3.fromRGB(48, 28, 62) or C.raised
-            item.btn.TextColor3 = sel and C.pink or C.muted
+            item.btn.BackgroundColor3 = sel and Color3.fromRGB(54, 28, 60) or C.raised
+            item.btn.TextColor3 = sel and C.text or C.muted
             item.st.Color = sel and C.pink or C.border
+            item.st.Thickness = sel and 1.2 or 1
         end
     end
     for _, opt in ipairs(options) do
@@ -744,8 +750,8 @@ local function addChoiceRow(parent, labelText, options, getFn, setFn)
             BorderSizePixel = 0,
             Text = txt,
             TextColor3 = C.muted,
-            TextSize = 11,
-            Font = BOLD,
+            TextSize = 12,
+            Font = FONT,
             AutoButtonColor = false,
             TextTruncate = Enum.TextTruncate.AtEnd,
         }, wrap)
@@ -875,7 +881,7 @@ do
     local cMode = makeCard(p, "SMART FARM & AUTO MODE", C.pink)
     addChoiceRow(cMode, "Active Farm Mode", {
         { value = "Off",      label = "Off" },
-        { value = "Smart",    label = "Smart (Lv→Raid)" },
+        { value = "Smart",    label = "Smart Lv→Raid" },
         { value = "Raid",     label = "Auto Raid" },
         { value = "Story",    label = "Auto Story" },
         { value = "Infinite", label = "Infinite" },
@@ -1045,7 +1051,7 @@ do
             Text = "  " .. (APL.FEATURED_LABELS[key] or key),
             TextColor3 = C.muted,
             TextSize = 11,
-            Font = BOLD,
+            Font = FONT,
             TextXAlignment = Enum.TextXAlignment.Left,
             AutoButtonColor = false,
             TextTruncate = Enum.TextTruncate.AtEnd,
@@ -1054,9 +1060,10 @@ do
         local st = stroke(b, C.border)
         local function paint()
             local sel = type(cfg.SniperWanted) == "table" and cfg.SniperWanted[key] == true
-            b.BackgroundColor3 = sel and Color3.fromRGB(48, 28, 62) or C.raised
-            b.TextColor3 = sel and C.pink or C.muted
+            b.BackgroundColor3 = sel and Color3.fromRGB(54, 28, 60) or C.raised
+            b.TextColor3 = sel and C.text or C.muted
             st.Color = sel and C.pink or C.border
+            st.Thickness = sel and 1.2 or 1
         end
         paint()
         table.insert(S.repainters, paint)

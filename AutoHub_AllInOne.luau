@@ -5966,6 +5966,10 @@ do
     end
 end
 
+if type(ENV) == "table" and type(ENV._AW_ENGINE) == "table" and type(ENV._AW_ENGINE.Stop) == "function" then
+    pcall(ENV._AW_ENGINE.Stop)
+end
+
 local AutoWebhook = {}
 
 local DEFAULT_CONFIG = {
@@ -5999,6 +6003,10 @@ local state = {
     matchStartedAt = os.clock(),
     startCurrencies = nil,
     bufferedDrops = {},
+    peakKills = 0,
+    peakDmg = 0,
+    lastPlacedUnitsText = nil,
+    lastBaseHp = nil,
 }
 
 local function mergeConfig(userCfg)
@@ -6252,7 +6260,56 @@ local function collectPortalsColumn(emojiMap)
     return table.concat(out, "\n")
 end
 
-local function collectUnitsSection()
+local function readLiveCombatStats()
+    local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
+    local lpKills = tonumber(st and (
+        readValue(st, "kills", nil)
+        or readValue(st, "takedowns", nil)
+        or readValue(st, "total_kills", nil)
+        or readValue(st, "total_takedowns", nil)
+    )) or 0
+    local lpDmg = tonumber(st and (
+        readValue(st, "damage_dealt", nil)
+        or readValue(st, "total_damage", nil)
+        or readValue(st, "damage", nil)
+    )) or 0
+
+    local unitKills, unitDmg = 0, 0
+    local unitsFolder = workspace:FindFirstChild("_UNITS")
+    if unitsFolder and LocalPlayer then
+        for _, u in ipairs(unitsFolder:GetChildren()) do
+            local ust = u:FindFirstChild("_stats")
+            local ownerVal = ust and (ust:FindFirstChild("player") or ust:FindFirstChild("owner"))
+            if ownerVal and ownerVal.Value == LocalPlayer then
+                unitKills += tonumber(readValue(ust, "kills", nil) or readValue(ust, "takedowns", nil) or readValue(ust, "total_takedowns", 0)) or 0
+                unitDmg += tonumber(readValue(ust, "damage_dealt", nil) or readValue(ust, "total_damage", nil) or readValue(ust, "damage", 0)) or 0
+            end
+        end
+    end
+    return math.max(lpKills, unitKills), math.max(lpDmg, unitDmg)
+end
+
+local function readBaseHealth()
+    local bases = workspace:FindFirstChild("_BASES")
+    if not bases then return nil end
+    local found = nil
+    for _, b in ipairs(bases:GetDescendants()) do
+        if b:IsA("Humanoid") then
+            found = (found or 0) + (tonumber(b.Health) or 0)
+        elseif b:IsA("ValueBase") then
+            local n = b.Name:lower()
+            if n == "hp" or n == "health" or n == "base_hp" or n == "base_health" then
+                local v = tonumber(b.Value)
+                if v ~= nil then
+                    found = (found or 0) + v
+                end
+            end
+        end
+    end
+    return found
+end
+
+local function collectPlacedUnitsText()
     local data = loadGameData()
     local unitsFolder = workspace:FindFirstChild("_UNITS")
     if unitsFolder and LocalPlayer then
@@ -6297,8 +6354,20 @@ local function collectUnitsSection()
             return table.concat(lines, "\n")
         end
     end
+    return nil
+end
+
+local function collectUnitsSection(isTest)
+    local livePlaced = collectPlacedUnitsText()
+    if livePlaced then
+        return livePlaced
+    end
+    if not isTest and type(state.lastPlacedUnitsText) == "string" and state.lastPlacedUnitsText ~= "" then
+        return state.lastPlacedUnitsText
+    end
 
     -- Lobby / unplaced fallback: show equipped loadout
+    local data = loadGameData()
     local sess = getSession()
     local col = sess and sess.collection and sess.collection.collection_profile_data
     if type(col) == "table" and type(col.equipped_units) == "table" then
@@ -6426,18 +6495,19 @@ local function scrapeResultsUI()
     end
 
     local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-    local resultsGui = pgui and pgui:FindFirstChild("ResultsUI")
-    if not resultsGui then
+    if not pgui then
         return out
     end
-    local open = false
-    if resultsGui:IsA("LayerCollector") then
-        open = resultsGui.Enabled == true
-    elseif resultsGui:IsA("GuiObject") then
-        open = resultsGui.Visible == true
-    end
-    if not open then
-        return out
+    local candidateGuis = {}
+    local mainRes = pgui:FindFirstChild("ResultsUI")
+    if mainRes then table.insert(candidateGuis, mainRes) end
+    for _, g in ipairs(pgui:GetChildren()) do
+        if g ~= mainRes and (g:IsA("LayerCollector") or g:IsA("GuiObject")) then
+            local gn = g.Name:lower()
+            if gn:find("result", 1, true) or gn:find("finish", 1, true) or gn:find("victory", 1, true) or gn:find("defeat", 1, true) then
+                table.insert(candidateGuis, g)
+            end
+        end
     end
 
     local seenRewards = {}
@@ -6447,45 +6517,57 @@ local function scrapeResultsUI()
         table.insert(out.rewardLines, line)
     end
 
-    for _, d in ipairs(resultsGui:GetDescendants()) do
-        if d:IsA("TextLabel") and isGuiActuallyVisible(d, resultsGui) then
-            local raw = tostring(d.Text or ""):gsub("<[^>]+>", ""):match("^%s*(.-)%s*$") or ""
-            if raw ~= "" then
-                local low = raw:lower()
-                if out.victory == nil then
-                    if low:find("victory", 1, true) or low:find("stage clear", 1, true) or low:find("you won", 1, true) then
-                        out.victory = true
-                    elseif low:find("defeat", 1, true) or low:find("game over", 1, true) or low:find("you lost", 1, true) or low == "failed" then
-                        out.victory = false
-                    end
-                end
+    for _, resultsGui in ipairs(candidateGuis) do
+        local open = false
+        if resultsGui:IsA("LayerCollector") then
+            open = resultsGui.Enabled == true
+        elseif resultsGui:IsA("GuiObject") then
+            open = resultsGui.Visible == true
+        end
+        if open then
+            for _, d in ipairs(resultsGui:GetDescendants()) do
+                if d:IsA("TextLabel") and isGuiActuallyVisible(d, resultsGui) then
+                    local raw = tostring(d.Text or ""):gsub("<[^>]+>", ""):match("^%s*(.-)%s*$") or ""
+                    if raw ~= "" then
+                        local low = raw:lower()
+                        if out.victory == nil then
+                            if low:find("victory", 1, true) or low:find("stage clear", 1, true) or low:find("you won", 1, true)
+                                or low:find("stage complete", 1, true) or low:find("match complete", 1, true) or low:find("cleared", 1, true) then
+                                out.victory = true
+                            elseif low:find("defeat", 1, true) or low:find("game over", 1, true) or low:find("you lost", 1, true)
+                                or low:find("you lose", 1, true) or low == "failed" or low:find("mission failed", 1, true) then
+                                out.victory = false
+                            end
+                        end
 
-                if not out.time_taken then
-                    local tStr = raw:match("[Tt]otal%s+[Tt]ime:%s*(%d+:%d+[:%d]*)")
-                        or raw:match("[Tt]ime:%s*(%d+:%d+[:%d]*)")
-                    if tStr then
-                        out.time_taken = parseDurationText(tStr)
-                    end
-                end
+                        if not out.time_taken then
+                            local tStr = raw:match("[Tt]otal%s+[Tt]ime:%s*(%d+:%d+[:%d]*)")
+                                or raw:match("[Tt]ime:%s*(%d+:%d+[:%d]*)")
+                            if tStr then
+                                out.time_taken = parseDurationText(tStr)
+                            end
+                        end
 
-                if not out.waves_completed then
-                    local wNum = raw:match("[Ww]aves?%s+[Cc]ompleted:%s*(%d+)")
-                    if wNum then
-                        out.waves_completed = tonumber(wNum)
-                    end
-                end
+                        if not out.waves_completed then
+                            local wNum = raw:match("[Ww]aves?%s+[Cc]ompleted:%s*(%d+)")
+                            if wNum then
+                                out.waves_completed = tonumber(wNum)
+                            end
+                        end
 
-                local plusNum, plusRest = raw:match("^%+%s*([%d,%.]+)%s*(.*)$")
-                if plusNum then
-                    local cleanNum = tonumber((plusNum:gsub(",", "")))
-                    if cleanNum and cleanNum > 0 then
-                        plusRest = (plusRest or ""):match("^%s*(.-)%s*$") or ""
-                        if plusRest ~= "" then
-                            addRewardLine("+" .. formatCommas(cleanNum) .. " " .. plusRest)
-                        else
-                            local inferred = inferCurrencyLabelFromAncestors(d)
-                            if inferred then
-                                addRewardLine("+" .. formatCommas(cleanNum) .. " " .. inferred)
+                        local plusNum, plusRest = raw:match("^%+%s*([%d,%.]+)%s*(.*)$")
+                        if plusNum then
+                            local cleanNum = tonumber((plusNum:gsub(",", "")))
+                            if cleanNum and cleanNum > 0 then
+                                plusRest = (plusRest or ""):match("^%s*(.-)%s*$") or ""
+                                if plusRest ~= "" then
+                                    addRewardLine("+" .. formatCommas(cleanNum) .. " " .. plusRest)
+                                else
+                                    local inferred = inferCurrencyLabelFromAncestors(d)
+                                    if inferred then
+                                        addRewardLine("+" .. formatCommas(cleanNum) .. " " .. inferred)
+                                    end
+                                end
                             end
                         end
                     end
@@ -6531,6 +6613,26 @@ local function mergeResultData(rawData)
         stats.waves_completed = scraped.waves_completed
     end
     merged.stats = stats
+
+    -- Fallback victory/defeat detection via base HP and final wave when remote/UI didn't expose it
+    if merged.victory == nil then
+        local hp = readBaseHealth()
+        if hp == nil then hp = state.lastBaseHp end
+        if hp ~= nil then
+            merged.victory = (hp > 0)
+        else
+            local data = loadGameData()
+            local ld = data.Loader and data.Loader.LevelData
+            local waveNow = tonumber(stats.waves_completed) or tonumber(readValue(workspace, "_wave_num", 0)) or 0
+            local maxWaves = tonumber(type(ld) == "table" and (ld.total_waves or ld.waves or (type(ld.wave_data) == "table" and #ld.wave_data))) or nil
+            if not maxWaves and type(ld) == "table" and tostring(ld.name or ld.id or ""):lower():find("summer", 1, true) then
+                maxWaves = 50
+            end
+            if maxWaves and maxWaves > 0 and waveNow > 0 then
+                merged.victory = (waveNow >= maxWaves)
+            end
+        end
+    end
 
     if #scraped.rewardLines > 0 then
         merged._scraped_rewards = scraped.rewardLines
@@ -6682,9 +6784,12 @@ end
 
 local function collectMatchResult(resultData, isTest)
     local data = loadGameData()
-    local st = LocalPlayer and LocalPlayer:FindFirstChild("_stats")
-    local kills = tonumber(st and readValue(st, "kills", 0)) or 0
-    local dmg = tonumber(st and readValue(st, "damage_dealt", 0)) or 0
+    local liveKills, liveDmg = readLiveCombatStats()
+    local stats = type(resultData) == "table" and type(resultData.stats) == "table" and resultData.stats or {}
+    local resKills = tonumber(stats.kills or stats.takedowns or (type(resultData) == "table" and resultData.kills)) or 0
+    local resDmg = tonumber(stats.damage_dealt or stats.total_damage or stats.damage or (type(resultData) == "table" and resultData.damage_dealt)) or 0
+    local kills = math.max(liveKills, resKills, (not isTest and tonumber(state.peakKills) or 0))
+    local dmg = math.max(liveDmg, resDmg, (not isTest and tonumber(state.peakDmg) or 0))
 
     if isTest and type(resultData) ~= "table" then
         local inLobby = workspace:FindFirstChild("_LOBBIES") ~= nil
@@ -6699,14 +6804,13 @@ local function collectMatchResult(resultData, isTest)
     local vFlag = type(resultData) == "table" and resultData.victory or nil
     local icon, label, color
     if vFlag == true then
-        icon, label, color = "🏆", "Victory", 0x4CE3AF
+        icon, label, color = "🏆", "Victory", 0x2ECC71
     elseif vFlag == false then
-        icon, label, color = "💀", "Defeat", 0xFF5F6D
+        icon, label, color = "💀", "Defeat", 0xE74C3C
     else
         icon, label, color = "🏁", "Match Ended", 0xAFB0FF
     end
 
-    local stats = type(resultData) == "table" and type(resultData.stats) == "table" and resultData.stats or {}
     local dur = formatDuration(stats.time_taken or 0)
     local waves = tonumber(stats.waves_completed) or tonumber(readValue(workspace, "_wave_num", 0)) or 0
 
@@ -6743,7 +6847,7 @@ function AutoWebhook.BuildPayload(userCfg, resultData, isTest, dropsOverride)
     local statsText = collectStatsColumn(emojiMap)
     local rewardsText, rareDrops = collectRewardsAndRare(resultData, dropsOverride or state.bufferedDrops, isTest)
     local portalsText = cfg.ShowPortals and collectPortalsColumn(emojiMap) or nil
-    local unitsText = cfg.ShowUnits and collectUnitsSection() or nil
+    local unitsText = cfg.ShowUnits and collectUnitsSection(isTest) or nil
     local matchText, embedColor = collectMatchResult(resultData, isTest)
 
     local function clampField(txt, maxLen)
@@ -6813,17 +6917,18 @@ local function postPayload(url, payload)
         Body = body,
     })
     if not ok then
-        return false, tostring(res)
+        return false, tostring(res), false
     end
-    if res == true then
-        return true, "Sent (200)"
+    if res == true or res == nil or res == "" then
+        return true, "Sent (204)", false
     end
     local code = type(res) == "table" and tonumber(res.StatusCode or res.Status) or 0
     if (type(res) == "table" and res.Success == true) or (code >= 200 and code < 300) then
-        return true, "Sent (" .. tostring(code > 0 and code or 200) .. ")"
+        return true, "Sent (" .. tostring(code > 0 and code or 204) .. ")", false
     end
     local errBody = type(res) == "table" and type(res.Body) == "string" and res.Body ~= "" and (": " .. res.Body:sub(1, 120)) or ""
-    return false, "HTTP " .. tostring(code) .. errBody
+    local retryable = (code == 429) or (code >= 500 and code < 600)
+    return false, "HTTP " .. tostring(code) .. errBody, retryable
 end
 
 function AutoWebhook.SendTest(userCfg)
@@ -6862,7 +6967,14 @@ local function dispatchMatchWebhook(resultData)
         return
     end
     if state.sentThisMatch then return end
-    if os.clock() - state.lastSentAt < 4 then return end
+    local now = os.clock()
+    if now - state.lastSentAt < 10 then return end
+    if type(ENV) == "table" and (now - (tonumber(ENV._AW_LAST_DISPATCH_AT) or 0)) < 12 then
+        state.sentThisMatch = true
+        state.postDoneThisMatch = true
+        syncWebhookEnvFlags()
+        return
+    end
 
     if type(resultData) == "table" and resultData.victory == false and not activeCfg.SendOnDefeat then
         state.sentThisMatch = true
@@ -6873,7 +6985,8 @@ local function dispatchMatchWebhook(resultData)
     end
 
     state.sentThisMatch = true
-    state.lastSentAt = os.clock()
+    state.lastSentAt = now
+    if type(ENV) == "table" then ENV._AW_LAST_DISPATCH_AT = now end
     local dropsSnap = state.bufferedDrops
     state.bufferedDrops = {}
 
@@ -6900,10 +7013,10 @@ local function dispatchMatchWebhook(resultData)
             syncWebhookEnvFlags()
             return
         end
-        local ok, msg = postPayload(activeCfg.WebhookUrl, payload)
-        if not ok then
-            -- Retry once on transient network error / Discord 429 rate-limit
-            task.wait(1.2)
+        local ok, msg, retryable = postPayload(activeCfg.WebhookUrl, payload)
+        if not ok and retryable then
+            -- Retry once ONLY on explicit Discord 429 / 5xx (never retry on 204/empty response!)
+            task.wait(1.5)
             ok, msg = postPayload(activeCfg.WebhookUrl, payload)
         end
         state.status = msg
@@ -6984,6 +7097,10 @@ function AutoWebhook.Start(userCfg)
     state.matchStartedAt = os.clock()
     state.startCurrencies = readCurrentCurrencies()
     state.bufferedDrops = {}
+    state.peakKills = 0
+    state.peakDmg = 0
+    state.lastPlacedUnitsText = nil
+    state.lastBaseHp = nil
     syncWebhookEnvFlags()
 
     attachRemotes()
@@ -7016,10 +7133,25 @@ function AutoWebhook.Start(userCfg)
                 state.resultsOpenAt = nil
                 state.matchStartedAt = now
                 state.startCurrencies = readCurrentCurrencies()
+                state.peakKills = 0
+                state.peakDmg = 0
+                state.lastPlacedUnitsText = nil
+                state.lastBaseHp = nil
                 state.status = "Listening"
                 syncWebhookEnvFlags()
             end
             state.lastWave = wave
+
+            -- Continuously capture live combat stats, placed units, and base HP before match-end cleanup clears them
+            if not matchEnded and workspace:FindFirstChild("_LOBBIES") == nil then
+                local lk, ldmg = readLiveCombatStats()
+                if lk > (state.peakKills or 0) then state.peakKills = lk end
+                if ldmg > (state.peakDmg or 0) then state.peakDmg = ldmg end
+                local pTxt = collectPlacedUnitsText()
+                if pTxt then state.lastPlacedUnitsText = pTxt end
+                local bhp = readBaseHealth()
+                if bhp ~= nil then state.lastBaseHp = bhp end
+            end
 
             if matchEnded then
                 state.wasFinished = true

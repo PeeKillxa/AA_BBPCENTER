@@ -1112,20 +1112,60 @@ new("Frame", {
     BackgroundColor3 = C.border, BorderSizePixel = 0,
     Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 1),
 }, footer)
+local footerGlow = new("Frame", {
+    Name = "LiveAccentLine", BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.45, 0, 0, 1),
+    BackgroundTransparency = 0.25,
+}, footer)
+new("UIGradient", {
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, C.pink),
+        ColorSequenceKeypoint.new(0.55, C.purple),
+        ColorSequenceKeypoint.new(1, C.cyan),
+    }),
+    Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0),
+        NumberSequenceKeypoint.new(0.7, 0.35),
+        NumberSequenceKeypoint.new(1, 1),
+    }),
+}, footerGlow)
 
-UI.footerHint = label(footer, "Status: Ready  ·  RightControl to hide", { 12, 0, 1, -170, 1, 0 }, 11, C.muted)
+UI.brainChip = new("Frame", {
+    Name = "BrainChip", BackgroundColor3 = C.raised, BorderSizePixel = 0,
+    Position = UDim2.fromOffset(10, 5), Size = UDim2.fromOffset(56, 17),
+}, footer)
+corner(UI.brainChip, 5)
+UI.brainChipStroke = stroke(UI.brainChip, C.border, 1, 0.25)
+UI.brainDot = new("Frame", {
+    Name = "PulseDot", BackgroundColor3 = C.dim, BorderSizePixel = 0,
+    Position = UDim2.fromOffset(5, 5), Size = UDim2.fromOffset(6, 6),
+}, UI.brainChip)
+corner(UI.brainDot, 3)
+UI.brainTag = label(UI.brainChip, "IDLE", { 14, 0, 1, -16, 1, 0 }, 9, C.muted, BOLD, Enum.TextXAlignment.Center)
+
+UI.footerHint = label(footer, "Standing by  ·  Enable Auto Play or Lobby modules", { 72, 4, 1, -214, 0, 18 }, 11, C.text, FONT)
 UI.footerHint.Name = "Feedback"
+UI.footerHint.RichText = true
+UI.footerHint.TextTruncate = Enum.TextTruncate.AtEnd
+
+UI.footerQueue = label(footer, "<font color=\"#6A6E82\">All engines standby · Toggle any module to begin</font>", { 12, 23, 1, -138, 0, 17 }, 11, C.muted, FONT)
+UI.footerQueue.Name = "NextQueue"
+UI.footerQueue.RichText = true
+UI.footerQueue.TextTruncate = Enum.TextTruncate.AtEnd
+
+UI.footerKeyHint = label(footer, "RightControl · Hide", { 0, 23, 0, 114, 0, 17 }, 10, C.dim, FONT, Enum.TextXAlignment.Right)
+UI.footerKeyHint.Position = UDim2.new(1, -124, 0, 23)
 
 UI.statusBadge = new("Frame", {
     Name = "EngineStatus", BackgroundTransparency = 1, BorderSizePixel = 0,
-    Position = UDim2.new(1, -156, 0, 3), Size = UDim2.fromOffset(146, 22),
+    Position = UDim2.new(1, -138, 0, 3), Size = UDim2.fromOffset(128, 19),
 }, footer)
 UI.statusDot = new("Frame", {
     BackgroundColor3 = C.dim, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(6, 7), Size = UDim2.fromOffset(7, 7),
+    Position = UDim2.fromOffset(4, 6), Size = UDim2.fromOffset(7, 7),
 }, UI.statusBadge)
 corner(UI.statusDot, 4)
-UI.statusLabel = label(UI.statusBadge, "Idle", { 18, 0, 1, -22, 1, 0 }, 11, C.muted, BOLD, Enum.TextXAlignment.Right)
+UI.statusLabel = label(UI.statusBadge, "Idle", { 16, 0, 1, -20, 1, 0 }, 11, C.muted, BOLD, Enum.TextXAlignment.Right)
 
 UI.pill = button(root, "Open BBP Center", UDim2.new(0.5, -68, 0, 12), UDim2.fromOffset(136, 38), C.purple, C.onAccent, 12)
 UI.pill.Name = "OpenHub"
@@ -2124,7 +2164,7 @@ local function layoutWindow(animated)
     local stackMetrics = width < 660
     local horizontalTabs = stackMetrics or height < 420
     local headerHeight = 52
-    local footerHeight = 28
+    local footerHeight = 44
     local windowHeight = S.minimized and headerHeight or height
     local windowSize = UDim2.fromOffset(width, windowHeight)
     local position = UDim2.new(0.5, 0, 0.5, -height / 2)
@@ -2197,9 +2237,47 @@ local function enqueueUiTask(fn)
     end
 end
 
+local function escRich(s)
+    return tostring(s or "")
+        :gsub("&", "&amp;")
+        :gsub("<", "&lt;")
+        :gsub(">", "&gt;")
+end
+
+local function fmtYenCompact(n)
+    n = math.max(0, math.floor(tonumber(n) or 0))
+    if n >= 1000000 then
+        return string.format("%.2fM", n / 1000000)
+    elseif n >= 10000 then
+        return string.format("%.1fk", n / 1000)
+    end
+    return prettyNumber(n)
+end
+
+local function setBrainChip(tag, color)
+    if not UI.brainChip then return end
+    if S._lastBrainTag ~= tag then
+        S._lastBrainTag = tag
+        UI.brainTag.Text = tag
+    end
+    if S._lastBrainColor ~= color then
+        S._lastBrainColor = color
+        UI.brainDot.BackgroundColor3 = color
+        UI.brainTag.TextColor3 = color
+        if UI.brainChipStroke then
+            UI.brainChipStroke.Color = color
+            UI.brainChipStroke.Transparency = (color == C.dim) and 0.65 or 0.35
+        end
+    end
+end
+
 local function showMessage(s)
     restoreUiCapability()
-    UI.footerHint.Text = "Status: " .. tostring(s) .. "  ·  RightControl to hide"
+    local msg = tostring(s or "")
+    S.toastText = msg
+    S.toastUntil = os.clock() + 2.2
+    setBrainChip("SYNC", C.pink)
+    UI.footerHint.Text = "<font color=\"#F0F2F8\">" .. escRich(msg) .. "</font>"
 end
 
 local function shouldPlaceEngineRun()
@@ -7322,6 +7400,200 @@ local function readWave()
     return nil
 end
 
+local function safeEngineState(mod)
+    if type(mod) ~= "table" or type(mod.GetState) ~= "function" then return nil end
+    local ok, st = pcall(mod.GetState)
+    return (ok and type(st) == "table") and st or nil
+end
+
+local function isGenericStatus(s)
+    if type(s) ~= "string" or s == "" then return true end
+    local low = s:lower()
+    return low == "idle"
+        or low == "ready"
+        or low == "listening"
+        or low == "stopped"
+        or low == "summer lobby ready"
+        or low == "summer match ready"
+        or low == "events active"
+        or low == "extras active"
+        or low == "misc active"
+        or low == "main active"
+        or low == "active"
+end
+
+local BRAIN_STYLE = {
+    place   = { tag = "PLACE", color = C.pink,   hex = "#F266A5" },
+    upgrade = { tag = "UPG",   color = C.cyan,   hex = "#7CD6EC" },
+    save    = { tag = "SAVE",  color = C.gold,   hex = "#FBCD74" },
+    buff    = { tag = "BUFF",  color = C.purple, hex = "#9C68FA" },
+    leak    = { tag = "LEAK",  color = C.red,    hex = "#E35A68" },
+    sell    = { tag = "SELL",  color = C.gold,   hex = "#FBCD74" },
+    maxed   = { tag = "MAXED", color = C.green,  hex = "#6EE2A8" },
+    done    = { tag = "DONE",  color = C.green,  hex = "#6EE2A8" },
+    wait    = { tag = "WAIT",  color = C.cyan,   hex = "#7CD6EC" },
+    idle    = { tag = "IDLE",  color = C.dim,    hex = "#9A9EB2" },
+}
+
+local function refreshLiveFooter(now, currentYen, active)
+    local inMatch = workspace:FindFirstChild("_BASES") ~= nil
+    local pSt = S.placeRunning and safeEngineState(AutoPlace) or nil
+    local mSt = S.mainRunning and safeEngineState(AutoMain) or nil
+    local sSt = S.summerRunning and safeEngineState(AutoSummer) or nil
+    local evSt = S.eventsRunning and safeEngineState(AutoEvents) or nil
+    local miSt = S.miscRunning and safeEngineState(AutoMisc) or nil
+    local exSt = S.extrasRunning and safeEngineState(AutoExtras) or nil
+    local whSt = S.webhookRunning and safeEngineState(AutoWebhook) or nil
+
+    -- Row 1: Current AI thought / live action (unless a 2.2s user toast is flashing)
+    if now >= (S.toastUntil or 0) then
+        local chipTag, chipCol, thoughtRich
+
+        -- 1) Live action flash from AutoPlace (Placed / Upgraded / Buff / Leak / Sell)
+        if inMatch and pSt and type(pSt.actionFlash) == "string" and pSt.actionFlash ~= "" then
+            local stMeta = BRAIN_STYLE[pSt.actionFlashKind or "place"] or BRAIN_STYLE.place
+            chipTag = stMeta.tag
+            chipCol = stMeta.color
+            thoughtRich = "<font color=\"" .. stMeta.hex .. "\"><b>⚡</b></font> <font color=\"#F0F2F8\">" .. escRich(pSt.actionFlash) .. "</font>"
+        end
+
+        -- 2) High-priority active action from Summer / Main / Webhook (card pick, end-match, webhook send, leave)
+        if not thoughtRich then
+            local candidates = {
+                { st = sSt, tag = "SUMMER", col = C.purple, hex = "#9C68FA" },
+                { st = mSt, tag = "MAIN",   col = C.pink,   hex = "#F266A5" },
+                { st = evSt, tag = "EVENT", col = C.cyan,   hex = "#7CD6EC" },
+                { st = whSt, tag = "HOOK",  col = C.green,  hex = "#6EE2A8" },
+                { st = miSt, tag = "MISC",  col = C.gold,   hex = "#FBCD74" },
+                { st = exSt, tag = "EXTRA", col = C.cyan,   hex = "#7CD6EC" },
+            }
+            for _, c in ipairs(candidates) do
+                local stText = c.st and c.st.status
+                if not isGenericStatus(stText) then
+                    local low = stText:lower()
+                    local isUrgentMatchAction = (not inMatch)
+                        or low:find("card", 1, true)
+                        or low:find("leave", 1, true)
+                        or low:find("replay", 1, true)
+                        or low:find("next", 1, true)
+                        or low:find("webhook", 1, true)
+                        or low:find("sent", 1, true)
+                        or low:find("weather", 1, true)
+                        or low:find("vote", 1, true)
+                        or low:find("sell", 1, true)
+                        or low:find("summon", 1, true)
+                    if isUrgentMatchAction then
+                        chipTag = low:find("card", 1, true) and "CARD" or c.tag
+                        chipCol = c.col
+                        thoughtRich = "<font color=\"" .. c.hex .. "\"><b>▸</b></font> <font color=\"#F0F2F8\">" .. escRich(stText) .. "</font>"
+                        break
+                    end
+                end
+            end
+        end
+
+        -- 3) In-match AutoPlace live brain thought
+        if not thoughtRich and inMatch and pSt and type(pSt.thought) == "string" and pSt.thought ~= "" then
+            local stMeta = BRAIN_STYLE[pSt.thoughtKind or "idle"] or BRAIN_STYLE.idle
+            chipTag = stMeta.tag
+            chipCol = stMeta.color
+            thoughtRich = "<font color=\"" .. stMeta.hex .. "\"><b>●</b></font> <font color=\"#F0F2F8\">" .. escRich(pSt.thought) .. "</font>"
+        end
+
+        -- 4) Fallback when active in lobby or match without specific thought
+        if not thoughtRich then
+            if active then
+                chipTag = inMatch and "MATCH" or "LOBBY"
+                chipCol = inMatch and C.cyan or C.purple
+                thoughtRich = "<font color=\"#9A9EB2\">" .. (inMatch and "Monitoring match state..." or "Scanning lobby &amp; waiting for trigger...") .. "</font>"
+            else
+                chipTag = "IDLE"
+                chipCol = C.dim
+                thoughtRich = "<font color=\"#9A9EB2\">Standing by · Enable Auto Play or Lobby modules</font>"
+            end
+        end
+
+        setBrainChip(chipTag, chipCol)
+        UI.footerHint.Text = thoughtRich
+    end
+
+    -- Row 2: Next Place & Next Upgrade live pipeline (in-match) OR active module strip (in-lobby)
+    if UI.footerQueue then
+        if inMatch and pSt then
+            local placePart
+            if pSt.nextPlace then
+                local np = pSt.nextPlace
+                local cost = tonumber(np.cost) or 0
+                local ready = currentYen >= cost
+                local tagText = np.isFarm and "▸ FARM" or "▸ PLACE"
+                local tagHex = np.isFarm and "#FBCD74" or "#F266A5"
+                local yenHex = ready and "#6EE2A8" or "#FBCD74"
+                local yenStr = ready
+                    and ("¥" .. fmtYenCompact(cost))
+                    or ("¥" .. fmtYenCompact(currentYen) .. "/" .. fmtYenCompact(cost))
+                placePart = string.format(
+                    "<font color=\"%s\"><b>%s</b></font> <font color=\"#F0F2F8\">%s</font> <font color=\"#9A9EB2\">(%d/%d)</font> <font color=\"%s\">%s</font>",
+                    tagHex, tagText, escRich(np.name), tonumber(np.current) or 0, tonumber(np.cap) or 1, yenHex, yenStr
+                )
+            elseif pSt.autoPlace then
+                placePart = "<font color=\"#6EE2A8\"><b>✓ ALL PLACED</b></font>"
+            else
+                placePart = "<font color=\"#6A6E82\">▸ PLACE OFF</font>"
+            end
+
+            local upgPart
+            if pSt.nextUpgrade then
+                local nu = pSt.nextUpgrade
+                local cost = tonumber(nu.cost) or 0
+                local ready = currentYen >= cost
+                local yenHex = ready and "#6EE2A8" or "#FBCD74"
+                local yenStr = ready
+                    and ("¥" .. fmtYenCompact(cost))
+                    or ("¥" .. fmtYenCompact(currentYen) .. "/" .. fmtYenCompact(cost))
+                upgPart = string.format(
+                    "<font color=\"#7CD6EC\"><b>▲ UPG</b></font> <font color=\"#F0F2F8\">%s</font> <font color=\"#9A9EB2\">[%d→%d]</font> <font color=\"%s\">%s</font>",
+                    escRich(nu.name), tonumber(nu.upg) or 0, (tonumber(nu.upg) or 0) + 1, yenHex, yenStr
+                )
+            elseif pSt.autoUpgrade then
+                upgPart = "<font color=\"#6EE2A8\"><b>★ ALL MAXED</b></font>"
+            else
+                upgPart = "<font color=\"#6A6E82\">▲ UPG OFF</font>"
+            end
+
+            UI.footerQueue.Text = placePart .. "  <font color=\"#484864\">│</font>  " .. upgPart
+        else
+            local mods = {}
+            if S.placeRunning then table.insert(mods, "AutoPlay") end
+            if S.mainRunning then table.insert(mods, "Main") end
+            if S.summerRunning then table.insert(mods, "Summer") end
+            if S.eventsRunning then table.insert(mods, "Events") end
+            if S.miscRunning then table.insert(mods, "Misc") end
+            if S.extrasRunning then table.insert(mods, "Extras") end
+            if S.webhookRunning then table.insert(mods, "Webhook") end
+            if #mods > 0 then
+                UI.footerQueue.Text = "<font color=\"#9C68FA\"><b>◆ ACTIVE</b></font> <font color=\"#F0F2F8\">"
+                    .. escRich(table.concat(mods, " · "))
+                    .. "</font>  <font color=\"#484864\">│</font>  <font color=\"#9A9EB2\">"
+                    .. (inMatch and "AutoPlay paused" or "Lobby Mode")
+                    .. "</font>"
+            else
+                UI.footerQueue.Text = "<font color=\"#6A6E82\">All engines standby · Toggle any module to begin</font>"
+            end
+        end
+    end
+
+    -- Subtle heartbeat pulse on live dots when active
+    if active then
+        S._pulseOn = not S._pulseOn
+        local targetT = S._pulseOn and 0 or 0.45
+        if UI.brainDot then UI.brainDot.BackgroundTransparency = targetT end
+        if UI.statusDot then UI.statusDot.BackgroundTransparency = targetT end
+    else
+        if UI.brainDot then UI.brainDot.BackgroundTransparency = 0 end
+        if UI.statusDot then UI.statusDot.BackgroundTransparency = 0 end
+    end
+end
+
 local function refreshHeader()
     if S.disposed then return end
     if UI.clockLabel then
@@ -7329,9 +7601,10 @@ local function refreshHeader()
     end
     local stats = LocalPlayer:FindFirstChild("_stats")
     local res = stats and stats:FindFirstChild("resource")
-    UI.yenLabel.Text = "¥ " .. prettyNumber(res and res.Value or 0)
+    local currentYen = res and tonumber(res.Value) or 0
+    UI.yenLabel.Text = "¥ " .. prettyNumber(currentYen)
 
-    local active = S.placeRunning or S.mainRunning or S.summerRunning or S.eventsRunning or S.miscRunning or S.extrasRunning
+    local active = S.placeRunning or S.mainRunning or S.summerRunning or S.eventsRunning or S.miscRunning or S.extrasRunning or S.webhookRunning
     local wave = active and readWave() or nil
     if S.placeRunning and wave then
         UI.statusLabel.Text = "Wave " .. tostring(wave)
@@ -7343,7 +7616,7 @@ local function refreshHeader()
         UI.statusLabel.Text = "Events on"
     elseif S.mainRunning then
         UI.statusLabel.Text = "Main on"
-    elseif S.miscRunning or S.extrasRunning then
+    elseif S.miscRunning or S.extrasRunning or S.webhookRunning then
         UI.statusLabel.Text = "Active"
     else
         UI.statusLabel.Text = "Idle"
@@ -7354,6 +7627,8 @@ local function refreshHeader()
         animate(UI.statusDot, { BackgroundColor3 = active and C.pink or C.dim })
         animate(UI.statusLabel, { TextColor3 = active and C.text or C.muted })
     end
+
+    refreshLiveFooter(os.clock(), currentYen, active)
 end
 
 S.bgThread = task.spawn(function()

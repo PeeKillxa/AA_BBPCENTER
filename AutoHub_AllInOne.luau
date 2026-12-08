@@ -600,8 +600,40 @@ local state = {
     soldFarms = false,
     soldAll = false,
     lastAction = "Idle",
+    thought = "Idle",
+    thoughtKind = "idle",
+    actionFlashText = nil,
+    actionFlashKind = nil,
+    actionFlashUntil = 0,
+    nextPlace = nil,
+    nextUpgrade = nil,
     preview3DActive = false,
 }
+
+local function displayUnitName(def, id)
+    if type(def) == "table" and type(def.name) == "string" and def.name ~= "" then
+        return def.name
+    end
+    return tostring(id or "Unit")
+end
+
+local function formatYenShort(n)
+    n = math.max(0, math.floor(tonumber(n) or 0))
+    if n >= 1000000 then
+        return string.format("%.2fM", n / 1000000)
+    elseif n >= 10000 then
+        return string.format("%.1fk", n / 1000)
+    end
+    local s = tostring(n)
+    local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse():gsub("^,", "")
+    return out
+end
+
+local function flashAction(text, kind, duration)
+    state.actionFlashText = text
+    state.actionFlashKind = kind or "place"
+    state.actionFlashUntil = os.clock() + (duration or 1.6)
+end
 
 local function deepCopy(val)
     if type(val) ~= "table" then return val end
@@ -1532,6 +1564,7 @@ local function stepBuffs(core, cfg, placed)
                                 state.lastBuffAt[entry.model] = now
                                 state.lastGroupBuffAt[grp.name] = now
                                 state.lastAction = "Buff " .. grp.name
+                                flashAction("Cast Buff: " .. grp.name, "buff", 1.5)
                                 invokeRemote(core.AbilityRF, entry.model)
                                 break
                             end
@@ -1555,7 +1588,9 @@ local function stepBuffs(core, cfg, placed)
                             local lastCast = tonumber(readStatValue(st, "last_active_cast", -math.huge)) or -math.huge
                             if cd <= 0 or (tick() - lastCast) >= cd then
                                 state.lastBuffAt[u.model] = now
-                                state.lastAction = "Ability " .. tostring(u.id or u.model.Name)
+                                local abName = displayUnitName(u.id and core.UnitsData[u.id], u.id or u.model.Name)
+                                state.lastAction = "Ability " .. abName
+                                flashAction("Cast Ability: " .. abName, "buff", 1.5)
                                 invokeRemote(core.AbilityRF, u.model)
                                 return
                             end
@@ -1579,6 +1614,9 @@ local function stepSellAtWave(core, cfg, placed)
         state.failStreak = {}
         state.blockedUntil = {}
         state.lastAction = "Sell Farms @ W" .. tostring(wave)
+        state.thought = "Selling Farms @ Wave " .. tostring(wave)
+        state.thoughtKind = "sell"
+        flashAction("Selling Farms @ W" .. tostring(wave), "sell", 2.0)
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
                 local st = u.model:FindFirstChild("_stats")
@@ -1597,6 +1635,11 @@ local function stepSellAtWave(core, cfg, placed)
         state.failStreak = {}
         state.blockedUntil = {}
         state.lastAction = "Sell All @ W" .. tostring(wave)
+        state.thought = "Selling All Units @ Wave " .. tostring(wave)
+        state.thoughtKind = "sell"
+        state.nextPlace = nil
+        state.nextUpgrade = nil
+        flashAction("Sold All Units @ W" .. tostring(wave), "sell", 2.5)
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
                 invokeRemote(core.SellRF, u.model)
@@ -1625,8 +1668,10 @@ local function collectUpgradeCandidates(core, cfg, placed)
                         local entry = {
                             model = u.model,
                             id = id,
+                            name = displayUnitName(def, id),
                             cost = nextLvl.cost,
                             upg = upg,
+                            maxUpg = #def.upgrade,
                             isFarm = isFarmDef(def, id),
                             farmAmt = tonumber(def.farm_amount) or 0,
                         }
@@ -1668,14 +1713,56 @@ local function pickBestFarmUpgrade(cfg, yen, allFarms)
     return primary, false
 end
 
+local function toUpgradeSnapshot(entry)
+    if not entry then return nil end
+    return {
+        name = entry.name or tostring(entry.id or "Unit"),
+        id = entry.id,
+        cost = entry.cost or 0,
+        upg = entry.upg or 0,
+        maxUpg = entry.maxUpg or ((entry.upg or 0) + 1),
+        isFarm = entry.isFarm == true,
+    }
+end
+
+local function planNextUpgrade(cfg, yen, allFarms, allOthers)
+    if not cfg.AutoUpgrade then return nil, false end
+    if cfg.UpgradeFarmsFirst and #allFarms > 0 then
+        local farmPick, canPay = pickBestFarmUpgrade(cfg, yen, allFarms)
+        if farmPick then
+            return farmPick, canPay
+        end
+    end
+    local pool = {}
+    for _, cand in ipairs(allFarms) do table.insert(pool, cand) end
+    for _, cand in ipairs(allOthers) do table.insert(pool, cand) end
+    if #pool == 0 then return nil, false end
+    table.sort(pool, function(a, b)
+        if cfg.UpgradeFarmsFirst and a.isFarm ~= b.isFarm then
+            return a.isFarm
+        end
+        return a.cost < b.cost
+    end)
+    return pool[1], (yen >= (pool[1].cost or 0))
+end
+
 local function stepUpgrade(core, cfg, placed, farmsOnly)
-    if not cfg.AutoUpgrade or not core.UpgradeRF then return false end
+    if not cfg.AutoUpgrade or not core.UpgradeRF then
+        state.nextUpgrade = nil
+        return false
+    end
     local yen, allFarms, allOthers = collectUpgradeCandidates(core, cfg, placed)
+    local planned = planNextUpgrade(cfg, yen, allFarms, allOthers)
+    state.nextUpgrade = toUpgradeSnapshot(planned)
 
     if cfg.UpgradeFarmsFirst and #allFarms > 0 then
         local farmPick, canPay = pickBestFarmUpgrade(cfg, yen, allFarms)
         if farmPick and canPay then
-            state.lastAction = "Upgrade " .. tostring(farmPick.id)
+            local msg = string.format("Upgrading %s [%d→%d]", farmPick.name or tostring(farmPick.id), farmPick.upg, farmPick.upg + 1)
+            state.lastAction = msg
+            state.thought = msg
+            state.thoughtKind = "upgrade"
+            flashAction(msg, "upgrade", 1.5)
             invokeRemote(core.UpgradeRF, farmPick.model)
             return true
         end
@@ -1702,8 +1789,13 @@ local function stepUpgrade(core, cfg, placed, farmsOnly)
         return a.cost < b.cost
     end)
 
-    state.lastAction = "Upgrade " .. tostring(affordable[1].id)
-    invokeRemote(core.UpgradeRF, affordable[1].model)
+    local pick = affordable[1]
+    local msg = string.format("Upgrading %s [%d→%d]", pick.name or tostring(pick.id), pick.upg, pick.upg + 1)
+    state.lastAction = msg
+    state.thought = msg
+    state.thoughtKind = "upgrade"
+    flashAction(msg, "upgrade", 1.5)
+    invokeRemote(core.UpgradeRF, pick.model)
     return true
 end
 
@@ -2497,6 +2589,13 @@ local function resetMatchState(bases, terrain, ground, hill, clearSpots)
     state.lastFarmAction = "place"
     state.lastAreaRenderAt = 0
     state.nextPreviewSig = nil
+    state.thought = "Scanning new map..."
+    state.thoughtKind = "wait"
+    state.actionFlashText = nil
+    state.actionFlashKind = nil
+    state.actionFlashUntil = 0
+    state.nextPlace = nil
+    state.nextUpgrade = nil
     state.core = nil
     if clearSpots then
         state.spots = nil
@@ -2584,6 +2683,10 @@ function AutoPlace.Step(cfg)
         state.wasFinished = true
         AutoPlace.ClearVisuals()
         state.lastAction = "Game Finished"
+        state.thought = "Match finished · Waiting end-match handler"
+        state.thoughtKind = "done"
+        state.nextPlace = nil
+        state.nextUpgrade = nil
         return nil
     end
 
@@ -2628,6 +2731,10 @@ function AutoPlace.Step(cfg)
     stepSellAtWave(core, cfg, placed)
     if state.soldAll then
         AutoPlace.ClearVisuals()
+        state.thought = "Sold all units · Waiting match end"
+        state.thoughtKind = "sell"
+        state.nextPlace = nil
+        state.nextUpgrade = nil
         return nil
     end
 
@@ -2636,6 +2743,9 @@ function AutoPlace.Step(cfg)
 
     local leakAct = stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, globalCountById, yen)
     if leakAct then
+        state.thought = "Intercepting leaked enemies"
+        state.thoughtKind = "leak"
+        flashAction("Defending leak!", "leak", 1.8)
         updateNextPlacementVisual(cfg, nil, yen)
         updatePlaceAreaVisual(core, cfg, placed, equipped)
         return leakAct
@@ -2665,7 +2775,13 @@ function AutoPlace.Step(cfg)
         end
     end
 
-    local _, allFarms = collectUpgradeCandidates(core, cfg, placed)
+    local _, allFarms, allOthers = collectUpgradeCandidates(core, cfg, placed)
+    if cfg.AutoUpgrade then
+        local plannedUpg = planNextUpgrade(cfg, yen, allFarms, allOthers)
+        state.nextUpgrade = toUpgradeSnapshot(plannedUpg)
+    else
+        state.nextUpgrade = nil
+    end
     if not hasUnplacedFarm and cfg.AutoUpgrade and cfg.UpgradeFarmsFirst and myAttackers >= 1 and #allFarms > 0 then
         if state.lastFarmAction ~= "upgrade" then
             if stepUpgrade(core, cfg, placed, true) then
@@ -2677,6 +2793,8 @@ function AutoPlace.Step(cfg)
     end
 
     local nextCandidate = nil
+    local firstPlace = nil
+    local waitingTeammates = false
     local savingForFarm = false
     if cfg.AutoPlace ~= false and core.SpawnRF then
         for _, unitEntry in ipairs(equipped) do
@@ -2696,16 +2814,31 @@ function AutoPlace.Step(cfg)
                 and (not globalCap or currentGlobal < globalCap) then
                 local spot, reason = AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane)
                 if reason == "waiting_players" then
+                    waitingTeammates = true
                     state.lastAction = "Waiting for teammates"
                 elseif spot then
                     local cost = unitEntry.def.cost or 0
+                    local uname = displayUnitName(unitEntry.def, unitEntry.id)
+                    if not firstPlace then
+                        firstPlace = {
+                            unitEntry = unitEntry,
+                            spot = spot,
+                            name = uname,
+                            id = unitEntry.id,
+                            cost = cost,
+                            isFarm = unitEntry.isFarm == true,
+                            current = currentByUuid,
+                            cap = unitEntry.cap,
+                            surface = spot.surface,
+                        }
+                    end
                     if yen < cost then
                         if not nextCandidate and cfg.ShowNextPlacement then
                             nextCandidate = { unitEntry = unitEntry, spot = spot }
                         end
                         if unitEntry.isFarm and cfg.FarmsBeforeAttackers then
                             savingForFarm = true
-                            state.lastAction = "Saving for farm: " .. tostring(unitEntry.id)
+                            state.lastAction = "Saving for farm: " .. uname
                             break
                         end
                     elseif (now - lastT) >= cfg.PlaceDelay then
@@ -2720,7 +2853,24 @@ function AutoPlace.Step(cfg)
                         local ok, res = invokeRemote(core.SpawnRF, unitEntry.uuid, spawnCF)
                         if ok and res ~= false and type(res) ~= "string" then
                             state.lastFarmAction = "place"
-                            state.lastAction = "Placed " .. tostring(unitEntry.id)
+                            local pMsg = string.format("Placed %s (%d/%d)", uname, currentByUuid + 1, unitEntry.cap)
+                            state.lastAction = pMsg
+                            state.thought = pMsg
+                            state.thoughtKind = "place"
+                            flashAction(pMsg, "place", 1.6)
+                            if (currentByUuid + 1) < unitEntry.cap then
+                                state.nextPlace = {
+                                    name = uname,
+                                    id = unitEntry.id,
+                                    cost = cost,
+                                    isFarm = unitEntry.isFarm == true,
+                                    current = currentByUuid + 1,
+                                    cap = unitEntry.cap,
+                                    surface = spot.surface,
+                                }
+                            else
+                                state.nextPlace = nil
+                            end
                             table.insert(state.pending, {
                                 uuid = unitEntry.uuid,
                                 id = unitEntry.id,
@@ -2751,7 +2901,8 @@ function AutoPlace.Step(cfg)
                             if isLimitErr and unitEntry.id then
                                 state.blockedUntil[unitEntry.id] = now + backoff
                             end
-                            state.lastAction = "Place blocked: " .. tostring(unitEntry.id)
+                            state.lastAction = "Place blocked: " .. uname
+                            flashAction("Spot blocked: " .. uname .. " · Retrying", "wait", 1.1)
                         end
                     end
                 end
@@ -2759,10 +2910,58 @@ function AutoPlace.Step(cfg)
         end
     end
 
+    if firstPlace then
+        state.nextPlace = {
+            name = firstPlace.name,
+            id = firstPlace.id,
+            cost = firstPlace.cost,
+            isFarm = firstPlace.isFarm,
+            current = firstPlace.current,
+            cap = firstPlace.cap,
+            surface = firstPlace.surface,
+        }
+    else
+        state.nextPlace = nil
+    end
+
     updateNextPlacementVisual(cfg, nextCandidate, yen)
     updatePlaceAreaVisual(core, cfg, placed, equipped)
+    local didUpgrade = false
     if not savingForFarm then
-        stepUpgrade(core, cfg, placed, false)
+        didUpgrade = stepUpgrade(core, cfg, placed, false)
+    end
+
+    if not didUpgrade then
+        if waitingTeammates then
+            state.thought = "Waiting for teammates to load..."
+            state.thoughtKind = "wait"
+        elseif savingForFarm and state.nextPlace then
+            local need = math.max(0, (state.nextPlace.cost or 0) - yen)
+            state.thought = string.format("Saving ¥%s more for Farm: %s", formatYenShort(need), state.nextPlace.name)
+            state.thoughtKind = "save"
+        elseif state.nextPlace and yen < (state.nextPlace.cost or 0) then
+            local need = math.max(0, (state.nextPlace.cost or 0) - yen)
+            state.thought = string.format("Saving ¥%s more to place %s", formatYenShort(need), state.nextPlace.name)
+            state.thoughtKind = "save"
+        elseif state.nextPlace then
+            state.thought = string.format("Queueing %s (%d/%d)...", state.nextPlace.name, state.nextPlace.current + 1, state.nextPlace.cap)
+            state.thoughtKind = "place"
+        elseif state.nextUpgrade then
+            local need = math.max(0, (state.nextUpgrade.cost or 0) - yen)
+            if need > 0 then
+                state.thought = string.format("Saving ¥%s more to upgrade %s [%d→%d]", formatYenShort(need), state.nextUpgrade.name, state.nextUpgrade.upg, state.nextUpgrade.upg + 1)
+                state.thoughtKind = "save"
+            else
+                state.thought = string.format("Upgrading %s [%d→%d]...", state.nextUpgrade.name, state.nextUpgrade.upg, state.nextUpgrade.upg + 1)
+                state.thoughtKind = "upgrade"
+            end
+        elseif cfg.AutoPlace == false and not cfg.AutoUpgrade then
+            state.thought = "Watching buffs, votes & abilities"
+            state.thoughtKind = "buff"
+        else
+            state.thought = "All units maxed · Watching buffs & leaks"
+            state.thoughtKind = "maxed"
+        end
     end
     return nil
 end
@@ -2850,6 +3049,7 @@ end
 
 function AutoPlace.GetState()
     local yenObj = LocalPlayer and LocalPlayer:FindFirstChild("_stats") and LocalPlayer._stats:FindFirstChild("resource")
+    local flashActive = state.actionFlashText ~= nil and os.clock() < (state.actionFlashUntil or 0)
     return {
         running = state.running,
         wave = AutoPlace.GetWave(),
@@ -2859,6 +3059,14 @@ function AutoPlace.GetState()
         hillSpots = state.spots and state.spots.hillCount or 0,
         preview3D = state.preview3DActive,
         lastAction = state.lastAction,
+        thought = state.thought,
+        thoughtKind = state.thoughtKind,
+        actionFlash = flashActive and state.actionFlashText or nil,
+        actionFlashKind = flashActive and state.actionFlashKind or nil,
+        nextPlace = state.nextPlace,
+        nextUpgrade = state.nextUpgrade,
+        autoPlace = state.cfg and state.cfg.AutoPlace ~= false or false,
+        autoUpgrade = state.cfg and state.cfg.AutoUpgrade == true or false,
     }
 end
 
@@ -2887,6 +3095,13 @@ function AutoPlace.Start(userCfg)
     state.soldAll = false
     state.lastGroupBuffAt = {}
     state.lastAction = "Waiting for map"
+    state.thought = "Waiting for match map to load..."
+    state.thoughtKind = "wait"
+    state.actionFlashText = nil
+    state.actionFlashKind = nil
+    state.actionFlashUntil = 0
+    state.nextPlace = nil
+    state.nextUpgrade = nil
 
     state.thread = task.spawn(function()
         local core
@@ -2928,6 +3143,13 @@ function AutoPlace.Stop()
     state.pendingLeakSpawns = {}
     state.lastFarmAction = "place"
     state.lastAction = "Stopped"
+    state.thought = "Idle"
+    state.thoughtKind = "idle"
+    state.actionFlashText = nil
+    state.actionFlashKind = nil
+    state.actionFlashUntil = 0
+    state.nextPlace = nil
+    state.nextUpgrade = nil
     AutoPlace.ClearVisuals()
     if state.pickConn then pcall(function() state.pickConn:Disconnect() end); state.pickConn = nil end
     if state.pickKeyConn then pcall(function() state.pickKeyConn:Disconnect() end); state.pickKeyConn = nil end
@@ -10492,20 +10714,60 @@ new("Frame", {
     BackgroundColor3 = C.border, BorderSizePixel = 0,
     Position = UDim2.fromOffset(0, 0), Size = UDim2.new(1, 0, 0, 1),
 }, footer)
+local footerGlow = new("Frame", {
+    Name = "LiveAccentLine", BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+    Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.45, 0, 0, 1),
+    BackgroundTransparency = 0.25,
+}, footer)
+new("UIGradient", {
+    Color = ColorSequence.new({
+        ColorSequenceKeypoint.new(0, C.pink),
+        ColorSequenceKeypoint.new(0.55, C.purple),
+        ColorSequenceKeypoint.new(1, C.cyan),
+    }),
+    Transparency = NumberSequence.new({
+        NumberSequenceKeypoint.new(0, 0),
+        NumberSequenceKeypoint.new(0.7, 0.35),
+        NumberSequenceKeypoint.new(1, 1),
+    }),
+}, footerGlow)
 
-UI.footerHint = label(footer, "Status: Ready  ·  RightControl to hide", { 12, 0, 1, -170, 1, 0 }, 11, C.muted)
+UI.brainChip = new("Frame", {
+    Name = "BrainChip", BackgroundColor3 = C.raised, BorderSizePixel = 0,
+    Position = UDim2.fromOffset(10, 5), Size = UDim2.fromOffset(56, 17),
+}, footer)
+corner(UI.brainChip, 5)
+UI.brainChipStroke = stroke(UI.brainChip, C.border, 1, 0.25)
+UI.brainDot = new("Frame", {
+    Name = "PulseDot", BackgroundColor3 = C.dim, BorderSizePixel = 0,
+    Position = UDim2.fromOffset(5, 5), Size = UDim2.fromOffset(6, 6),
+}, UI.brainChip)
+corner(UI.brainDot, 3)
+UI.brainTag = label(UI.brainChip, "IDLE", { 14, 0, 1, -16, 1, 0 }, 9, C.muted, BOLD, Enum.TextXAlignment.Center)
+
+UI.footerHint = label(footer, "Standing by  ·  Enable Auto Play or Lobby modules", { 72, 4, 1, -214, 0, 18 }, 11, C.text, FONT)
 UI.footerHint.Name = "Feedback"
+UI.footerHint.RichText = true
+UI.footerHint.TextTruncate = Enum.TextTruncate.AtEnd
+
+UI.footerQueue = label(footer, "<font color=\"#6A6E82\">All engines standby · Toggle any module to begin</font>", { 12, 23, 1, -138, 0, 17 }, 11, C.muted, FONT)
+UI.footerQueue.Name = "NextQueue"
+UI.footerQueue.RichText = true
+UI.footerQueue.TextTruncate = Enum.TextTruncate.AtEnd
+
+UI.footerKeyHint = label(footer, "RightControl · Hide", { 0, 23, 0, 114, 0, 17 }, 10, C.dim, FONT, Enum.TextXAlignment.Right)
+UI.footerKeyHint.Position = UDim2.new(1, -124, 0, 23)
 
 UI.statusBadge = new("Frame", {
     Name = "EngineStatus", BackgroundTransparency = 1, BorderSizePixel = 0,
-    Position = UDim2.new(1, -156, 0, 3), Size = UDim2.fromOffset(146, 22),
+    Position = UDim2.new(1, -138, 0, 3), Size = UDim2.fromOffset(128, 19),
 }, footer)
 UI.statusDot = new("Frame", {
     BackgroundColor3 = C.dim, BorderSizePixel = 0,
-    Position = UDim2.fromOffset(6, 7), Size = UDim2.fromOffset(7, 7),
+    Position = UDim2.fromOffset(4, 6), Size = UDim2.fromOffset(7, 7),
 }, UI.statusBadge)
 corner(UI.statusDot, 4)
-UI.statusLabel = label(UI.statusBadge, "Idle", { 18, 0, 1, -22, 1, 0 }, 11, C.muted, BOLD, Enum.TextXAlignment.Right)
+UI.statusLabel = label(UI.statusBadge, "Idle", { 16, 0, 1, -20, 1, 0 }, 11, C.muted, BOLD, Enum.TextXAlignment.Right)
 
 UI.pill = button(root, "Open BBP Center", UDim2.new(0.5, -68, 0, 12), UDim2.fromOffset(136, 38), C.purple, C.onAccent, 12)
 UI.pill.Name = "OpenHub"
@@ -11504,7 +11766,7 @@ local function layoutWindow(animated)
     local stackMetrics = width < 660
     local horizontalTabs = stackMetrics or height < 420
     local headerHeight = 52
-    local footerHeight = 28
+    local footerHeight = 44
     local windowHeight = S.minimized and headerHeight or height
     local windowSize = UDim2.fromOffset(width, windowHeight)
     local position = UDim2.new(0.5, 0, 0.5, -height / 2)
@@ -11577,9 +11839,47 @@ local function enqueueUiTask(fn)
     end
 end
 
+local function escRich(s)
+    return tostring(s or "")
+        :gsub("&", "&amp;")
+        :gsub("<", "&lt;")
+        :gsub(">", "&gt;")
+end
+
+local function fmtYenCompact(n)
+    n = math.max(0, math.floor(tonumber(n) or 0))
+    if n >= 1000000 then
+        return string.format("%.2fM", n / 1000000)
+    elseif n >= 10000 then
+        return string.format("%.1fk", n / 1000)
+    end
+    return prettyNumber(n)
+end
+
+local function setBrainChip(tag, color)
+    if not UI.brainChip then return end
+    if S._lastBrainTag ~= tag then
+        S._lastBrainTag = tag
+        UI.brainTag.Text = tag
+    end
+    if S._lastBrainColor ~= color then
+        S._lastBrainColor = color
+        UI.brainDot.BackgroundColor3 = color
+        UI.brainTag.TextColor3 = color
+        if UI.brainChipStroke then
+            UI.brainChipStroke.Color = color
+            UI.brainChipStroke.Transparency = (color == C.dim) and 0.65 or 0.35
+        end
+    end
+end
+
 local function showMessage(s)
     restoreUiCapability()
-    UI.footerHint.Text = "Status: " .. tostring(s) .. "  ·  RightControl to hide"
+    local msg = tostring(s or "")
+    S.toastText = msg
+    S.toastUntil = os.clock() + 2.2
+    setBrainChip("SYNC", C.pink)
+    UI.footerHint.Text = "<font color=\"#F0F2F8\">" .. escRich(msg) .. "</font>"
 end
 
 local function shouldPlaceEngineRun()
@@ -16702,6 +17002,200 @@ local function readWave()
     return nil
 end
 
+local function safeEngineState(mod)
+    if type(mod) ~= "table" or type(mod.GetState) ~= "function" then return nil end
+    local ok, st = pcall(mod.GetState)
+    return (ok and type(st) == "table") and st or nil
+end
+
+local function isGenericStatus(s)
+    if type(s) ~= "string" or s == "" then return true end
+    local low = s:lower()
+    return low == "idle"
+        or low == "ready"
+        or low == "listening"
+        or low == "stopped"
+        or low == "summer lobby ready"
+        or low == "summer match ready"
+        or low == "events active"
+        or low == "extras active"
+        or low == "misc active"
+        or low == "main active"
+        or low == "active"
+end
+
+local BRAIN_STYLE = {
+    place   = { tag = "PLACE", color = C.pink,   hex = "#F266A5" },
+    upgrade = { tag = "UPG",   color = C.cyan,   hex = "#7CD6EC" },
+    save    = { tag = "SAVE",  color = C.gold,   hex = "#FBCD74" },
+    buff    = { tag = "BUFF",  color = C.purple, hex = "#9C68FA" },
+    leak    = { tag = "LEAK",  color = C.red,    hex = "#E35A68" },
+    sell    = { tag = "SELL",  color = C.gold,   hex = "#FBCD74" },
+    maxed   = { tag = "MAXED", color = C.green,  hex = "#6EE2A8" },
+    done    = { tag = "DONE",  color = C.green,  hex = "#6EE2A8" },
+    wait    = { tag = "WAIT",  color = C.cyan,   hex = "#7CD6EC" },
+    idle    = { tag = "IDLE",  color = C.dim,    hex = "#9A9EB2" },
+}
+
+local function refreshLiveFooter(now, currentYen, active)
+    local inMatch = workspace:FindFirstChild("_BASES") ~= nil
+    local pSt = S.placeRunning and safeEngineState(AutoPlace) or nil
+    local mSt = S.mainRunning and safeEngineState(AutoMain) or nil
+    local sSt = S.summerRunning and safeEngineState(AutoSummer) or nil
+    local evSt = S.eventsRunning and safeEngineState(AutoEvents) or nil
+    local miSt = S.miscRunning and safeEngineState(AutoMisc) or nil
+    local exSt = S.extrasRunning and safeEngineState(AutoExtras) or nil
+    local whSt = S.webhookRunning and safeEngineState(AutoWebhook) or nil
+
+    -- Row 1: Current AI thought / live action (unless a 2.2s user toast is flashing)
+    if now >= (S.toastUntil or 0) then
+        local chipTag, chipCol, thoughtRich
+
+        -- 1) Live action flash from AutoPlace (Placed / Upgraded / Buff / Leak / Sell)
+        if inMatch and pSt and type(pSt.actionFlash) == "string" and pSt.actionFlash ~= "" then
+            local stMeta = BRAIN_STYLE[pSt.actionFlashKind or "place"] or BRAIN_STYLE.place
+            chipTag = stMeta.tag
+            chipCol = stMeta.color
+            thoughtRich = "<font color=\"" .. stMeta.hex .. "\"><b>⚡</b></font> <font color=\"#F0F2F8\">" .. escRich(pSt.actionFlash) .. "</font>"
+        end
+
+        -- 2) High-priority active action from Summer / Main / Webhook (card pick, end-match, webhook send, leave)
+        if not thoughtRich then
+            local candidates = {
+                { st = sSt, tag = "SUMMER", col = C.purple, hex = "#9C68FA" },
+                { st = mSt, tag = "MAIN",   col = C.pink,   hex = "#F266A5" },
+                { st = evSt, tag = "EVENT", col = C.cyan,   hex = "#7CD6EC" },
+                { st = whSt, tag = "HOOK",  col = C.green,  hex = "#6EE2A8" },
+                { st = miSt, tag = "MISC",  col = C.gold,   hex = "#FBCD74" },
+                { st = exSt, tag = "EXTRA", col = C.cyan,   hex = "#7CD6EC" },
+            }
+            for _, c in ipairs(candidates) do
+                local stText = c.st and c.st.status
+                if not isGenericStatus(stText) then
+                    local low = stText:lower()
+                    local isUrgentMatchAction = (not inMatch)
+                        or low:find("card", 1, true)
+                        or low:find("leave", 1, true)
+                        or low:find("replay", 1, true)
+                        or low:find("next", 1, true)
+                        or low:find("webhook", 1, true)
+                        or low:find("sent", 1, true)
+                        or low:find("weather", 1, true)
+                        or low:find("vote", 1, true)
+                        or low:find("sell", 1, true)
+                        or low:find("summon", 1, true)
+                    if isUrgentMatchAction then
+                        chipTag = low:find("card", 1, true) and "CARD" or c.tag
+                        chipCol = c.col
+                        thoughtRich = "<font color=\"" .. c.hex .. "\"><b>▸</b></font> <font color=\"#F0F2F8\">" .. escRich(stText) .. "</font>"
+                        break
+                    end
+                end
+            end
+        end
+
+        -- 3) In-match AutoPlace live brain thought
+        if not thoughtRich and inMatch and pSt and type(pSt.thought) == "string" and pSt.thought ~= "" then
+            local stMeta = BRAIN_STYLE[pSt.thoughtKind or "idle"] or BRAIN_STYLE.idle
+            chipTag = stMeta.tag
+            chipCol = stMeta.color
+            thoughtRich = "<font color=\"" .. stMeta.hex .. "\"><b>●</b></font> <font color=\"#F0F2F8\">" .. escRich(pSt.thought) .. "</font>"
+        end
+
+        -- 4) Fallback when active in lobby or match without specific thought
+        if not thoughtRich then
+            if active then
+                chipTag = inMatch and "MATCH" or "LOBBY"
+                chipCol = inMatch and C.cyan or C.purple
+                thoughtRich = "<font color=\"#9A9EB2\">" .. (inMatch and "Monitoring match state..." or "Scanning lobby &amp; waiting for trigger...") .. "</font>"
+            else
+                chipTag = "IDLE"
+                chipCol = C.dim
+                thoughtRich = "<font color=\"#9A9EB2\">Standing by · Enable Auto Play or Lobby modules</font>"
+            end
+        end
+
+        setBrainChip(chipTag, chipCol)
+        UI.footerHint.Text = thoughtRich
+    end
+
+    -- Row 2: Next Place & Next Upgrade live pipeline (in-match) OR active module strip (in-lobby)
+    if UI.footerQueue then
+        if inMatch and pSt then
+            local placePart
+            if pSt.nextPlace then
+                local np = pSt.nextPlace
+                local cost = tonumber(np.cost) or 0
+                local ready = currentYen >= cost
+                local tagText = np.isFarm and "▸ FARM" or "▸ PLACE"
+                local tagHex = np.isFarm and "#FBCD74" or "#F266A5"
+                local yenHex = ready and "#6EE2A8" or "#FBCD74"
+                local yenStr = ready
+                    and ("¥" .. fmtYenCompact(cost))
+                    or ("¥" .. fmtYenCompact(currentYen) .. "/" .. fmtYenCompact(cost))
+                placePart = string.format(
+                    "<font color=\"%s\"><b>%s</b></font> <font color=\"#F0F2F8\">%s</font> <font color=\"#9A9EB2\">(%d/%d)</font> <font color=\"%s\">%s</font>",
+                    tagHex, tagText, escRich(np.name), tonumber(np.current) or 0, tonumber(np.cap) or 1, yenHex, yenStr
+                )
+            elseif pSt.autoPlace then
+                placePart = "<font color=\"#6EE2A8\"><b>✓ ALL PLACED</b></font>"
+            else
+                placePart = "<font color=\"#6A6E82\">▸ PLACE OFF</font>"
+            end
+
+            local upgPart
+            if pSt.nextUpgrade then
+                local nu = pSt.nextUpgrade
+                local cost = tonumber(nu.cost) or 0
+                local ready = currentYen >= cost
+                local yenHex = ready and "#6EE2A8" or "#FBCD74"
+                local yenStr = ready
+                    and ("¥" .. fmtYenCompact(cost))
+                    or ("¥" .. fmtYenCompact(currentYen) .. "/" .. fmtYenCompact(cost))
+                upgPart = string.format(
+                    "<font color=\"#7CD6EC\"><b>▲ UPG</b></font> <font color=\"#F0F2F8\">%s</font> <font color=\"#9A9EB2\">[%d→%d]</font> <font color=\"%s\">%s</font>",
+                    escRich(nu.name), tonumber(nu.upg) or 0, (tonumber(nu.upg) or 0) + 1, yenHex, yenStr
+                )
+            elseif pSt.autoUpgrade then
+                upgPart = "<font color=\"#6EE2A8\"><b>★ ALL MAXED</b></font>"
+            else
+                upgPart = "<font color=\"#6A6E82\">▲ UPG OFF</font>"
+            end
+
+            UI.footerQueue.Text = placePart .. "  <font color=\"#484864\">│</font>  " .. upgPart
+        else
+            local mods = {}
+            if S.placeRunning then table.insert(mods, "AutoPlay") end
+            if S.mainRunning then table.insert(mods, "Main") end
+            if S.summerRunning then table.insert(mods, "Summer") end
+            if S.eventsRunning then table.insert(mods, "Events") end
+            if S.miscRunning then table.insert(mods, "Misc") end
+            if S.extrasRunning then table.insert(mods, "Extras") end
+            if S.webhookRunning then table.insert(mods, "Webhook") end
+            if #mods > 0 then
+                UI.footerQueue.Text = "<font color=\"#9C68FA\"><b>◆ ACTIVE</b></font> <font color=\"#F0F2F8\">"
+                    .. escRich(table.concat(mods, " · "))
+                    .. "</font>  <font color=\"#484864\">│</font>  <font color=\"#9A9EB2\">"
+                    .. (inMatch and "AutoPlay paused" or "Lobby Mode")
+                    .. "</font>"
+            else
+                UI.footerQueue.Text = "<font color=\"#6A6E82\">All engines standby · Toggle any module to begin</font>"
+            end
+        end
+    end
+
+    -- Subtle heartbeat pulse on live dots when active
+    if active then
+        S._pulseOn = not S._pulseOn
+        local targetT = S._pulseOn and 0 or 0.45
+        if UI.brainDot then UI.brainDot.BackgroundTransparency = targetT end
+        if UI.statusDot then UI.statusDot.BackgroundTransparency = targetT end
+    else
+        if UI.brainDot then UI.brainDot.BackgroundTransparency = 0 end
+        if UI.statusDot then UI.statusDot.BackgroundTransparency = 0 end
+    end
+end
+
 local function refreshHeader()
     if S.disposed then return end
     if UI.clockLabel then
@@ -16709,9 +17203,10 @@ local function refreshHeader()
     end
     local stats = LocalPlayer:FindFirstChild("_stats")
     local res = stats and stats:FindFirstChild("resource")
-    UI.yenLabel.Text = "¥ " .. prettyNumber(res and res.Value or 0)
+    local currentYen = res and tonumber(res.Value) or 0
+    UI.yenLabel.Text = "¥ " .. prettyNumber(currentYen)
 
-    local active = S.placeRunning or S.mainRunning or S.summerRunning or S.eventsRunning or S.miscRunning or S.extrasRunning
+    local active = S.placeRunning or S.mainRunning or S.summerRunning or S.eventsRunning or S.miscRunning or S.extrasRunning or S.webhookRunning
     local wave = active and readWave() or nil
     if S.placeRunning and wave then
         UI.statusLabel.Text = "Wave " .. tostring(wave)
@@ -16723,7 +17218,7 @@ local function refreshHeader()
         UI.statusLabel.Text = "Events on"
     elseif S.mainRunning then
         UI.statusLabel.Text = "Main on"
-    elseif S.miscRunning or S.extrasRunning then
+    elseif S.miscRunning or S.extrasRunning or S.webhookRunning then
         UI.statusLabel.Text = "Active"
     else
         UI.statusLabel.Text = "Idle"
@@ -16734,6 +17229,8 @@ local function refreshHeader()
         animate(UI.statusDot, { BackgroundColor3 = active and C.pink or C.dim })
         animate(UI.statusLabel, { TextColor3 = active and C.text or C.muted })
     end
+
+    refreshLiveFooter(os.clock(), currentYen, active)
 end
 
 S.bgThread = task.spawn(function()

@@ -10417,6 +10417,10 @@ local main = new("Frame", {
 corner(main, 12)
 stroke(main, C.border)
 local windowScale = new("UIScale", { Name = "WindowScale" }, main)
+local function getUiScale()
+    return math.clamp((tonumber(metaCfg.UiScale) or 100) / 100, 0.5, 1.5)
+end
+windowScale.Scale = getUiScale()
 
 local header = new("Frame", {
     Name = "TitleBar", BackgroundColor3 = C.header,
@@ -11918,10 +11922,12 @@ addConnection(header.InputBegan, function(input)
             if delta.Magnitude < 3 then return end
             if tweens[main] then layoutWindow() end
             cancelAnimation(windowScale)
-            windowScale.Scale = 1
-            start = main.AbsolutePosition - root.AbsolutePosition + Vector2.new(main.Size.X.Offset / 2, 0)
+            local sc = getUiScale()
+            windowScale.Scale = sc
+            start = main.AbsolutePosition - root.AbsolutePosition + Vector2.new((main.Size.X.Offset * sc) / 2, 0)
         end
-        local position = clampWindowPosition(start.X + delta.X, start.Y + delta.Y, main.Size.X.Offset, main.Size.Y.Offset)
+        local sc = getUiScale()
+        local position = clampWindowPosition(start.X + delta.X, start.Y + delta.Y, main.Size.X.Offset * sc, main.Size.Y.Offset * sc)
         S.windowPosition = Vector2.new(position.X.Offset, position.Y.Offset)
         main.Position = position
     end)
@@ -15271,9 +15277,15 @@ local function buildConfigTab()
         function() return tonumber(metaCfg.UiScale) or 100 end,
         function(v)
             metaCfg.UiScale = v
-            if S.visible then windowScale.Scale = v / 100 end
+            cancelAnimation(windowScale)
+            if S.visible then windowScale.Scale = getUiScale() end
         end,
         function(v) return tostring(math.floor(v + 0.5)) .. "%" end)
+    table.insert(repainters, function()
+        if S.visible and not tweens[windowScale] then
+            windowScale.Scale = getUiScale()
+        end
+    end)
     makeToggle(menuGrp, "Auto Hide Menu", "Minimizes the hub automatically when a match starts",
         function() return metaCfg.AutoHideMenu end,
         function(v) metaCfg.AutoHideMenu = v end,
@@ -16600,15 +16612,16 @@ local function setVisible(show)
     if not show then closeDropdown(true) end
     S.visible = show
     main.Interactable = show
+    local targetScale = getUiScale()
     if show then
         UI.pill.Visible = false
         if not main.Visible then
-            windowScale.Scale = 0.90
+            windowScale.Scale = targetScale * 0.90
             main.Visible = true
         end
-        animate(windowScale, { Scale = 1 }, 0.34)
+        animate(windowScale, { Scale = targetScale }, 0.28)
     else
-        animate(windowScale, { Scale = 0.94 }, 0.18, function()
+        animate(windowScale, { Scale = targetScale * 0.94 }, 0.18, function()
             main.Visible = false
             pillScale.Scale = 0.88
             UI.pill.Visible = true
@@ -17035,13 +17048,6 @@ local inMatch = AutoMain and type(AutoMain.IsLobby) == "function" and (not AutoM
 local startVisible = not (metaCfg.AutoHideMenu == true and inMatch)
 if startVisible then
     setVisible(true)
-    if tonumber(metaCfg.UiScale) and metaCfg.UiScale ~= 100 then
-        task.delay(0.36, function()
-            if not S.disposed and S.visible then
-                windowScale.Scale = math.clamp(metaCfg.UiScale / 100, 0.7, 1.3)
-            end
-        end)
-    end
 else
     main.Visible = false
     UI.pill.Visible = true

@@ -4398,7 +4398,26 @@ local function readEquipped()
                 local def = id and units[id]
                 local info = type(def) == "table" and def or {}
                 local name = info.name or info.display_name or info.unit_name or rec.name or id or "Unknown Unit"
-                local tag = (info.farm_amount ~= nil or info._NO_ATTACKS_UNIT == true) and "FARM"
+                local isFarmUnit = (tonumber(info.farm_amount) or 0) > 0 or info.is_farm == true
+                    or (type(info.unit_type) == "string" and info.unit_type:lower():find("farm", 1, true) ~= nil)
+                if not isFarmUnit and type(info.upgrade) == "table" then
+                    for _, uTier in pairs(info.upgrade) do
+                        if type(uTier) == "table" and (tonumber(uTier.farm_amount) or 0) > 0 then
+                            isFarmUnit = true
+                            break
+                        end
+                    end
+                end
+                local idL = tostring(id or ""):lower()
+                local nmL = tostring(name):lower()
+                if not isFarmUnit and (idL:find("bulma", 1, true) or idL:find("bulby", 1, true)
+                    or idL:find("speedwagon", 1, true) or idL:find("takaroda", 1, true)
+                    or nmL:find("bulby", 1, true) or nmL:find("bulma", 1, true)
+                    or nmL:find("speedcart", 1, true) or nmL == "c.e.o.") then
+                    isFarmUnit = true
+                end
+                local tag = isFarmUnit and "FARM"
+                    or (info._NO_ATTACKS_UNIT == true and "SUPPORT")
                     or (info.hill_unit and "HILL")
                     or (info.hybrid_placement and "HYBRID") or "GROUND"
                 result[slot] = { name = tostring(name), id = tostring(id or ""), tag = tag }

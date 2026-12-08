@@ -647,7 +647,7 @@ end
 
 local function isFarmDef(def, unitId)
     if type(def) ~= "table" then return false end
-    if def.farm_amount ~= nil or def._NO_ATTACKS_UNIT == true or def.is_farm == true then
+    if (tonumber(def.farm_amount) or 0) > 0 or def.is_farm == true then
         return true
     end
     if type(def.unit_type) == "string" and def.unit_type:lower():find("farm", 1, true) then
@@ -655,7 +655,7 @@ local function isFarmDef(def, unitId)
     end
     if type(def.upgrade) == "table" then
         for _, upg in pairs(def.upgrade) do
-            if type(upg) == "table" and upg.farm_amount ~= nil then
+            if type(upg) == "table" and (tonumber(upg.farm_amount) or 0) > 0 then
                 return true
             end
         end
@@ -750,7 +750,7 @@ local function snapshotPlacedUnits(core, cfg)
                 local uuid = uuidVal and uuidVal.Value or nil
                 local uid = (st and st:FindFirstChild("id") and st.id.Value) or u.Name
                 local udef = uid and core.UnitsData[uid]
-                local farmFlag = (udef and isFarmDef(udef))
+                local farmFlag = (udef and isFarmDef(udef, uid))
                     or ((tonumber(readStatValue(st, "farm_amount", 0)) or 0) > 0)
                 if uid then
                     globalCountById[uid] = (globalCountById[uid] or 0) + 1
@@ -1168,7 +1168,7 @@ local function stepSellAtWave(core, cfg, placed)
                 local st = u.model:FindFirstChild("_stats")
                 local def = u.id and core.UnitsData[u.id]
                 local farmAmt = tonumber(readStatValue(st, "farm_amount", 0)) or 0
-                if farmAmt > 0 or (def and isFarmDef(def)) then
+                if farmAmt > 0 or (def and isFarmDef(def, u.id)) then
                     invokeRemote(core.SellRF, u.model)
                     task.wait(0.08)
                 end
@@ -2033,7 +2033,7 @@ function AutoPlace.ShowPreview3D(userCfg, existingResult)
         if type(entry) == "table" and type(entry.pos) == "table" and #entry.pos >= 3 then
             local pos = Vector3.new(entry.pos[1], entry.pos[2], entry.pos[3])
             local def = entry.id and core.UnitsData[entry.id]
-            local isFarm = def and isFarmDef(def) or false
+            local isFarm = def and isFarmDef(def, entry.id) or false
             local color = isFarm and Color3.fromRGB(250, 204, 21)
                 or (entry.surface == "hill" and Color3.fromRGB(56, 189, 248) or Color3.fromRGB(168, 85, 247))
 

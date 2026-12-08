@@ -1449,9 +1449,41 @@ local function stepDeleteCharms(cfg, remotes)
     end
 end
 
+local DEFAULT_PRIORITY_LIST = {
+    "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+    "Misty Village", "Event Tower", "Raid", "Artifact Stage",
+    "Legend Stages", "Portals", "Infinity Mansion", "Relics",
+    "Evolve", "Worthiness", "Cursed Womb", "Story",
+}
+
+local function setSummerReady(isReady)
+    if type(ENV) ~= "table" then return end
+    if type(ENV._AA_MODE_READY) ~= "table" then ENV._AA_MODE_READY = {} end
+    ENV._AA_MODE_READY["Summer Hunt"] = isReady and os.clock() or nil
+end
+
+local function isHigherThanSummerReady()
+    if type(ENV) ~= "table" or type(ENV._AA_MODE_READY) ~= "table" then return false, nil end
+    local order = (type(ENV._AA_JOIN_PRIORITY) == "table" and #ENV._AA_JOIN_PRIORITY > 0) and ENV._AA_JOIN_PRIORITY or DEFAULT_PRIORITY_LIST
+    local myRank
+    for i, lbl in ipairs(order) do
+        if lbl == "Summer Hunt" then myRank = i; break end
+    end
+    if not myRank then return false, nil end
+    local now = os.clock()
+    for i = 1, myRank - 1 do
+        local ts = ENV._AA_MODE_READY[order[i]]
+        if type(ts) == "number" and (now - ts) <= 6.0 then
+            return true, order[i]
+        end
+    end
+    return false, nil
+end
+
 local function stepLobbyJoin(cfg, remotes)
     local w = refreshLobbyWeatherState()
     if not cfg.AutoJoinSummerHunt then
+        setSummerReady(false)
         ENV._AS_PRIORITY_JOIN = false
         return
     end
@@ -1464,12 +1496,21 @@ local function stepLobbyJoin(cfg, remotes)
     local isSkippedMap = w and isInSet(cfg.SkipMaps, w.mapName, w.mapId)
 
     if isSkippedWeather or isSkippedMap then
+        setSummerReady(false)
         ENV._AS_PRIORITY_JOIN = false
         state.status = "Wait Summer Hunt (" .. (isSkippedMap and "Skipped Map" or "Skipped Weather") .. ")"
         return
     end
 
-    -- Hold priority join when a wanted weather is active so AutoMain doesn't hijack another mode
+    setSummerReady(true)
+    local higherBlocked, higherLabel = isHigherThanSummerReady()
+    if higherBlocked then
+        ENV._AS_PRIORITY_JOIN = false
+        state.status = "Yielded to " .. tostring(higherLabel)
+        return
+    end
+
+    -- Hold priority join when Summer Hunt is ready & highest active priority so AutoMain doesn't hijack another mode
     ENV._AS_PRIORITY_JOIN = true
     if os.clock() < state.nextJoinAt or os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then return end
     state.nextJoinAt = os.clock() + 6.0
@@ -1631,6 +1672,7 @@ function AutoSummer.Step(userCfg)
         stepTravelingMerchant(cfg, remotes)
         stepLobbyJoin(cfg, remotes)
     else
+        setSummerReady(false)
         ENV._AS_PRIORITY_JOIN = false
         stepInMatch(cfg, remotes)
     end
@@ -1675,6 +1717,7 @@ end
 function AutoSummer.Stop()
     state.running = false
     state.status = "Idle"
+    setSummerReady(false)
     ENV._AS_PRIORITY_JOIN = false
     ENV._AS_WANT_RETURN_LOBBY = false
     if state.thread then

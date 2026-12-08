@@ -11,6 +11,7 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local TeleportService = game:GetService("TeleportService")
+local HttpService = game:GetService("HttpService")
 
 local LocalPlayer = Players.LocalPlayer
 local LOBBY_PLACE_ID = 8304191830
@@ -38,6 +39,15 @@ local DEFAULT_CONFIG = {
     Difficulty = "Normal", -- Normal | Hard | Nightmare
     FriendsOnly = true,
     FindMatch = false,
+
+    -- Per-Mode Independent Auto Join & Saved Targets (Multi-Mode Priority)
+    AutoDailyChallenge = false,
+    DailyJoinMode = "Global", -- Global | Own Pod (Friends) | Own Pod (Public) | Find Match
+    AutoChallenge = false,
+    ChallengeJoinMode = "Global", -- Global | Own Pod (Friends) | Own Pod (Public) | Find Match
+    ChallengeOncePerReset = true,
+    ModeAutoJoin = {}, -- [modeKey] = boolean
+    ModeTargets = {},  -- [modeKey] = { WorldId, Act, LevelId, Difficulty, FriendsOnly, FindMatch, MansionRoom, MansionDifficulty, JoinLastAct, JoinLastRoom, WorldSkip }
 
     -- Story / Mansion Progression Helpers
     JoinLastAct = false,
@@ -101,15 +111,39 @@ local state = {
     deletedUuids = {},
     dailyClearedDay = nil,
     dailyFileCheckedDay = nil,
+    normalChallengeClearedKey = nil,
+    normalChallengeFileCheckedKey = nil,
+    latchedMatchMode = nil,
 }
 
-local ENV = _G
-do
-    if type(getgenv) == "function" then
-        local okG, g = pcall(getgenv)
-        if okG and type(g) == "table" then ENV = g end
-    end
-end
+local DEFAULT_JOIN_PRIORITY = {
+    "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+    "Misty Village", "Event Tower", "Raid", "Artifact Stage",
+    "Legend Stages", "Portals", "Infinity Mansion", "Relics",
+    "Evolve", "Worthiness", "Cursed Womb", "Story",
+}
+
+local MODE_TO_PRIO_NAME = {
+    DailyChallenge = "Daily Challenge",
+    Challenge = "Challenge",
+    Raid = "Raid",
+    Artifact = "Artifact Stage",
+    Legend = "Legend Stages",
+    Portal = "Portals",
+    Mansion = "Infinity Mansion",
+    Story = "Story",
+}
+
+local PRIO_NAME_TO_MODE = {
+    ["Daily Challenge"] = "DailyChallenge",
+    ["Challenge"] = "Challenge",
+    ["Raid"] = "Raid",
+    ["Artifact Stage"] = "Artifact",
+    ["Legend Stages"] = "Legend",
+    ["Portals"] = "Portal",
+    ["Infinity Mansion"] = "Mansion",
+    ["Story"] = "Story",
+}
 
 -- Daily Challenge resets server-wide at 07:00 ICT (UTC+7) == 00:00:00 UTC exact
 local function getDailyResetDayKey()
@@ -135,27 +169,38 @@ local function markDailyChallengeClearedToday()
     end
 end
 
+local function deepCopy(v)
+    if type(v) ~= "table" then return v end
+    local out = {}
+    for k, sv in pairs(v) do out[k] = deepCopy(sv) end
+    return out
+end
+
 local function mergeConfig(userCfg)
-    local cfg = {}
-    for k, v in pairs(DEFAULT_CONFIG) do
-        if type(v) == "table" then
-            local cp = {}
-            for sk, sv in pairs(v) do cp[sk] = sv end
-            cfg[k] = cp
-        else
-            cfg[k] = v
-        end
-    end
+    local cfg = deepCopy(DEFAULT_CONFIG)
     if type(userCfg) == "table" then
         for k, v in pairs(userCfg) do
             if type(v) == "table" and type(cfg[k]) == "table" then
-                local cp = {}
-                for sk, sv in pairs(v) do cp[sk] = sv end
-                cfg[k] = cp
+                cfg[k] = deepCopy(v)
             else
                 cfg[k] = v
             end
         end
+    end
+    cfg.ModeAutoJoin = type(cfg.ModeAutoJoin) == "table" and cfg.ModeAutoJoin or {}
+    cfg.ModeTargets = type(cfg.ModeTargets) == "table" and cfg.ModeTargets or {}
+    if cfg.AutoJoin == true and type(cfg.ModeKind) == "string" and cfg.ModeAutoJoin[cfg.ModeKind] == nil then
+        cfg.ModeAutoJoin[cfg.ModeKind] = true
+    end
+    if cfg.AutoDailyChallenge == true then
+        cfg.ModeAutoJoin.DailyChallenge = true
+    elseif cfg.ModeAutoJoin.DailyChallenge == true then
+        cfg.AutoDailyChallenge = true
+    end
+    if cfg.AutoChallenge == true then
+        cfg.ModeAutoJoin.Challenge = true
+    elseif cfg.ModeAutoJoin.Challenge == true then
+        cfg.AutoChallenge = true
     end
     return cfg
 end
@@ -826,9 +871,15 @@ local function isInDailyChallengeMatch(cfg)
                 return true
             end
         end
+        if ld.is_infinite == true or ld.is_raid == true then
+            return false
+        end
     end
     local dataFolder = workspace:FindFirstChild("_DATA")
     if dataFolder then
+        if readValue(dataFolder, "IsDailyChallenge", false) == true then
+            return true
+        end
         for _, key in ipairs({ "Level", "MapName", "Challenge", "Mode" }) do
             local s = tostring(readValue(dataFolder, key, "") or ""):lower()
             if s:find("daily", 1, true) then
@@ -848,7 +899,238 @@ local function isInDailyChallengeMatch(cfg)
             end
         end
     end
-    return type(cfg) == "table" and cfg.ModeKind == "DailyChallenge"
+    if state.latchedMatchMode == "DailyChallenge" then
+        return true
+    end
+    return false
+end
+
+local function getNormalChallengeMarkerPath()
+    local uid = LocalPlayer and LocalPlayer.UserId or 0
+    return "BBPCenter_NormalChallenge_" .. tostring(uid) .. ".txt"
+end
+
+local function getNormalChallengeKey()
+    local root = workspace:FindFirstChild("_CHALLENGES") and workspace._CHALLENGES:FindFirstChild("Challenges")
+    if root then
+        local parts = {}
+        for _, pod in ipairs(root:GetChildren()) do
+            local cid = readValue(pod, "challenge_id", nil)
+                or readValue(pod, "current_challenge", nil)
+                or readValue(pod, "ChallengeId", nil)
+            if cid ~= nil and tostring(cid) ~= "" then
+                return tostring(cid)
+            end
+            for _, ch in ipairs(pod:GetChildren()) do
+                if ch:IsA("ValueBase") then
+                    local nm = ch.Name:lower()
+                    if not nm:find("timer", 1, true) and not nm:find("time", 1, true) and not nm:find("count", 1, true)
+                        and nm ~= "locked" and nm ~= "active" and nm ~= "teleporting" and nm ~= "owner" then
+                        local ok, val = pcall(function() return ch.Value end)
+                        if ok and val ~= nil and tostring(val) ~= "" then
+                            table.insert(parts, ch.Name .. "=" .. tostring(val))
+                        end
+                    end
+                end
+            end
+        end
+        if #parts > 0 then
+            table.sort(parts)
+            return table.concat(parts, ";")
+        end
+    end
+    local okT, ts = pcall(function() return workspace:GetServerTimeNow() end)
+    local nowSec = (okT and type(ts) == "number" and ts > 1600000000) and math.floor(ts) or os.time()
+    return "slot_" .. os.date("!%Y-%m-%d-%H", nowSec)
+end
+
+local function markNormalChallengeClearedCurrent(keyOverride)
+    local key = (type(keyOverride) == "string" and keyOverride ~= "") and keyOverride or getNormalChallengeKey()
+    state.normalChallengeClearedKey = key
+    state.normalChallengeFileCheckedKey = key
+    if type(ENV) == "table" then
+        ENV._AMAIN_NORMAL_CHALLENGE_CLEARED = key
+    end
+    if type(writefile) == "function" then
+        pcall(writefile, getNormalChallengeMarkerPath(), key)
+    end
+end
+
+local function isNormalChallengeClearedCurrent()
+    local key = getNormalChallengeKey()
+    if state.normalChallengeClearedKey == key then
+        return true
+    end
+    if type(ENV) == "table" and ENV._AMAIN_NORMAL_CHALLENGE_CLEARED == key then
+        state.normalChallengeClearedKey = key
+        return true
+    end
+    if state.normalChallengeFileCheckedKey ~= key then
+        state.normalChallengeFileCheckedKey = key
+        if type(isfile) == "function" and type(readfile) == "function" then
+            local path = getNormalChallengeMarkerPath()
+            local okE, exists = pcall(isfile, path)
+            if okE and exists then
+                local okR, raw = pcall(readfile, path)
+                if okR and type(raw) == "string" and raw:match("^%s*(.-)%s*$") == key then
+                    state.normalChallengeClearedKey = key
+                    if type(ENV) == "table" then ENV._AMAIN_NORMAL_CHALLENGE_CLEARED = key end
+                    return true
+                end
+            end
+        end
+    end
+
+    local sess = getSession()
+    local profile = sess and sess.profile_data
+    local root = workspace:FindFirstChild("_CHALLENGES") and workspace._CHALLENGES:FindFirstChild("Challenges")
+    if type(profile) == "table" and root then
+        local lvlData = rawget(profile, "level_data")
+        local completedMap = (type(lvlData) == "table" and rawget(lvlData, "completed_challenges"))
+            or rawget(profile, "completed_challenges")
+            or rawget(profile, "challenge_data")
+        if type(completedMap) == "table" then
+            for _, pod in ipairs(root:GetChildren()) do
+                local cid = readValue(pod, "challenge_id", nil)
+                    or readValue(pod, "current_challenge", nil)
+                    or readValue(pod, "ChallengeId", nil)
+                if type(cid) == "string" and cid ~= "" then
+                    local entry = completedMap[cid]
+                    if entry == true or (type(entry) == "number" and entry > 0) or (type(entry) == "table" and (entry.completed == true or (tonumber(entry.times_completed) or 0) > 0)) then
+                        markNormalChallengeClearedCurrent(key)
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function isInNormalChallengeMatch()
+    local data = loadGameData()
+    local ld = data.Loader and data.Loader.LevelData
+    if type(ld) == "table" then
+        if ld.is_daily_challenge == true or ld.daily_challenge == true then
+            return false
+        end
+        if ld.is_challenge == true then
+            return true
+        end
+        for _, field in ipairs({ ld.id, ld.name, ld._challenge, ld.mode }) do
+            local s = tostring(field or ""):lower()
+            if s == "__normal_challenge" or (s:find("challenge", 1, true) and not s:find("daily", 1, true) and not s:find("event", 1, true)) then
+                return true
+            end
+        end
+        if ld.is_infinite == true or ld.is_raid == true then
+            return false
+        end
+    end
+    local dataFolder = workspace:FindFirstChild("_DATA")
+    if dataFolder then
+        for _, key in ipairs({ "Level", "MapName", "Challenge", "Mode" }) do
+            local s = tostring(readValue(dataFolder, key, "") or ""):lower()
+            if s:find("challenge", 1, true) and not s:find("daily", 1, true) then
+                return true
+            end
+        end
+    end
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local resultsGui = pgui and pgui:FindFirstChild("ResultsUI")
+    if resultsGui then
+        for _, d in ipairs(resultsGui:GetDescendants()) do
+            if d:IsA("TextLabel") and d.Visible then
+                local txt = tostring(d.Text or ""):gsub("<[^>]+>", ""):lower()
+                if txt:find("challenge", 1, true) and not txt:find("daily", 1, true) then
+                    return true
+                end
+            end
+        end
+    end
+    return state.latchedMatchMode == "Challenge"
+end
+
+local function getLastJoinHintPath()
+    local uid = LocalPlayer and LocalPlayer.UserId or 0
+    return "BBPCenter_LastJoin_" .. tostring(uid) .. ".json"
+end
+
+local function writeLastJoinHint(kind, challengeKey)
+    if type(writefile) ~= "function" then return end
+    local okT, ts = pcall(function() return workspace:GetServerTimeNow() end)
+    local nowSec = (okT and type(ts) == "number" and ts > 1600000000) and math.floor(ts) or os.time()
+    pcall(function()
+        writefile(getLastJoinHintPath(), HttpService:JSONEncode({
+            kind = tostring(kind or ""),
+            challengeKey = tostring(challengeKey or ""),
+            ts = nowSec,
+        }))
+    end)
+end
+
+local function readRecentJoinHint()
+    if type(readfile) ~= "function" then return nil end
+    if type(isfile) == "function" and not isfile(getLastJoinHintPath()) then return nil end
+    local ok, raw = pcall(readfile, getLastJoinHintPath())
+    if not ok or type(raw) ~= "string" or #raw < 2 then return nil end
+    local okD, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+    if not okD or type(dec) ~= "table" or type(dec.kind) ~= "string" then return nil end
+    local okT, ts = pcall(function() return workspace:GetServerTimeNow() end)
+    local nowSec = (okT and type(ts) == "number" and ts > 1600000000) and math.floor(ts) or os.time()
+    if math.abs(nowSec - (tonumber(dec.ts) or 0)) <= 240 then
+        return dec
+    end
+    return nil
+end
+
+local function detectCurrentMatchMode(cfg)
+    if state.latchedMatchMode then
+        return state.latchedMatchMode
+    end
+    if isInDailyChallengeMatch(cfg) then
+        state.latchedMatchMode = "DailyChallenge"
+        return "DailyChallenge"
+    end
+    if isInNormalChallengeMatch() then
+        state.latchedMatchMode = "Challenge"
+        local hint = readRecentJoinHint()
+        if hint and hint.kind == "Challenge" and type(hint.challengeKey) == "string" and hint.challengeKey ~= "" then
+            state.latchedChallengeKey = hint.challengeKey
+        end
+        return "Challenge"
+    end
+    local data = loadGameData()
+    local ld = data.Loader and data.Loader.LevelData
+    local hint = readRecentJoinHint()
+    if hint and (hint.kind == "DailyChallenge" or hint.kind == "Challenge") then
+        local ambiguous = (type(ld) ~= "table") or (ld.is_infinite ~= true and ld.is_raid ~= true and not tostring(ld.id or ""):lower():find("infinite", 1, true))
+        if ambiguous then
+            state.latchedMatchMode = hint.kind
+            state.latchedChallengeKey = hint.challengeKey
+            return hint.kind
+        end
+    end
+    if type(ld) == "table" then
+        if ld.is_raid == true or tostring(ld.id or ""):lower():find("raid", 1, true) then
+            state.latchedMatchMode = "Raid"
+            return "Raid"
+        end
+        if ld.legend_stage == true or tostring(ld.id or ""):lower():find("legend", 1, true) then
+            state.latchedMatchMode = "Legend"
+            return "Legend"
+        end
+        if ld.is_infinite_tower == true or tostring(ld.id or ""):lower():find("mansion", 1, true) then
+            state.latchedMatchMode = "Mansion"
+            return "Mansion"
+        end
+        if ld.is_infinite == true or ld.is_story == true or tostring(ld.id or ""):lower():find("infinite", 1, true) then
+            state.latchedMatchMode = "Story"
+            return "Story"
+        end
+    end
+    state.latchedMatchMode = (cfg and cfg.ModeKind) or "Story"
+    return state.latchedMatchMode
 end
 
 local function detectMatchVictory(resultsGui)
@@ -894,6 +1176,220 @@ end
 
 function AutoMain.IsDailyChallengeClearedToday()
     return isDailyChallengeClearedToday()
+end
+
+function AutoMain.IsNormalChallengeCleared()
+    return isNormalChallengeClearedCurrent()
+end
+
+local function isModeEnabled(cfg, kind)
+    if type(cfg) ~= "table" then return false end
+    local map = type(cfg.ModeAutoJoin) == "table" and cfg.ModeAutoJoin or {}
+    if kind == "DailyChallenge" then
+        return cfg.AutoDailyChallenge == true
+            or map.DailyChallenge == true
+            or (cfg.AutoJoin == true and cfg.ModeKind == "DailyChallenge")
+    elseif kind == "Challenge" then
+        return cfg.AutoChallenge == true
+            or map.Challenge == true
+            or (cfg.AutoJoin == true and cfg.ModeKind == "Challenge")
+    end
+    return map[kind] == true or (cfg.AutoJoin == true and cfg.ModeKind == kind)
+end
+
+local function buildEffectiveCfgForMode(cfg, kind)
+    local eff = deepCopy(cfg)
+    eff.ModeKind = kind
+    local targets = type(cfg.ModeTargets) == "table" and cfg.ModeTargets or {}
+    local saved = targets[kind]
+    if type(saved) == "table" and kind ~= cfg.ModeKind then
+        for tk, tv in pairs(saved) do
+            eff[tk] = deepCopy(tv)
+        end
+    end
+    if kind == "DailyChallenge" then
+        local jm = tostring(cfg.DailyJoinMode or "Global")
+        if jm == "Find Match" then
+            eff.FindMatch = true
+        elseif jm == "Own Pod (Friends)" then
+            eff.FindMatch = false
+            eff.FriendsOnly = true
+        elseif jm == "Own Pod (Public)" then
+            eff.FindMatch = false
+            eff.FriendsOnly = false
+        end
+    elseif kind == "Challenge" then
+        local jm = tostring(cfg.ChallengeJoinMode or "Global")
+        if jm == "Find Match" then
+            eff.FindMatch = true
+        elseif jm == "Own Pod (Friends)" then
+            eff.FindMatch = false
+            eff.FriendsOnly = true
+        elseif jm == "Own Pod (Public)" then
+            eff.FindMatch = false
+            eff.FriendsOnly = false
+        end
+    end
+    return eff
+end
+
+local function evaluateModeStates(cfg)
+    local readyMap = {}
+    local reasons = {}
+
+    if isModeEnabled(cfg, "DailyChallenge") then
+        if isDailyChallengeClearedToday() then
+            readyMap.DailyChallenge = false
+            reasons.DailyChallenge = "Cleared today (resets 07:00 TH)"
+        else
+            readyMap.DailyChallenge = true
+            reasons.DailyChallenge = "Ready"
+        end
+    end
+
+    if isModeEnabled(cfg, "Challenge") then
+        if cfg.ChallengeOncePerReset ~= false and isNormalChallengeClearedCurrent() then
+            readyMap.Challenge = false
+            reasons.Challenge = "Cleared this reset"
+        else
+            readyMap.Challenge = true
+            reasons.Challenge = "Ready"
+        end
+    end
+
+    if isModeEnabled(cfg, "Portal") then
+        local pCfg = buildEffectiveCfgForMode(cfg, "Portal")
+        local portal = pickOwnedPortal(pCfg)
+        if portal then
+            readyMap.Portal = true
+            reasons.Portal = portal.name .. " T" .. tostring(portal.tier)
+        else
+            readyMap.Portal = false
+            reasons.Portal = "No matching portal"
+        end
+    end
+
+    for _, kind in ipairs({ "Raid", "Artifact", "Legend", "Mansion", "Story" }) do
+        if isModeEnabled(cfg, kind) then
+            local eCfg = buildEffectiveCfgForMode(cfg, kind)
+            local lid = resolveLevelId(eCfg)
+            if lid and lid ~= "" then
+                readyMap[kind] = true
+                reasons[kind] = tostring(lid)
+            else
+                readyMap[kind] = false
+                reasons[kind] = "Missing target"
+            end
+        end
+    end
+
+    return readyMap, reasons
+end
+
+local function publishMainReadiness(readyMap)
+    if type(ENV) ~= "table" then return end
+    if type(ENV._AA_MODE_READY) ~= "table" then ENV._AA_MODE_READY = {} end
+    local now = os.clock()
+    for modeKey, prioName in pairs(MODE_TO_PRIO_NAME) do
+        if readyMap and readyMap[modeKey] == true then
+            ENV._AA_MODE_READY[prioName] = now
+        else
+            ENV._AA_MODE_READY[prioName] = nil
+        end
+    end
+end
+
+local function getOrderedPriorityList()
+    if type(ENV) == "table" and type(ENV._AA_JOIN_PRIORITY) == "table" and #ENV._AA_JOIN_PRIORITY > 0 then
+        return ENV._AA_JOIN_PRIORITY
+    end
+    return DEFAULT_JOIN_PRIORITY
+end
+
+local function selectPriorityWinner(cfg, includeExternalYield)
+    local readyMap, reasons = evaluateModeStates(cfg)
+    publishMainReadiness(readyMap)
+
+    local order = getOrderedPriorityList()
+    local now = os.clock()
+    local extReady = (type(ENV) == "table" and type(ENV._AA_MODE_READY) == "table") and ENV._AA_MODE_READY or {}
+    local seen = {}
+
+    for _, prioName in ipairs(order) do
+        local mk = PRIO_NAME_TO_MODE[prioName]
+        if mk then
+            seen[mk] = true
+            if readyMap[mk] == true then
+                return mk, nil, readyMap, reasons
+            end
+        elseif includeExternalYield then
+            local ts = extReady[prioName]
+            if type(ts) == "number" and (now - ts) <= 6.0 then
+                return nil, prioName, readyMap, reasons
+            end
+        end
+    end
+
+    for mk, isRdy in pairs(readyMap) do
+        if not seen[mk] and isRdy == true then
+            return mk, nil, readyMap, reasons
+        end
+    end
+    return nil, nil, readyMap, reasons
+end
+
+function AutoMain.IsAnyJoinEnabled(userCfg)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    if cfg.AutoJoinOtherPortals == true then return true end
+    for mk in pairs(MODE_TO_PRIO_NAME) do
+        if isModeEnabled(cfg, mk) then return true end
+    end
+    return false
+end
+
+function AutoMain.GetEffectiveTarget(userCfg, kind)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    local mk = kind or cfg.ModeKind or "Story"
+    return buildEffectiveCfgForMode(cfg, mk)
+end
+
+function AutoMain.GetActiveQueueSummary(userCfg)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    local winner, yieldedTo, readyMap, reasons = selectPriorityWinner(cfg, false)
+    local queue = {}
+    local order = getOrderedPriorityList()
+    local seen = {}
+    for _, prioName in ipairs(order) do
+        local mk = PRIO_NAME_TO_MODE[prioName]
+        if mk and isModeEnabled(cfg, mk) then
+            seen[mk] = true
+            table.insert(queue, {
+                mode = mk,
+                label = prioName,
+                ready = readyMap[mk] == true,
+                reason = reasons[mk] or "",
+                winner = (winner == mk),
+            })
+        end
+    end
+    for mk in pairs(MODE_TO_PRIO_NAME) do
+        if not seen[mk] and isModeEnabled(cfg, mk) then
+            table.insert(queue, {
+                mode = mk,
+                label = MODE_TO_PRIO_NAME[mk] or mk,
+                ready = readyMap[mk] == true,
+                reason = reasons[mk] or "",
+                winner = (winner == mk),
+            })
+        end
+    end
+    return {
+        winner = winner,
+        yieldedTo = yieldedTo,
+        queue = queue,
+        dailyCleared = isDailyChallengeClearedToday(),
+        normalChallengeCleared = isNormalChallengeClearedCurrent(),
+    }
 end
 
 local function lobbyRootForKind(kind)
@@ -952,6 +1448,16 @@ local function joinNormalPod(cfg, remotes, kind, levelId)
     if cfg.FindMatch then
         return act(cfg, "Matchmaking: " .. tostring(levelId), remotes.Matchmaking, levelId)
     end
+    if state.joinedLobby ~= nil then
+        local expectedRoot = lobbyRootForKind(kind)
+        if not state.joinedLobby.Parent or (expectedRoot and state.joinedLobby.Parent ~= expectedRoot) then
+            if state.joinedLobby.Parent then
+                pcall(invokeRemote, remotes.LeaveLobby, state.joinedLobby.Name)
+            end
+            state.joinedLobby = nil
+            state.lockedLevel = nil
+        end
+    end
     local lobby = (state.joinedLobby and state.joinedLobby.Parent) and state.joinedLobby or findEmptyLobby(kind)
     if not lobby then
         state.status = "Waiting empty " .. tostring(kind) .. " pod"
@@ -983,7 +1489,12 @@ local function joinNormalPod(cfg, remotes, kind, levelId)
         task.wait(0.45)
     end
     if reqOwner and cfg.AutoStartLobby then
+        writeLastJoinHint(kind, (kind == "Challenge") and getNormalChallengeKey() or nil)
         return act(cfg, "Start " .. lobby.Name, remotes.StartGame, lobby.Name)
+    elseif cfg.FindMatch then
+        -- Matchmaking handled above
+    else
+        writeLastJoinHint(kind, (kind == "Challenge") and getNormalChallengeKey() or nil)
     end
     return true
 end
@@ -1064,86 +1575,110 @@ local function stepLobbyJoin(cfg, remotes)
         end
     end
 
+    local winnerKind, yieldedTo, readyMap, reasons = selectPriorityWinner(cfg, true)
+
     if stepLobbyPortals(cfg, remotes) then return end
-    if type(getgenv) == "function" then
-        local okG, g = pcall(getgenv)
-        if okG and type(g) == "table" and g._AS_PRIORITY_JOIN == true then
-            state.status = "Yielded to Summer Hunt"
-            return
+
+    if yieldedTo then
+        state.status = "Yielded to " .. tostring(yieldedTo)
+        return
+    end
+    if type(ENV) == "table" and ENV._AS_PRIORITY_JOIN == true and winnerKind ~= "DailyChallenge" and winnerKind ~= "Challenge" then
+        state.status = "Yielded to Summer Hunt"
+        return
+    end
+
+local function hasAnyReadyOtherThan(readyMap, excludedKey)
+    for k, v in pairs(readyMap or {}) do
+        if k ~= excludedKey and v == true then
+            return true
         end
     end
-    if not cfg.AutoJoin or (not cfg.DryRun and os.clock() < state.nextJoinAt) then return end
+    return false
+end
+
+    if not winnerKind then
+        if isModeEnabled(cfg, "DailyChallenge") and readyMap.DailyChallenge == false and not hasAnyReadyOtherThan(readyMap, "DailyChallenge") then
+            state.status = reasons.DailyChallenge or "Daily Challenge cleared today (resets 07:00 TH)"
+        elseif isModeEnabled(cfg, "Challenge") and readyMap.Challenge == false and not hasAnyReadyOtherThan(readyMap, "Challenge") then
+            state.status = reasons.Challenge or "Challenge cleared this reset"
+        elseif isModeEnabled(cfg, "Portal") and readyMap.Portal == false then
+            state.status = reasons.Portal or "No matching portal in inventory"
+        end
+        return
+    end
+
+    if not cfg.DryRun and os.clock() < state.nextJoinAt then return end
     if not cfg.DryRun then
         state.nextJoinAt = os.clock() + math.max(1.5, tonumber(cfg.RetryDelay) or 4)
     end
 
-    local kind = cfg.ModeKind or "Story"
+    local kind = winnerKind
+    local joinCfg = buildEffectiveCfgForMode(cfg, kind)
+    writeLastJoinHint(kind, (kind == "Challenge") and getNormalChallengeKey() or nil)
+
     if kind == "Mansion" then
-        local room = tonumber(cfg.MansionRoom) or 1
-        if cfg.JoinLastRoom then
+        local room = tonumber(joinCfg.MansionRoom) or 1
+        if joinCfg.JoinLastRoom then
             room = findFurthestMansionRoom() or room
         end
-        local diff = cfg.MansionDifficulty or "Hard"
-        if cfg.FindMatch then
+        local diff = joinCfg.MansionDifficulty or "Hard"
+        if joinCfg.FindMatch then
             local data = loadGameData()
             local itc = data.InfiniteTowerServiceCore
             if itc and type(itc.make_room_id) == "function" then
                 local okId, roomId = pcall(itc.make_room_id, room, diff)
                 if okId and roomId then
-                    act(cfg, "Mansion Match R" .. tostring(room), remotes.Matchmaking, roomId)
+                    act(joinCfg, "Mansion Match R" .. tostring(room), remotes.Matchmaking, roomId)
                     return
                 end
             end
         end
-        act(cfg, "Start Mansion R" .. tostring(room), remotes.Mansion, room, diff)
+        act(joinCfg, "Start Mansion R" .. tostring(room), remotes.Mansion, room, diff)
         return
     elseif kind == "Portal" then
-        local portal = pickOwnedPortal(cfg)
+        local portal = pickOwnedPortal(joinCfg)
         if not portal then
             state.status = "No matching portal in inventory"
             return
         end
-        if cfg.FriendsOnly then
-            act(cfg, "Open Portal T" .. tostring(portal.tier), remotes.UsePortal, portal.uuid, { friends_only = true })
+        if joinCfg.FriendsOnly then
+            act(joinCfg, "Open Portal T" .. tostring(portal.tier), remotes.UsePortal, portal.uuid, { friends_only = true })
         else
-            act(cfg, "Open Portal T" .. tostring(portal.tier), remotes.UsePortal, portal.uuid)
+            act(joinCfg, "Open Portal T" .. tostring(portal.tier), remotes.UsePortal, portal.uuid)
         end
         return
     elseif kind == "Artifact" then
-        local levelId = resolveLevelId(cfg)
+        local levelId = resolveLevelId(joinCfg)
         if not levelId then
             state.status = "Missing Artifact LevelId"
             return
         end
-        if cfg.FindMatch then
-            act(cfg, "Artifact Matchmaking", remotes.Matchmaking, levelId)
+        if joinCfg.FindMatch then
+            act(joinCfg, "Artifact Matchmaking", remotes.Matchmaking, levelId)
         else
-            act(cfg, "Open Artifact", remotes.OpenArtifact, levelId, { difficulty = "Hard", friends_only = cfg.FriendsOnly == true })
+            act(joinCfg, "Open Artifact", remotes.OpenArtifact, levelId, { difficulty = "Hard", friends_only = joinCfg.FriendsOnly == true })
         end
         return
     elseif kind == "Challenge" or kind == "DailyChallenge" then
-        if kind == "DailyChallenge" and isDailyChallengeClearedToday() then
-            state.status = "Daily Challenge cleared today (resets 07:00 TH)"
-            return
-        end
         local cid = (kind == "DailyChallenge") and "__DAILY_CHALLENGE" or "__NORMAL_CHALLENGE"
-        joinNormalPod(cfg, remotes, kind, cid)
+        joinNormalPod(joinCfg, remotes, kind, cid)
         return
     end
 
     -- Story / Legend / Raid
-    if kind == "Story" and cfg.WorldSkip and cfg.WorldId and cfg.WorldId ~= "" and not state.matchFlags.worldSkipped then
+    if kind == "Story" and joinCfg.WorldSkip and joinCfg.WorldId and joinCfg.WorldId ~= "" and not state.matchFlags.worldSkipped then
         state.matchFlags.worldSkipped = true
-        act(cfg, "World Skip " .. tostring(cfg.WorldId), remotes.WorldSkip, cfg.WorldId)
-        if not cfg.DryRun then task.wait(0.4) end
+        act(joinCfg, "World Skip " .. tostring(joinCfg.WorldId), remotes.WorldSkip, joinCfg.WorldId)
+        if not joinCfg.DryRun then task.wait(0.4) end
     end
 
-    local levelId = resolveLevelId(cfg)
+    local levelId = resolveLevelId(joinCfg)
     if not levelId then
         state.status = "Missing LevelId for " .. tostring(kind)
         return
     end
-    joinNormalPod(cfg, remotes, kind, levelId)
+    joinNormalPod(joinCfg, remotes, kind, levelId)
 end
 
 local function returnToLobby(cfg, remotes, label)
@@ -1178,18 +1713,25 @@ local function stepInMatch(cfg, remotes)
     if bases ~= state.mapMarker or replayStarted or waveReset then
         state.mapMarker = bases
         state.matchFlags = {}
+        state.latchedMatchMode = nil
+        state.latchedChallengeKey = nil
     end
     state.matchFlags.lastWave = wave
 
-    if cfg.VoteLoseAtWave and wave > 0 and wave >= (tonumber(cfg.VoteLoseWave) or 15) and not state.matchFlags.votedLose then
-        state.matchFlags.votedLose = true
-        act(cfg, "Vote Lose @ W" .. tostring(wave), remotes.VoteLose, true)
-    end
+    local currentMatchMode = detectCurrentMatchMode(cfg)
+    local inChallengeMatch = (currentMatchMode == "DailyChallenge" or currentMatchMode == "Challenge")
 
-    if cfg.AutoLeaveAtWave and wave > 0 and wave >= (tonumber(cfg.LeaveWave) or 20) and not state.matchFlags.leftWave then
-        state.matchFlags.leftWave = true
-        returnToLobby(cfg, remotes, "Leave @ W" .. tostring(wave))
-        return
+    if not inChallengeMatch then
+        if cfg.VoteLoseAtWave and wave > 0 and wave >= (tonumber(cfg.VoteLoseWave) or 15) and not state.matchFlags.votedLose then
+            state.matchFlags.votedLose = true
+            act(cfg, "Vote Lose @ W" .. tostring(wave), remotes.VoteLose, true)
+        end
+
+        if cfg.AutoLeaveAtWave and wave > 0 and wave >= (tonumber(cfg.LeaveWave) or 20) and not state.matchFlags.leftWave then
+            state.matchFlags.leftWave = true
+            returnToLobby(cfg, remotes, "Leave @ W" .. tostring(wave))
+            return
+        end
     end
 
     if not matchEnded then
@@ -1224,7 +1766,7 @@ local function stepInMatch(cfg, remotes)
     -- Daily Challenge gives rewards once per server day (resets 07:00 TH / 00:00 UTC):
     -- Victory -> mark today cleared + return to lobby (after ~2s so webhook fires cleanly).
     -- Defeat  -> do NOT mark cleared + return to lobby so Lobby auto-join can Find Match again.
-    if isInDailyChallengeMatch(cfg) then
+    if currentMatchMode == "DailyChallenge" or isInDailyChallengeMatch(cfg) then
         if not state.matchFlags.dailyEndedAt then
             state.matchFlags.dailyEndedAt = now
         end
@@ -1272,14 +1814,74 @@ local function stepInMatch(cfg, remotes)
         end
     end
 
-    if type(getgenv) == "function" then
-        local okG, g = pcall(getgenv)
-        if okG and type(g) == "table" and g._AS_WANT_RETURN_LOBBY == true then
+    -- Normal Challenge handling: mark current reset cleared on victory and return to lobby if falling back to another mode
+    if currentMatchMode == "Challenge" or isInNormalChallengeMatch() then
+        local outcome = detectMatchVictory(resultsGui)
+        if outcome == true and not state.matchFlags.normalChallengeChecked then
+            state.matchFlags.normalChallengeChecked = true
+            state.matchFlags.normalClearedAt = now
+            markNormalChallengeClearedCurrent(state.latchedChallengeKey)
+        elseif outcome == false and not state.matchFlags.normalChallengeDefeatAt then
+            state.matchFlags.normalChallengeDefeatAt = now
+        end
+        local hasFallbackMode = isModeEnabled(cfg, "Story") or isModeEnabled(cfg, "Legend")
+            or isModeEnabled(cfg, "Raid") or isModeEnabled(cfg, "Mansion")
+            or isModeEnabled(cfg, "Portal") or isModeEnabled(cfg, "Artifact")
+        if hasFallbackMode or cfg.ChallengeOncePerReset ~= false or cfg.AutoLeave then
+            local refAt = state.matchFlags.normalClearedAt or state.matchFlags.normalChallengeDefeatAt or now
+            if not state.matchFlags.normalEndedAt then
+                state.matchFlags.normalEndedAt = now
+                refAt = now
+            end
+            if (now - refAt) < 2.0 then
+                state.status = outcome == true and "Challenge Cleared (waiting webhook)" or "Challenge Ended (waiting)"
+                return
+            end
             if (now - (state.matchFlags.lastVoteAt or 0)) >= 4.0 then
                 state.matchFlags.lastVoteAt = now
-                returnToLobby(cfg, remotes, "Summer Weather -> Lobby")
+                returnToLobby(cfg, remotes, outcome == true and "Challenge Cleared -> Lobby" or "Challenge -> Lobby")
             end
             return
+        end
+    end
+
+    if type(ENV) == "table" and ENV._AS_WANT_RETURN_LOBBY == true then
+        if (now - (state.matchFlags.lastVoteAt or 0)) >= 4.0 then
+            state.matchFlags.lastVoteAt = now
+            returnToLobby(cfg, remotes, "Summer Weather -> Lobby")
+        end
+        return
+    end
+
+    -- Before repeating in-server (Replay / Next Story / Room), check if a higher-priority mode just became due (e.g. Daily Reset at 07:00 TH)
+    do
+        local currentPrioName = MODE_TO_PRIO_NAME[currentMatchMode]
+        local order = getOrderedPriorityList()
+        local myRank = nil
+        if currentPrioName then
+            for idx, nm in ipairs(order) do
+                if nm == currentPrioName then myRank = idx; break end
+            end
+        end
+        if myRank then
+            local highMode = nil
+            for idx = 1, myRank - 1 do
+                local nm = order[idx]
+                if nm == "Daily Challenge" and isModeEnabled(cfg, "DailyChallenge") and not isDailyChallengeClearedToday() then
+                    highMode = "Daily Challenge"
+                    break
+                elseif nm == "Challenge" and isModeEnabled(cfg, "Challenge") and cfg.ChallengeOncePerReset ~= false and not isNormalChallengeClearedCurrent() then
+                    highMode = "Challenge"
+                    break
+                end
+            end
+            if highMode then
+                if (now - (state.matchFlags.lastVoteAt or 0)) >= 4.0 then
+                    state.matchFlags.lastVoteAt = now
+                    returnToLobby(cfg, remotes, highMode .. " Due -> Lobby")
+                end
+                return
+            end
         end
     end
 
@@ -1366,15 +1968,18 @@ end
 function AutoMain.DryCheck(userCfg)
     local cfg = mergeConfig(userCfg or state.cfg)
     local isLobby = AutoMain.IsLobby()
-    local levelId, resolvedWorld, resolvedAct = resolveLevelId(cfg)
-    local portal = pickOwnedPortal(cfg)
+    local winner = selectPriorityWinner(cfg, false)
+    local targetCfg = buildEffectiveCfgForMode(cfg, cfg.ModeKind or "Story")
+    local levelId, resolvedWorld, resolvedAct = resolveLevelId(targetCfg)
+    local portal = pickOwnedPortal(buildEffectiveCfgForMode(cfg, "Portal"))
     local furthestRoom = findFurthestMansionRoom()
     return {
         isLobby = isLobby,
         mode = cfg.ModeKind,
+        winnerMode = winner,
         levelId = levelId,
-        worldId = resolvedWorld or cfg.WorldId,
-        act = resolvedAct or cfg.Act,
+        worldId = resolvedWorld or targetCfg.WorldId,
+        act = resolvedAct or targetCfg.Act,
         portal = portal,
         furthestRoom = furthestRoom,
         wave = AutoMain.GetWave(),
@@ -1383,13 +1988,15 @@ end
 
 function AutoMain.GetStatus()
     local cfg = state.cfg or DEFAULT_CONFIG
-    local levelId = resolveLevelId(cfg)
+    local winner = selectPriorityWinner(cfg, false)
+    local targetCfg = buildEffectiveCfgForMode(cfg, winner or cfg.ModeKind or "Story")
+    local levelId = resolveLevelId(targetCfg)
     return {
         running = state.running,
         status = state.status,
         lastError = state.lastError,
         isLobby = AutoMain.IsLobby(),
-        mode = cfg.ModeKind,
+        mode = winner or cfg.ModeKind,
         levelId = levelId,
         lobby = state.joinedLobby and state.joinedLobby.Name or nil,
         wave = AutoMain.GetWave(),
@@ -1425,6 +2032,7 @@ end
 function AutoMain.Stop()
     state.running = false
     state.status = "Idle"
+    publishMainReadiness({})
     if state.thread then
         pcall(task.cancel, state.thread)
         state.thread = nil

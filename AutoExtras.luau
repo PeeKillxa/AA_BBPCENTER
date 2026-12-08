@@ -66,6 +66,12 @@ local DEFAULT_CONFIG = {
     Setups = {}, -- [targetName] = { playWith = "Auto Play"|"Macro", macro = "...", preset = "..." }
 }
 
+local function getUtcServerDayKey()
+    local okT, ts = pcall(function() return workspace:GetServerTimeNow() end)
+    local nowSec = (okT and type(ts) == "number" and ts > 1600000000) and math.floor(ts) or os.time()
+    return os.date("!%Y-%m-%d", nowSec)
+end
+
 local state = {
     running = false,
     recording = false,
@@ -82,7 +88,7 @@ local state = {
     cachedSession = nil,
     nextProgAt = 0,
     hookInstalled = false,
-    lastDay = tonumber(os.date("!%j")) or 0,
+    lastDay = getUtcServerDayKey(),
 }
 
 local function deepCopy(v)
@@ -456,7 +462,7 @@ function AutoExtras.Step(userCfg)
     local remotes = getRemotes()
 
     if cfg.BackToLobbyOnDailyReset and not AutoExtras.IsLobby() then
-        local day = tonumber(os.date("!%j")) or state.lastDay
+        local day = getUtcServerDayKey()
         if day ~= state.lastDay then
             state.lastDay = day
             if not cfg.DryRun then invokeRemote(remotes.BackToLobby) end
@@ -473,6 +479,9 @@ end
 
 function AutoExtras.SetConfig(userCfg)
     state.cfg = mergeConfig(userCfg)
+    if type(ENV) == "table" then
+        ENV._AA_JOIN_PRIORITY = deepCopy(state.cfg.JoinPriority)
+    end
     return state.cfg
 end
 
@@ -480,6 +489,10 @@ function AutoExtras.Start(userCfg)
     AutoExtras.Stop()
     loadMacrosFromDisk()
     state.cfg = mergeConfig(userCfg)
+    state.lastDay = getUtcServerDayKey()
+    if type(ENV) == "table" then
+        ENV._AA_JOIN_PRIORITY = deepCopy(state.cfg.JoinPriority)
+    end
     state.running = true
     state.status = "Extras Active"
     state.thread = task.spawn(function()

@@ -331,7 +331,40 @@ function AutoEvents.GetLiveState()
     }
 end
 
+local DEFAULT_PRIORITY_LIST = {
+    "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+    "Misty Village", "Event Tower", "Raid", "Artifact Stage",
+    "Legend Stages", "Portals", "Infinity Mansion", "Relics",
+    "Evolve", "Worthiness", "Cursed Womb", "Story",
+}
+
+local function setEventReady(label, isReady)
+    if type(ENV) ~= "table" then return end
+    if type(ENV._AA_MODE_READY) ~= "table" then ENV._AA_MODE_READY = {} end
+    ENV._AA_MODE_READY[label] = isReady and os.clock() or nil
+end
+
+local function isHigherPriorityActive(myLabel)
+    if type(ENV) ~= "table" or type(ENV._AA_MODE_READY) ~= "table" then return false, nil end
+    local order = (type(ENV._AA_JOIN_PRIORITY) == "table" and #ENV._AA_JOIN_PRIORITY > 0) and ENV._AA_JOIN_PRIORITY or DEFAULT_PRIORITY_LIST
+    local myRank
+    for i, lbl in ipairs(order) do
+        if lbl == myLabel then myRank = i; break end
+    end
+    if not myRank then return false, nil end
+    local now = os.clock()
+    for i = 1, myRank - 1 do
+        local ts = ENV._AA_MODE_READY[order[i]]
+        if type(ts) == "number" and (now - ts) <= 6.0 then
+            return true, order[i]
+        end
+    end
+    return false, nil
+end
+
 local function stepMistyLobby(cfg, remotes)
+    setEventReady("Event Tower", cfg.AutoJoinEventTower == true)
+    setEventReady("Misty Village", cfg.AutoJoinMistyVillage == true)
     if not (cfg.AutoJoinMistyVillage or cfg.AutoJoinEventTower or cfg.AutoPutScarletOre or cfg.AutoCollectSwords or cfg.AutoUpgradeForge or cfg.AutoUpgradeSwordsmith) then
         return
     end
@@ -360,12 +393,22 @@ local function stepMistyLobby(cfg, remotes)
     end
 
     if cfg.AutoJoinEventTower and not cfg.DryRun then
-        state.status = "Join Event Tower"
-        invokeRemote(remotes.Matchmaking, "__EVENT_TOWER")
-        return
+        local blocked, higher = isHigherPriorityActive("Event Tower")
+        if blocked then
+            state.status = "Yielded to " .. tostring(higher)
+        else
+            state.status = "Join Event Tower"
+            invokeRemote(remotes.Matchmaking, "__EVENT_TOWER")
+            return
+        end
     end
 
     if cfg.AutoJoinMistyVillage then
+        local blocked, higher = isHigherPriorityActive("Misty Village")
+        if blocked then
+            state.status = "Yielded to " .. tostring(higher)
+            return
+        end
         local sw = data.SwordsmithServiceClient
         local tm = sw and sw.get_timer and sw.get_timer() or nil
         local desired = tm and tm.key and "swordsmith_night" or "swordsmith_day"
@@ -409,7 +452,14 @@ local function stepDungeon(cfg, remotes)
     local types = data.DungeonServiceCore and data.DungeonServiceCore.TYPES or {}
 
     -- Start dungeon in Lobby if we have keys and no active run
-    if AutoEvents.IsLobby() and keys > 0 and (type(dData) ~= "table" or not dData.active) then
+    local canStartDungeonLobby = AutoEvents.IsLobby() and cfg.AutoDungeon == true and keys > 0 and (type(dData) ~= "table" or not dData.active)
+    setEventReady("Dungeon", canStartDungeonLobby)
+    if canStartDungeonLobby then
+        local blocked, higher = isHigherPriorityActive("Dungeon")
+        if blocked then
+            state.status = "Yielded to " .. tostring(higher)
+            return
+        end
         state.status = "Dungeon Start"
         if not cfg.DryRun then
             invokeRemote(remotes.DungeonStart)
@@ -473,14 +523,24 @@ local function stepDungeon(cfg, remotes)
 end
 
 local function stepCursedWomb(cfg, remotes)
-    if not (cfg.AutoFarmKeys or cfg.AutoCursedWomb) then return end
-    if os.clock() < state.nextActionAt then return end
-    state.nextActionAt = os.clock() + 4.5
+    if not (cfg.AutoFarmKeys or cfg.AutoCursedWomb) then
+        setEventReady("Cursed Womb", false)
+        return
+    end
     local sess = getSession()
     local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
     local keys = tonumber(norm.key_jjk_map) or 0
     local need = math.max(1, tonumber(cfg.KeysBeforeCursedWomb) or 1)
-    if cfg.AutoCursedWomb and keys >= need then
+    local canEnterWomb = cfg.AutoCursedWomb == true and keys >= need
+    setEventReady("Cursed Womb", canEnterWomb)
+    if os.clock() < state.nextActionAt then return end
+    state.nextActionAt = os.clock() + 4.5
+    if canEnterWomb then
+        local blocked, higher = isHigherPriorityActive("Cursed Womb")
+        if blocked then
+            state.status = "Yielded to " .. tostring(higher)
+            return
+        end
         state.status = "Join Cursed Womb"
         if not cfg.DryRun then
             invokeRemote(remotes.Matchmaking, "jjk_finger")
@@ -502,6 +562,9 @@ function AutoEvents.Step(userCfg)
         stepDungeon(cfg, remotes)
         stepCursedWomb(cfg, remotes)
     else
+        for _, lbl in ipairs({ "Event Tower", "Misty Village", "Dungeon", "Cursed Womb" }) do
+            setEventReady(lbl, false)
+        end
         stepDungeon(cfg, remotes)
         if cfg.AutoRepairDefenses and not cfg.DryRun then
             invokeRemote(remotes.RepairDefenses)
@@ -536,6 +599,9 @@ end
 function AutoEvents.Stop()
     state.running = false
     state.status = "Idle"
+    for _, lbl in ipairs({ "Event Tower", "Misty Village", "Dungeon", "Cursed Womb" }) do
+        setEventReady(lbl, false)
+    end
     if state.thread then
         pcall(task.cancel, state.thread)
         state.thread = nil

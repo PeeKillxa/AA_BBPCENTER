@@ -239,6 +239,13 @@ local function makeDefaultMainCfg()
         MansionDifficulty = "Hard",
         JoinLastRoom = false,
         AutoJoin = false,
+        AutoDailyChallenge = false,
+        DailyJoinMode = "Global",
+        AutoChallenge = false,
+        ChallengeJoinMode = "Global",
+        ChallengeOncePerReset = true,
+        ModeAutoJoin = {},
+        ModeTargets = {},
         AutoStartLobby = true,
         PortalUUID = "",
         PortalItemFilter = "",
@@ -857,10 +864,30 @@ local function applyLoadedPayload(decoded)
                 elseif tonumber(v) then
                     mainCfg.Act = tonumber(v)
                 end
+            elseif (k == "ModeAutoJoin" or k == "ModeTargets") and type(v) == "table" then
+                mainCfg[k] = copyShallowDeep(v)
             elseif v ~= nil and type(v) == type(defVal) then
                 mainCfg[k] = v
             end
         end
+    end
+    mainCfg.ModeAutoJoin = type(mainCfg.ModeAutoJoin) == "table" and mainCfg.ModeAutoJoin or {}
+    mainCfg.ModeTargets = type(mainCfg.ModeTargets) == "table" and mainCfg.ModeTargets or {}
+    if mainCfg.AutoJoin == true and type(mainCfg.ModeKind) == "string" and mainCfg.ModeAutoJoin[mainCfg.ModeKind] == nil then
+        mainCfg.ModeAutoJoin[mainCfg.ModeKind] = true
+    end
+    if mainCfg.AutoDailyChallenge == true then
+        mainCfg.ModeAutoJoin.DailyChallenge = true
+    elseif mainCfg.ModeAutoJoin.DailyChallenge == true then
+        mainCfg.AutoDailyChallenge = true
+    end
+    if mainCfg.AutoChallenge == true then
+        mainCfg.ModeAutoJoin.Challenge = true
+    elseif mainCfg.ModeAutoJoin.Challenge == true then
+        mainCfg.AutoChallenge = true
+    end
+    if type(mainCfg.ModeKind) == "string" then
+        mainCfg.AutoJoin = (mainCfg.ModeAutoJoin[mainCfg.ModeKind] == true)
     end
 
     if type(decoded.meta) == "table" then
@@ -2314,7 +2341,19 @@ local function shouldPlaceEngineRun()
 end
 
 local function shouldMainEngineRun()
-    return mainCfg.AutoJoin == true
+    if AutoMain and type(AutoMain.IsAnyJoinEnabled) == "function" then
+        local ok, anyOn = pcall(AutoMain.IsAnyJoinEnabled, mainCfg)
+        if ok and anyOn == true then return true end
+    end
+    local anyModeJoin = mainCfg.AutoJoin == true
+        or mainCfg.AutoDailyChallenge == true
+        or mainCfg.AutoChallenge == true
+    if not anyModeJoin and type(mainCfg.ModeAutoJoin) == "table" then
+        for _, en in pairs(mainCfg.ModeAutoJoin) do
+            if en == true then anyModeJoin = true break end
+        end
+    end
+    return anyModeJoin
         or mainCfg.AutoJoinOtherPortals == true
         or mainCfg.AutoDeletePortals == true
         or mainCfg.AutoClaimClearRewards == true
@@ -2410,6 +2449,9 @@ local function matchAvailable()
 end
 
 local function syncEnginesLive()
+    if type(extrasCfg) == "table" and type(extrasCfg.JoinPriority) == "table" then
+        ENV._AA_JOIN_PRIORITY = copyShallowDeep(extrasCfg.JoinPriority)
+    end
     local function syncExtraEngine(eng, want, runningKey, cfgObj, label)
         if not eng then return end
         if type(eng.SetConfig) == "function" then pcall(eng.SetConfig, cfgObj) end
@@ -2558,8 +2600,30 @@ UI.refreshTabCounts = function()
         end
         return n
     end
+    local mainJoinCount = 0
+    local countedModes = {}
+    if type(mainCfg.ModeAutoJoin) == "table" then
+        for mk, en in pairs(mainCfg.ModeAutoJoin) do
+            if en == true then
+                countedModes[mk] = true
+                mainJoinCount += 1
+            end
+        end
+    end
+    if mainCfg.AutoJoin == true and mainCfg.ModeKind and not countedModes[mainCfg.ModeKind] then
+        countedModes[mainCfg.ModeKind] = true
+        mainJoinCount += 1
+    end
+    if mainCfg.AutoDailyChallenge == true and not countedModes.DailyChallenge then
+        countedModes.DailyChallenge = true
+        mainJoinCount += 1
+    end
+    if mainCfg.AutoChallenge == true and not countedModes.Challenge then
+        countedModes.Challenge = true
+        mainJoinCount += 1
+    end
     local counts = {
-        [1] = countTrue(mainCfg, { "AutoJoin", "AutoStartLobby", "AutoJoinOtherPortals", "AutoDeletePortals", "AutoClaimClearRewards", "AutoReplay", "AutoNextStory", "AutoNextRoom", "AutoNextPortal", "AutoLeave" }),
+        [1] = mainJoinCount + countTrue(mainCfg, { "AutoStartLobby", "AutoJoinOtherPortals", "AutoDeletePortals", "AutoClaimClearRewards", "AutoReplay", "AutoNextStory", "AutoNextRoom", "AutoNextPortal", "AutoLeave" }),
         [2] = countTrue(summerCfg, { "AutoJoinSummerHunt", "AutoClaimMapBoard", "AutoEventQuests", "LeaveIfLowLevelPlayer", "LeaveIfFewPlayers", "AutoBuyTravelingMerchant", "AutoPickCards", "BestForEventCurrency", "AutoDeleteCharms" }),
         [3] = countTrue(eventsCfg, { "AutoJoinMistyVillage", "AutoMistyQuests", "AutoJoinEventTower", "AutoNextEventFloor", "AutoBuyDefenses", "AutoPlaceDefenses", "AutoRepairDefenses", "AutoPutScarletOre", "AutoCollectSwords", "AutoUpgradeForge", "AutoUpgradeSwordsmith", "AutoDungeon", "AutoFarmKeys", "AutoCursedWomb" }),
         [4] = countTrue(placeCfg, { "AutoPlace", "AutoUpgrade", "UpgradeFarmsFirst", "SmartFarmUpgrade", "AttackLeakedEnemies", "PlaceAnywhere", "AutoUseAbilities", "AntiPunishments", "ShowNextPlacement", "ShowPlaceArea" }),
@@ -2811,13 +2875,14 @@ local function makeToggle(parent, title, description, read, write, opts)
     heading.TextWrapped = true
     heading.TextTruncate = Enum.TextTruncate.None
     heading.TextYAlignment = Enum.TextYAlignment.Top
+    local noteLbl = nil
     if hasDescription then
-        local note = label(copy, description, { 0, 0, 1, 0, 0, 14 }, 10, C.dim)
-        note.LayoutOrder = 1
-        note.AutomaticSize = Enum.AutomaticSize.Y
-        note.TextWrapped = true
-        note.TextTruncate = Enum.TextTruncate.None
-        note.TextYAlignment = Enum.TextYAlignment.Top
+        noteLbl = label(copy, description, { 0, 0, 1, 0, 0, 14 }, 10, C.dim)
+        noteLbl.LayoutOrder = 1
+        noteLbl.AutomaticSize = Enum.AutomaticSize.Y
+        noteLbl.TextWrapped = true
+        noteLbl.TextTruncate = Enum.TextTruncate.None
+        noteLbl.TextYAlignment = Enum.TextYAlignment.Top
     end
     local paintSwitch = switchIndicator(row, UDim2.new(1, compact and -48 or -54, 0.5, -11), opts.accent or C.pink)
     local function repaint(animated)
@@ -2836,7 +2901,7 @@ local function makeToggle(parent, title, description, read, write, opts)
             onConfigCommit()
         end
     end)
-    return row, repaint
+    return row, repaint, noteLbl
 end
 
 local function makeSlider(parent, title, lo, hi, step, read, write, formatValue, opts)
@@ -3636,26 +3701,126 @@ local function buildMainTab()
         return modeNames[mode] or tostring(mode)
     end
 
-    local function configToggle(parent, title, description, key)
+    mainCfg.ModeAutoJoin = type(mainCfg.ModeAutoJoin) == "table" and mainCfg.ModeAutoJoin or {}
+    mainCfg.ModeTargets = type(mainCfg.ModeTargets) == "table" and mainCfg.ModeTargets or {}
+
+    local function isModeJoinOn(mode)
+        if mode == "DailyChallenge" then
+            return mainCfg.AutoDailyChallenge == true or mainCfg.ModeAutoJoin.DailyChallenge == true
+        elseif mode == "Challenge" then
+            return mainCfg.AutoChallenge == true or mainCfg.ModeAutoJoin.Challenge == true
+        end
+        return mainCfg.ModeAutoJoin[mode] == true or (mainCfg.AutoJoin == true and mainCfg.ModeKind == mode)
+    end
+
+    local function setModeJoinOn(mode, val)
+        local on = (val == true)
+        mainCfg.ModeAutoJoin = mainCfg.ModeAutoJoin or {}
+        mainCfg.ModeAutoJoin[mode] = on
+        if mode == "DailyChallenge" then
+            mainCfg.AutoDailyChallenge = on
+        elseif mode == "Challenge" then
+            mainCfg.AutoChallenge = on
+        end
+        if mainCfg.ModeKind == mode then
+            mainCfg.AutoJoin = on
+        end
+    end
+
+    local function saveModeTarget(mode)
+        if not mode or mode == "" or mode == "DailyChallenge" or mode == "Challenge" then return end
+        mainCfg.ModeTargets = mainCfg.ModeTargets or {}
+        mainCfg.ModeTargets[mode] = {
+            WorldId = mainCfg.WorldId,
+            Act = mainCfg.Act,
+            LevelId = mainCfg.LevelId,
+            Difficulty = mainCfg.Difficulty,
+            FriendsOnly = mainCfg.FriendsOnly,
+            FindMatch = mainCfg.FindMatch,
+            JoinLastAct = mainCfg.JoinLastAct,
+            WorldSkip = mainCfg.WorldSkip,
+            MansionRoom = mainCfg.MansionRoom,
+            MansionDifficulty = mainCfg.MansionDifficulty,
+            JoinLastRoom = mainCfg.JoinLastRoom,
+        }
+    end
+
+    local function loadModeTarget(mode, worldList)
+        mainCfg.ModeTargets = mainCfg.ModeTargets or {}
+        local saved = mainCfg.ModeTargets[mode]
+        if type(saved) == "table" then
+            if saved.WorldId ~= nil then mainCfg.WorldId = saved.WorldId end
+            if saved.Act ~= nil then mainCfg.Act = saved.Act end
+            if saved.LevelId ~= nil then mainCfg.LevelId = saved.LevelId end
+            if saved.Difficulty ~= nil then mainCfg.Difficulty = saved.Difficulty end
+            if saved.FriendsOnly ~= nil then mainCfg.FriendsOnly = saved.FriendsOnly end
+            if saved.FindMatch ~= nil then mainCfg.FindMatch = saved.FindMatch end
+            if saved.JoinLastAct ~= nil then mainCfg.JoinLastAct = saved.JoinLastAct end
+            if saved.WorldSkip ~= nil then mainCfg.WorldSkip = saved.WorldSkip end
+            if saved.MansionRoom ~= nil then mainCfg.MansionRoom = saved.MansionRoom end
+            if saved.MansionDifficulty ~= nil then mainCfg.MansionDifficulty = saved.MansionDifficulty end
+            if saved.JoinLastRoom ~= nil then mainCfg.JoinLastRoom = saved.JoinLastRoom end
+        elseif worldList and worldList[1] then
+            if mode == "Artifact" then
+                mainCfg.LevelId = worldList[1].id
+            else
+                mainCfg.WorldId = worldList[1].id
+                mainCfg.LevelId = ""
+            end
+            if tostring(mainCfg.Act or ""):lower() == "infinite" and not worldList[1].hasInfinite then
+                mainCfg.Act = 1
+            end
+        end
+        if worldList and #worldList > 0 then
+            local valid = false
+            local cur = (mode == "Artifact") and mainCfg.LevelId or mainCfg.WorldId
+            for _, item in ipairs(worldList) do
+                if item.id == cur then
+                    valid = true
+                    if tostring(mainCfg.Act or ""):lower() == "infinite" and item.hasInfinite == false then
+                        mainCfg.Act = 1
+                    end
+                    break
+                end
+            end
+            if not valid then
+                if mode == "Artifact" then
+                    mainCfg.LevelId = worldList[1].id
+                else
+                    mainCfg.WorldId = worldList[1].id
+                    mainCfg.LevelId = ""
+                end
+                if tostring(mainCfg.Act or ""):lower() == "infinite" and not worldList[1].hasInfinite then
+                    mainCfg.Act = 1
+                end
+            end
+        end
+        mainCfg.AutoJoin = isModeJoinOn(mode)
+    end
+
+    local function configToggle(parent, title, description, key, syncCurrentMode)
         return makeToggle(parent, title, description,
             function() return mainCfg[key] end,
-            function(v) mainCfg[key] = v end,
+            function(v)
+                mainCfg[key] = v
+                if syncCurrentMode then saveModeTarget(mainCfg.ModeKind) end
+            end,
             compact)
     end
 
     local statusCard = new("Frame", {
         Name = "LobbyStatus", BackgroundColor3 = C.accentSurface, BorderSizePixel = 0,
-        Size = UDim2.new(1, -2, 0, 82),
+        Size = UDim2.new(1, -2, 0, 86),
     }, stages)
     corner(statusCard, 12)
     stroke(statusCard, C.purple, 1, 0.62)
-    local mainStateLbl = label(statusCard, "Checking lobby status…", { 14, 9, 1, -143, 0, 25 }, 13, C.text, BOLD)
-    local refreshCatBtn = button(statusCard, "Refresh catalog", UDim2.new(1, -119, 0, 9), UDim2.fromOffset(107, 30), C.raised, C.text, 12)
+    local mainStateLbl = label(statusCard, "Checking lobby status…", { 14, 8, 1, -143, 0, 24 }, 13, C.text, BOLD)
+    local refreshCatBtn = button(statusCard, "Refresh catalog", UDim2.new(1, -119, 0, 8), UDim2.fromOffset(107, 30), C.raised, C.text, 12)
     refreshCatBtn.Name = "RefreshCatalog"
     stroke(refreshCatBtn, C.purple, 1, 0.64)
     addButtonFeedback(refreshCatBtn)
-    local mainModeLbl = label(statusCard, "Mode: —", { 14, 39, 1, -28, 0, 18 }, 12, C.purple, BOLD)
-    local mainDetailLbl = label(statusCard, "Target: —", { 14, 57, 1, -28, 0, 21 }, 12, C.muted)
+    local mainModeLbl = label(statusCard, "Queue: —", { 14, 36, 1, -28, 0, 18 }, 12, C.purple, BOLD)
+    local mainDetailLbl = label(statusCard, "Target: —", { 14, 56, 1, -28, 0, 24 }, 11, C.muted)
     mainDetailLbl.TextWrapped = true
     mainDetailLbl.TextYAlignment = Enum.TextYAlignment.Top
     addConnection(refreshCatBtn.Activated, function()
@@ -3663,13 +3828,14 @@ local function buildMainTab()
         showMessage("Catalog refreshed")
     end)
 
-    local function getWorldListForMode()
+    local function getWorldListForMode(modeOverride)
         local cat = S.catalog
         if not cat then return {} end
-        if mainCfg.ModeKind == "Story" then return cat.StoryWorlds or {} end
-        if mainCfg.ModeKind == "Legend" then return cat.LegendWorlds or {} end
-        if mainCfg.ModeKind == "Raid" then return cat.RaidWorlds or {} end
-        if mainCfg.ModeKind == "Artifact" then return cat.ArtifactLevels or {} end
+        local mk = modeOverride or mainCfg.ModeKind
+        if mk == "Story" then return cat.StoryWorlds or {} end
+        if mk == "Legend" then return cat.LegendWorlds or {} end
+        if mk == "Raid" then return cat.RaidWorlds or {} end
+        if mk == "Artifact" then return cat.ArtifactLevels or {} end
         return {}
     end
 
@@ -3683,12 +3849,16 @@ local function buildMainTab()
         return list[1], 1, list
     end
 
+    local dailySubLbl, challengeSubLbl, autoJoinSubLbl, queueSummaryLbl
+
     UI.refreshMainBanner = function()
         local st = AutoMain and type(AutoMain.GetStatus) == "function" and select(2, pcall(AutoMain.GetStatus)) or nil
         local check = AutoMain and type(AutoMain.DryCheck) == "function" and select(2, pcall(AutoMain.DryCheck, mainCfg)) or nil
+        local qSum = AutoMain and type(AutoMain.GetActiveQueueSummary) == "function" and select(2, pcall(AutoMain.GetActiveQueueSummary, mainCfg)) or nil
         local where = type(st) == "table" and (st.isLobby and "Lobby" or "Match")
         local status = (type(st) == "table" and st.status) or (AutoMain and "Idle" or "Engine unavailable")
         mainStateLbl.Text = where and (where .. "  ·  " .. tostring(status)) or tostring(status)
+
         local portalsN = (S.catalog and S.catalog.OwnedPortals and #S.catalog.OwnedPortals) or 0
         local mode = mainCfg.ModeKind
         local overrideId = tostring(mainCfg.LevelId or ""):match("^%s*(.-)%s*$") or ""
@@ -3707,41 +3877,87 @@ local function buildMainTab()
         elseif mode == "Challenge" or mode == "DailyChallenge" then
             targetId = modeName(mode)
         end
-        mainModeLbl.Text = string.format("%s  ·  %d %s", modeName(mode), portalsN, portalsN == 1 and "portal" or "portals")
-        mainDetailLbl.Text = "Target: " .. tostring(targetId)
+
+        local queueLabels = {}
+        if type(qSum) == "table" and type(qSum.queue) == "table" and #qSum.queue > 0 then
+            for _, item in ipairs(qSum.queue) do
+                local tag = item.winner and ("▶ " .. item.label)
+                    or (item.ready and item.label or (item.label .. " (Done)"))
+                table.insert(queueLabels, tag)
+            end
+            mainModeLbl.Text = string.format("Queue: %s  ·  %d %s", table.concat(queueLabels, "  >  "), portalsN, portalsN == 1 and "portal" or "portals")
+        else
+            mainModeLbl.Text = string.format("%s  ·  %d %s", modeName(mode), portalsN, portalsN == 1 and "portal" or "portals")
+        end
+        mainDetailLbl.Text = string.format("Stage Target (%s): %s", modeName(mode), tostring(targetId))
+
+        if autoJoinSubLbl then
+            autoJoinSubLbl.Text = string.format("Auto-join %s (runs alongside Daily & other enabled modes)", modeName(mode))
+        end
+        if dailySubLbl then
+            local cleared = type(qSum) == "table" and qSum.dailyCleared == true
+            dailySubLbl.Text = cleared
+                and "Cleared today ✓ (resets 07:00 TH) — AFKing fallback mode"
+                or "Runs once/day before Infinite/Stage (resets 07:00 TH)"
+            dailySubLbl.TextColor3 = cleared and C.green or C.dim
+        end
+        if challengeSubLbl then
+            local clearedN = type(qSum) == "table" and qSum.normalChallengeCleared == true and mainCfg.ChallengeOncePerReset ~= false
+            challengeSubLbl.Text = clearedN
+                and "Cleared this rotation ✓ — AFKing fallback mode"
+                or "Runs normal Challenge alongside AFK modes"
+            challengeSubLbl.TextColor3 = clearedN and C.green or C.dim
+        end
+        if queueSummaryLbl then
+            if #queueLabels > 0 then
+                queueSummaryLbl.Text = "Active Co-Run Order: " .. table.concat(queueLabels, "  >  ")
+                queueSummaryLbl.TextColor3 = C.cyan
+            else
+                queueSummaryLbl.Text = "Active Co-Run Order: None enabled (toggle Daily, Challenge, or Stage Auto Join)"
+                queueSummaryLbl.TextColor3 = C.muted
+            end
+        end
     end
 
     local stageLeft, stageRight = makeColumns(stages)
     local target = makeGroup(stageLeft, "StageTarget", "Stage target")
+    local challengesGrp = makeGroup(stageRight, "PriorityChallenges", "Daily & Challenge (Co-Run)", "bolt")
     local join = makeGroup(stageRight, "LobbyBehavior", "Joining")
     local actions = makeGroup(stageRight, "LobbyActions", "Lobby actions")
 
     makeDropdownCard(target, "Join Mode", nil, function()
         local out = {}
         for _, m in ipairs(MODES) do
-            table.insert(out, { value = m, label = modeName(m) })
+            table.insert(out, {
+                value = m,
+                label = modeName(m),
+                meta = isModeJoinOn(m) and "ON" or nil,
+            })
         end
         return out
     end, function()
         return mainCfg.ModeKind
     end, function(opt)
-        mainCfg.ModeKind = opt.value
-        local list = getWorldListForMode()
-        if list[1] then
-            if mainCfg.ModeKind == "Artifact" then
-                mainCfg.LevelId = list[1].id
-            else
-                mainCfg.WorldId = list[1].id
-                mainCfg.LevelId = ""
-            end
-            if tostring(mainCfg.Act or ""):lower() == "infinite" and not list[1].hasInfinite then
-                mainCfg.Act = 1
-            end
+        local prev = mainCfg.ModeKind
+        if prev ~= opt.value then
+            saveModeTarget(prev)
+            mainCfg.ModeKind = opt.value
+            loadModeTarget(opt.value, getWorldListForMode(opt.value))
         end
         repaintAll()
         UI.refreshMainBanner()
     end, { compact = true, searchable = false, maxVisibleRows = 8 })
-    configToggle(target, "Auto Join", "Join the selected activity", "AutoJoin")
+
+    local _, _, _autoJoinSub = makeToggle(target, "Auto Join", "Join the selected activity",
+        function() return isModeJoinOn(mainCfg.ModeKind) end,
+        function(v)
+            setModeJoinOn(mainCfg.ModeKind, v)
+            saveModeTarget(mainCfg.ModeKind)
+            repaintAll()
+            UI.refreshMainBanner()
+        end,
+        compact)
+    autoJoinSubLbl = _autoJoinSub
 
     local world = makeDropdownCard(target, "World / Stage", nil, function()
         local out = {}
@@ -3768,6 +3984,7 @@ local function buildMainTab()
                 mainCfg.Act = 1
             end
         end
+        saveModeTarget(mainCfg.ModeKind)
         repaintAll()
         UI.refreshMainBanner()
     end, { compact = true, searchable = true, minWidth = 252, searchPlaceholder = "Search world or stage…" })
@@ -3790,6 +4007,7 @@ local function buildMainTab()
         return tonumber(mainCfg.Act) or 1
     end, function(opt)
         mainCfg.Act = opt.value
+        saveModeTarget(mainCfg.ModeKind)
         UI.refreshMainBanner()
     end, { compact = true, searchable = false, minWidth = 170 })
 
@@ -3803,6 +4021,7 @@ local function buildMainTab()
         return tonumber(mainCfg.MansionRoom) or 1
     end, function(opt)
         mainCfg.MansionRoom = opt.value
+        saveModeTarget(mainCfg.ModeKind)
         UI.refreshMainBanner()
     end, { compact = true, searchable = true, searchPlaceholder = "Type room # (1-200)…" })
 
@@ -3814,22 +4033,76 @@ local function buildMainTab()
         else
             mainCfg.Difficulty = value
         end
+        saveModeTarget(mainCfg.ModeKind)
         UI.refreshMainBanner()
     end)
 
     local latestAct = makeToggle(target, "Latest Story Act", nil,
         function() return mainCfg.JoinLastAct end,
-        function(v) mainCfg.JoinLastAct = v; UI.refreshMainBanner() end,
+        function(v) mainCfg.JoinLastAct = v; saveModeTarget(mainCfg.ModeKind); UI.refreshMainBanner() end,
         compact)
     local latestRoom = makeToggle(target, "Latest Mansion Room", nil,
         function() return mainCfg.JoinLastRoom end,
-        function(v) mainCfg.JoinLastRoom = v; UI.refreshMainBanner() end,
+        function(v) mainCfg.JoinLastRoom = v; saveModeTarget(mainCfg.ModeKind); UI.refreshMainBanner() end,
         compact)
 
-    configToggle(join, "Auto Start Lobby", nil, "AutoStartLobby")
-    configToggle(join, "Friends Only", nil, "FriendsOnly")
-    configToggle(join, "Matchmaking", nil, "FindMatch")
-    local skipOnJoin = configToggle(join, "Skip World on Join", nil, "WorldSkip")
+    local joinWithOpts = {
+        { value = "Global", label = "Use Joining Setting" },
+        { value = "Find Match", label = "Find Match (Matchmaking)" },
+        { value = "Own Pod (Friends)", label = "Own Pod (Friends Only)" },
+        { value = "Own Pod (Public)", label = "Own Pod (Public)" },
+    }
+    local _, _, _dailySub = makeToggle(challengesGrp, "Auto Daily Challenge", "Runs once/day before Infinite/Stage (resets 07:00 TH)",
+        function() return isModeJoinOn("DailyChallenge") end,
+        function(v)
+            setModeJoinOn("DailyChallenge", v)
+            repaintAll()
+            UI.refreshMainBanner()
+        end,
+        { compact = true, accent = C.gold })
+    dailySubLbl = _dailySub
+
+    makeDropdownCard(challengesGrp, "Daily Join With", nil, function() return joinWithOpts end,
+        function() return mainCfg.DailyJoinMode or "Global" end,
+        function(opt) mainCfg.DailyJoinMode = opt.value end,
+        { compact = true, searchable = false, minWidth = 210 })
+
+    local _, _, _chalSub = makeToggle(challengesGrp, "Auto Challenge (Hourly)", "Runs normal Challenge alongside AFK modes",
+        function() return isModeJoinOn("Challenge") end,
+        function(v)
+            setModeJoinOn("Challenge", v)
+            repaintAll()
+            UI.refreshMainBanner()
+        end,
+        { compact = true, accent = C.cyan })
+    challengeSubLbl = _chalSub
+
+    makeToggle(challengesGrp, "Challenge Once Per Reset", "Clear once per rotation, then return to AFK mode",
+        function() return mainCfg.ChallengeOncePerReset ~= false end,
+        function(v) mainCfg.ChallengeOncePerReset = v; UI.refreshMainBanner() end,
+        compact)
+
+    makeDropdownCard(challengesGrp, "Challenge Join With", nil, function() return joinWithOpts end,
+        function() return mainCfg.ChallengeJoinMode or "Global" end,
+        function(opt) mainCfg.ChallengeJoinMode = opt.value end,
+        { compact = true, searchable = false, minWidth = 210 })
+
+    makeToggle(challengesGrp, "Return Lobby At 07:00 Reset", "Leave in-match AFK (e.g. Infinite) on daily reset",
+        function() return extrasCfg.BackToLobbyOnDailyReset == true end,
+        function(v) extrasCfg.BackToLobbyOnDailyReset = v end,
+        { compact = true, accent = C.gold })
+
+    queueSummaryLbl = label(challengesGrp, "Active Co-Run Order: —", { 6, 0, 1, -12, 0, 18 }, 11, C.muted, FONT)
+    queueSummaryLbl.AutomaticSize = Enum.AutomaticSize.Y
+    queueSummaryLbl.TextWrapped = true
+    queueSummaryLbl.TextTruncate = Enum.TextTruncate.None
+    queueSummaryLbl.TextYAlignment = Enum.TextYAlignment.Top
+    table.insert(repainters, UI.refreshMainBanner)
+
+    configToggle(join, "Auto Start Lobby", nil, "AutoStartLobby", false)
+    configToggle(join, "Friends Only", nil, "FriendsOnly", true)
+    configToggle(join, "Matchmaking", nil, "FindMatch", true)
+    local skipOnJoin = configToggle(join, "Skip World on Join", nil, "WorldSkip", true)
 
     local function showStageFields()
         local mode = mainCfg.ModeKind
@@ -4980,6 +5253,13 @@ local function applyXTConfig(parsed)
     mainCfg.MansionDifficulty = "Hard"
     mainCfg.JoinLastRoom = false
     mainCfg.AutoJoin = false
+    mainCfg.AutoDailyChallenge = false
+    mainCfg.DailyJoinMode = "Global"
+    mainCfg.AutoChallenge = false
+    mainCfg.ChallengeJoinMode = "Global"
+    mainCfg.ChallengeOncePerReset = true
+    mainCfg.ModeAutoJoin = {}
+    mainCfg.ModeTargets = {}
     mainCfg.PortalHighFirst = true
     mainCfg.PortalMinTier = 0
     mainCfg.PortalMaxTier = 0
@@ -5582,6 +5862,12 @@ local function applyXTConfig(parsed)
             elseif k == "webhook_ping_secret" and type(v) == "boolean" then
                 if v then webhookCfg.PingOnRareDrop = true end
                 matched = true
+            elseif k == "match_daily" and type(v) == "string" then
+                mainCfg.DailyJoinMode = (v == "Find Match") and "Find Match" or "Own Pod (Friends)"
+                matched = true
+            elseif k == "match_challenge" and type(v) == "string" then
+                mainCfg.ChallengeJoinMode = (v == "Find Match") and "Find Match" or "Own Pod (Friends)"
+                matched = true
             elseif k == "story_world" or k == "legend_stage" or k == "raid_world" or k == "artifact_stage"
                 or k == "story_act" or k == "legend_act" or k == "raid_act"
                 or k == "story_join" or k == "legend_join" or k == "raid_join" or k == "challenge_join" or k == "mansion_join" or k == "artifact_join"
@@ -5646,9 +5932,77 @@ local function applyXTConfig(parsed)
         summerCfg.AvoidPriority = resolvedAvoid
     end
 
-    -- Resolve active ModeKind, WorldId, Act, FindMatch coherently
-    local priorityModes = { "DailyChallenge", "Challenge", "Raid", "Artifact", "Legend", "Portal", "Mansion", "Story" }
-    for _, mk in ipairs(priorityModes) do
+    -- Save ALL enabled multi-mode flags & targets cleanly, choosing Stage target to display the primary Stage mode
+    mainCfg.ModeAutoJoin = {}
+    mainCfg.ModeTargets = {}
+    for mk, en in pairs(modeEnabledFlags) do
+        if en == true then
+            mainCfg.ModeAutoJoin[mk] = true
+            if mk == "DailyChallenge" then mainCfg.AutoDailyChallenge = true end
+            if mk == "Challenge" then mainCfg.AutoChallenge = true end
+        end
+    end
+
+    local st = S.catalog
+    local function resolveFindMatch(rawJoin)
+        if rawJoin ~= nil then return rawJoin == "Find Match" end
+        return not mainCfg.FriendsOnly
+    end
+
+    local storyActVal = toInt(parsed.story_act, 1, 6) or 1
+    if tostring(parsed.story_act or ""):lower():find("inf")
+        or tonumber(parsed.story_act) == 7
+        or tostring(parsed.story_mode or ""):lower():find("inf") then
+        storyActVal = "Infinite"
+    end
+    mainCfg.ModeTargets.Story = {
+        WorldId = (parsed.story_world and pickWorldId(st and st.StoryWorlds, parsed.story_world)) or mainCfg.WorldId,
+        Act = storyActVal,
+        LevelId = "",
+        Difficulty = mainCfg.Difficulty,
+        FriendsOnly = mainCfg.FriendsOnly,
+        FindMatch = resolveFindMatch(parsed.story_join),
+        JoinLastAct = mainCfg.JoinLastAct,
+        WorldSkip = mainCfg.WorldSkip,
+    }
+    mainCfg.ModeTargets.Legend = {
+        WorldId = (parsed.legend_stage and pickWorldId(st and st.LegendWorlds, parsed.legend_stage)) or "",
+        Act = toInt(parsed.legend_act, 1, 6) or 1,
+        LevelId = "",
+        Difficulty = mainCfg.Difficulty,
+        FriendsOnly = mainCfg.FriendsOnly,
+        FindMatch = resolveFindMatch(parsed.legend_join),
+    }
+    local raidWorldVal = (parsed.raid_world and parsed.raid_world ~= "Current Raid")
+        and pickWorldId(st and st.RaidWorlds, parsed.raid_world)
+        or (st and st.RaidWorlds and st.RaidWorlds[1] and st.RaidWorlds[1].id)
+        or ""
+    mainCfg.ModeTargets.Raid = {
+        WorldId = raidWorldVal,
+        Act = toInt(parsed.raid_act, 1, 6) or 1,
+        LevelId = "",
+        Difficulty = mainCfg.Difficulty,
+        FriendsOnly = mainCfg.FriendsOnly,
+        FindMatch = resolveFindMatch(parsed.raid_join),
+    }
+    mainCfg.ModeTargets.Artifact = {
+        LevelId = (parsed.artifact_stage and st and st.ArtifactLevels and pickWorldId(st.ArtifactLevels, parsed.artifact_stage)) or "",
+        FriendsOnly = mainCfg.FriendsOnly,
+        FindMatch = resolveFindMatch(parsed.artifact_join),
+    }
+    mainCfg.ModeTargets.Mansion = {
+        MansionRoom = mainCfg.MansionRoom,
+        MansionDifficulty = mainCfg.MansionDifficulty,
+        JoinLastRoom = mainCfg.JoinLastRoom,
+        FriendsOnly = mainCfg.FriendsOnly,
+        FindMatch = resolveFindMatch(parsed.mansion_join),
+    }
+    if parsed.challenge_join ~= nil and mainCfg.ChallengeJoinMode == "Global" then
+        mainCfg.ChallengeJoinMode = resolveFindMatch(parsed.challenge_join) and "Find Match" or "Own Pod (Friends)"
+    end
+
+    local stageDisplayOrder = { "Story", "Raid", "Artifact", "Legend", "Portal", "Mansion", "DailyChallenge", "Challenge" }
+    for _, mk in ipairs(stageDisplayOrder) do
         if modeEnabledFlags[mk] == true then
             mainCfg.ModeKind = mk
             mainCfg.AutoJoin = true
@@ -5656,44 +6010,11 @@ local function applyXTConfig(parsed)
         end
     end
 
-    local mk = mainCfg.ModeKind
-    local st = S.catalog
-    local function resolveFindMatch(rawJoin)
-        if rawJoin ~= nil then return rawJoin == "Find Match" end
-        return not mainCfg.FriendsOnly
-    end
-    if mk == "Legend" then
-        if parsed.legend_stage then mainCfg.WorldId = pickWorldId(st and st.LegendWorlds, parsed.legend_stage) or mainCfg.WorldId end
-        mainCfg.Act = toInt(parsed.legend_act, 1, 6) or 1
-        mainCfg.FindMatch = resolveFindMatch(parsed.legend_join)
-    elseif mk == "Raid" then
-        if parsed.raid_world and parsed.raid_world ~= "Current Raid" then
-            mainCfg.WorldId = pickWorldId(st and st.RaidWorlds, parsed.raid_world) or mainCfg.WorldId
-        elseif st and st.RaidWorlds and st.RaidWorlds[1] then
-            mainCfg.WorldId = st.RaidWorlds[1].id
+    local activeTgt = mainCfg.ModeTargets[mainCfg.ModeKind]
+    if type(activeTgt) == "table" then
+        for tk, tv in pairs(activeTgt) do
+            mainCfg[tk] = tv
         end
-        mainCfg.Act = toInt(parsed.raid_act, 1, 6) or 1
-        mainCfg.FindMatch = resolveFindMatch(parsed.raid_join)
-    elseif mk == "Artifact" then
-        if parsed.artifact_stage and st and st.ArtifactLevels then
-            mainCfg.LevelId = pickWorldId(st.ArtifactLevels, parsed.artifact_stage) or ""
-        end
-        mainCfg.FindMatch = resolveFindMatch(parsed.artifact_join)
-    elseif mk == "Mansion" then
-        mainCfg.FindMatch = resolveFindMatch(parsed.mansion_join)
-    elseif mk == "Challenge" or mk == "DailyChallenge" then
-        mainCfg.FindMatch = resolveFindMatch(parsed.challenge_join)
-    else
-        if parsed.story_world then mainCfg.WorldId = pickWorldId(st and st.StoryWorlds, parsed.story_world) or mainCfg.WorldId end
-        local rawAct = parsed.story_act
-        if tostring(rawAct or ""):lower():find("inf")
-            or tonumber(rawAct) == 7
-            or tostring(parsed.story_mode or ""):lower():find("inf") then
-            mainCfg.Act = "Infinite"
-        else
-            mainCfg.Act = toInt(rawAct, 1, 6) or 1
-        end
-        mainCfg.FindMatch = resolveFindMatch(parsed.story_join)
     end
 
     return applied, skipped
@@ -7796,6 +8117,18 @@ local function applyWebPatch(payload)
             end
         end
     end
+    if type(payload.main) == "table" then
+        mainCfg.ModeAutoJoin = type(mainCfg.ModeAutoJoin) == "table" and mainCfg.ModeAutoJoin or {}
+        if payload.main.AutoJoin ~= nil and mainCfg.ModeKind then
+            mainCfg.ModeAutoJoin[mainCfg.ModeKind] = (mainCfg.AutoJoin == true)
+        end
+        if payload.main.AutoDailyChallenge ~= nil then
+            mainCfg.ModeAutoJoin.DailyChallenge = (mainCfg.AutoDailyChallenge == true)
+        end
+        if payload.main.AutoChallenge ~= nil then
+            mainCfg.ModeAutoJoin.Challenge = (mainCfg.AutoChallenge == true)
+        end
+    end
     ENV._AP_AUTOLOAD_TELEPORT = metaCfg.AutoLoadTeleport
     onConfigCommit()
     repaintAll()
@@ -7809,6 +8142,9 @@ local function runWebQuickAction(actionName)
         placeCfg.AutoStart = false
         placeCfg.AutoSkip = false
         mainCfg.AutoJoin = false
+        mainCfg.AutoDailyChallenge = false
+        mainCfg.AutoChallenge = false
+        mainCfg.ModeAutoJoin = {}
         mainCfg.AutoReplay = false
         mainCfg.AutoNextStory = false
         mainCfg.AutoNextRoom = false
@@ -7841,6 +8177,8 @@ local function runWebQuickAction(actionName)
     elseif actionName == "start_story_farm" then
         mainCfg.ModeKind = "Story"
         mainCfg.AutoJoin = true
+        mainCfg.ModeAutoJoin = mainCfg.ModeAutoJoin or {}
+        mainCfg.ModeAutoJoin.Story = true
         mainCfg.AutoNextStory = true
         placeCfg.AutoPlace = true
         placeCfg.AutoUpgrade = true

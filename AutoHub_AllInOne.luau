@@ -745,7 +745,7 @@ local DEFAULT_CONFIG = {
     SniperStopOwned = true,
 
     -- 5. Upgrades, Gear & Crests
-    AutoEquipBestTeam = false,
+    AutoEquipBestTeam = true,
     AutoEquipBestGear = false,
     AutoLevelTeam = false,
     AutoAwakenTeam = false,
@@ -806,6 +806,8 @@ local state = {
     -- Cooldowns & caches
     triedCodes = {},
     redeemedCodes = {},
+    codeFailCounts = {},
+    lastTeamSyncWarnSig = nil,
     nextCodeAt = 0,
     nextClaimAt = 0,
     nextFoodAt = 0,
@@ -1205,6 +1207,11 @@ function APL.RedeemCodeNow(codeStr)
             local low = msg:lower()
             if low:find("already", 1, true) or low:find("used", 1, true) or low:find("expired", 1, true) or low:find("invalid", 1, true) then
                 state.triedCodes[codeStr] = msg
+            elseif not isRateLimitMsg(msg) then
+                state.codeFailCounts[codeStr] = (state.codeFailCounts[codeStr] or 0) + 1
+                if state.codeFailCounts[codeStr] >= 2 then
+                    state.triedCodes[codeStr] = msg
+                end
             end
             return false, msg
         end
@@ -1527,13 +1534,13 @@ local function sameTeamSet(a, b)
     if type(a) ~= "table" or type(b) ~= "table" then return false end
     local setA, setB = {}, {}
     local cntA, cntB = 0, 0
-    for _, v in ipairs(a) do
+    for _, v in pairs(a) do
         if type(v) == "string" and v ~= "" and not setA[v] then
             setA[v] = true
             cntA += 1
         end
     end
-    for _, v in ipairs(b) do
+    for _, v in pairs(b) do
         if type(v) == "string" and v ~= "" and not setB[v] then
             setB[v] = true
             cntB += 1
@@ -1557,7 +1564,7 @@ function APL.BuildBestTeam(d)
     local lvMap = type(d.lv) == "table" and d.lv or {}
     local evoMap = type(d.evo) == "table" and d.evo or {}
     local curTeamSet = {}
-    for _, cid in ipairs(type(d.team) == "table" and d.team or {}) do
+    for _, cid in pairs(type(d.team) == "table" and d.team or {}) do
         if type(cid) == "string" and cid ~= "" then curTeamSet[cid] = true end
     end
 
@@ -1593,7 +1600,7 @@ function APL.BuildBestTeam(d)
                             statScore = (tonumber(fs.atk) or 0) * 1.4 + (tonumber(fs.hp) or 0) * 0.15
                         end
                     end
-                    local score = rarity * 10000
+                    local score = rarity * 25000
                         + (META_BONUS[cid] or 0)
                         + (isEvo and 2200 or 0)
                         + curLv * 45
@@ -1652,23 +1659,36 @@ function APL.EquipBestTeamNow()
         return true, "Already optimal (" .. table.concat(best, ", ") .. ")"
     end
     local ok = fireRE("SetTeam", best)
-    if ok then
-        d.team = best
-        flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
-        return true, table.concat(best, ", ")
+    if not ok then
+        return false, "SetTeam failed"
     end
-    return false, "SetTeam failed"
+    for _ = 1, 6 do
+        task.wait(0.15)
+        local freshD = getData()
+        if freshD and sameTeamSet(freshD.team or {}, best) then
+            flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
+            return true, table.concat(best, ", ")
+        end
+    end
+    pushLog("SetTeam sent (" .. table.concat(best, ", ") .. "); awaiting server sync")
+    return false, "Sent SetTeam; blocked in current state or awaiting sync"
 end
 
 function APL.UnequipAllNow()
-    local d = getData()
     local ok = fireRE("SetTeam", {})
-    if ok then
-        if d then d.team = {} end
-        flashAction("Unequipped all team units", "upgrade", 2.2)
-        return true, "Unequipped all"
+    if not ok then
+        return false, "SetTeam failed"
     end
-    return false, "SetTeam failed"
+    for _ = 1, 5 do
+        task.wait(0.15)
+        local freshD = getData()
+        if freshD and (type(freshD.team) ~= "table" or next(freshD.team) == nil) then
+            flashAction("Unequipped all team units", "upgrade", 2.2)
+            return true, "Unequipped all"
+        end
+    end
+    pushLog("Sent SetTeam {}; awaiting server sync")
+    return false, "Sent Unequip All; awaiting server sync"
 end
 
 local function scoreGearForRole(m, gObj, role)
@@ -1947,9 +1967,20 @@ local function stepUpgrades(cfg, d)
         if #best > 0 and not sameTeamSet(curTeam, best) then
             local okS = fireRE("SetTeam", best)
             if okS then
-                d.team = best
-                flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
-                return true
+                task.wait(0.45)
+                local freshD = getData()
+                local freshTeam = freshD and type(freshD.team) == "table" and freshD.team or {}
+                if sameTeamSet(freshTeam, best) then
+                    state.lastTeamSyncWarnSig = nil
+                    flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
+                    return true
+                end
+                local sig = table.concat(best, ",")
+                if state.lastTeamSyncWarnSig ~= sig then
+                    state.lastTeamSyncWarnSig = sig
+                    pushLog("SetTeam requested (" .. sig .. "); retrying shortly")
+                end
+                state.nextTeamAt = os.clock() + 10.0
             end
         end
     end
@@ -2285,12 +2316,6 @@ local function resolveKaiTunConfig(baseCfg, d)
     eff.AutoEquipBestGear = true
     eff.AutoLevelTeam = true
     eff.AutoCraftAwakenMedals = true
-    if stage >= 2 and baseCfg.KaiTunAutoRollCrest ~= false then
-        eff.AutoCrestReroll = true
-        eff.CrestTargetMode = "MythicPlus"
-        eff.CrestKeepTokens = 50
-        eff.CrestMinRarity = (power >= 135000) and 4 or 3
-    end
 
     -- Helper for rotating Auction targets cleanly in late stages
     local function pickAuctionEndgameTarget()
@@ -2502,6 +2527,13 @@ local function resolveKaiTunConfig(baseCfg, d)
         end
     end
 
+    if stage >= 2 and baseCfg.KaiTunAutoRollCrest ~= false then
+        eff.AutoCrestReroll = true
+        eff.CrestTargetMode = "MythicPlus"
+        eff.CrestKeepTokens = 50
+        eff.CrestMinRarity = (power >= 135000) and 4 or 3
+    end
+
     state.kaiTunStage = stage
     state.kaiTunStageName = stageName
     state.kaiTunDetail = stageDetail
@@ -2597,7 +2629,7 @@ function APL.Step(userCfg)
 
     local cfg = resolveKaiTunConfig(rawCfg, d)
     stepBattleSettings(cfg, d)
-    if stepCodes(cfg, d) then return end
+    stepCodes(cfg, d)
     stepClaims(cfg)
     stepFood(cfg, d)
     stepSummonAndSniper(cfg, d)
@@ -2646,6 +2678,9 @@ function APL.Start(userCfg)
             local activeCfg = state.cfg or DEFAULT_CONFIG
             local ok, err = pcall(APL.Step, activeCfg)
             if not ok then
+                state.thought = "Engine Error: " .. tostring(err):sub(1, 80)
+                state.thoughtKind = "wait"
+                pushLog("Step error: " .. tostring(err))
                 warn("[BBP APL]", err)
             end
             task.wait(math.max(0.35, tonumber(activeCfg.TickRate) or 1.0))
@@ -3207,9 +3242,12 @@ local function showToast(msg)
     footerThought.Text = "<font color=\"#F0F2F8\">" .. escRich(msg) .. "</font>"
 end
 
+local repaintAll
+
 local function commitConfig(msg)
     APL.SetConfig(cfg)
     saveConfig()
+    if type(repaintAll) == "function" then repaintAll() end
     if msg then showToast(msg) end
 end
 
@@ -3253,7 +3291,7 @@ local function syncMasterButton()
     kaiTunHdrStroke.Color = ktOn and C.gold or C.border
 end
 
-local function repaintAll()
+repaintAll = function()
     restoreUiCapability()
     for _, fn in ipairs(S.repainters) do pcall(fn) end
 end
@@ -3745,7 +3783,7 @@ do
 
     addTipBox(p, "คู่มือหน้า Farm & Modes (อยากฟาร์มแบบไหน เปิด-ปิดอะไรดี?)", {
         "<b>• <font color=\"#FBCD74\">ขี้เกียจตั้งค่า / ปั้นไอดีไก่ตันจาก 0 ยันเลทเกม:</font></b> กดเปิด <b>โหมดไก่ตัน</b> ปุ่มเดียวจบ! สคริปต์จะเดินครบทั้ง 5 เฟส (ต้นเกมดัน Story/Infinite → ปั๊ม Lv.55 รับโค้ด 1.6M → ซื้อ 3x & VIP → ดัก Rimuru/Shizu → ฟาร์ม Abyss Gun Devil + ล่า Secret/Pet) โดยไม่ทับค่าที่คุณตั้งไว้เองตอนปิด",
-        "<b>• <font color=\"#F266A5\">อยากคุมเอง (เปิดแบบ Manual):</font></b> ปิดโหมดไก่ตัน แล้วเลือก <b>Smart Lv→Raid</b> (เวลถึงเป้าค่อยย้ายไป Raid) / <b>Auto Raid</b> (Gun Devil = เพชรคุ้มสุด) / <b>Auto Story</b> / <b>Infinite</b> แล้วกดปุ่ม <b>OFF → ON</b> มุมขวาบน",
+        "<b>• <font color=\"#F266A5\">อยากคุมเอง (เปิดแบบ Manual):</font></b> ปิดโหมดไก่ตัน แล้วเลือก <b>Smart Lv→Raid</b> (เวลถึงเป้าค่อยย้ายไป Raid) / <b>Auto Raid</b> (Gun Devil = เพชรคุ้มสุด) / <b>Auto Story</b> / <b>Infinite</b> แล้วกดปุ่ม <b>OFF → ON</b> มุมขวาบน (เปิด <b>Auto Equip Best Team</b> ด้านล่างด้วยถ้าอยากให้ใส่ตัว 6★ ออโต้)",
         "<b>• <font color=\"#7CD6EC\">QoL ที่ควรเปิดเสมอ:</font></b> <b>Auto Battle + Max Speed + Anti-AFK</b> (ระบบไก่ตันจะบังคับเปิด 3 ตัวนี้ให้เองอัตโนมัติ)",
     }, C.pink)
 
@@ -3776,6 +3814,8 @@ do
     local cQol = makeCard(p, "STORY & BATTLE QOL", C.cyan)
     addChoiceRow(cQol, "Story Difficulty (ความยากเมื่อใช้โหมด Auto Story)", { "Normal", "Hard", "Nightmare", "Abyss" },
         function() return cfg.StoryDiff end, function(v) cfg.StoryDiff = v; commitConfig("Story Diff: " .. v) end)
+    addToggle(cQol, "Auto Equip Best Team (ใส่ทีมตัว 6★/เมต้าอัตโนมัติ)", "ดึงตัวระดับสูงสุด (6★/Mythic/Secret + คู่หู Rimuru+Shizu) ลงทีมให้อัตโนมัติเมื่อเปิดใช้ (ไก่ตันเปิดให้อัตโนมัติอยู่แล้ว)",
+        function() return cfg.AutoEquipBestTeam end, function(v) cfg.AutoEquipBestTeam = v; commitConfig("Auto Equip Best Team: " .. tostring(v)) end)
     addToggle(cQol, "Auto World Boss", "เวิลด์บอสโผล่เมื่อไหร่จะกดเข้าตีให้เองทันที (ควรเปิดถ้าพลังทีมพอไหว)",
         function() return cfg.AutoWorldBoss end, function(v) cfg.AutoWorldBoss = v; commitConfig("Auto World Boss") end)
     addToggle(cQol, "Auto Battle Ultimates & Items", "เปิดออโต้กดอัลติตัวละครและกดสกิลเกียร์ในเกมตลอดเวลา (แนะนำเปิดตลอด)",

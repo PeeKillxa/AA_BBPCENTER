@@ -532,9 +532,12 @@ local function showToast(msg)
     footerThought.Text = "<font color=\"#F0F2F8\">" .. escRich(msg) .. "</font>"
 end
 
+local repaintAll
+
 local function commitConfig(msg)
     APL.SetConfig(cfg)
     saveConfig()
+    if type(repaintAll) == "function" then repaintAll() end
     if msg then showToast(msg) end
 end
 
@@ -578,7 +581,7 @@ local function syncMasterButton()
     kaiTunHdrStroke.Color = ktOn and C.gold or C.border
 end
 
-local function repaintAll()
+repaintAll = function()
     restoreUiCapability()
     for _, fn in ipairs(S.repainters) do pcall(fn) end
 end
@@ -1070,7 +1073,7 @@ do
 
     addTipBox(p, "คู่มือหน้า Farm & Modes (อยากฟาร์มแบบไหน เปิด-ปิดอะไรดี?)", {
         "<b>• <font color=\"#FBCD74\">ขี้เกียจตั้งค่า / ปั้นไอดีไก่ตันจาก 0 ยันเลทเกม:</font></b> กดเปิด <b>โหมดไก่ตัน</b> ปุ่มเดียวจบ! สคริปต์จะเดินครบทั้ง 5 เฟส (ต้นเกมดัน Story/Infinite → ปั๊ม Lv.55 รับโค้ด 1.6M → ซื้อ 3x & VIP → ดัก Rimuru/Shizu → ฟาร์ม Abyss Gun Devil + ล่า Secret/Pet) โดยไม่ทับค่าที่คุณตั้งไว้เองตอนปิด",
-        "<b>• <font color=\"#F266A5\">อยากคุมเอง (เปิดแบบ Manual):</font></b> ปิดโหมดไก่ตัน แล้วเลือก <b>Smart Lv→Raid</b> (เวลถึงเป้าค่อยย้ายไป Raid) / <b>Auto Raid</b> (Gun Devil = เพชรคุ้มสุด) / <b>Auto Story</b> / <b>Infinite</b> แล้วกดปุ่ม <b>OFF → ON</b> มุมขวาบน",
+        "<b>• <font color=\"#F266A5\">อยากคุมเอง (เปิดแบบ Manual):</font></b> ปิดโหมดไก่ตัน แล้วเลือก <b>Smart Lv→Raid</b> (เวลถึงเป้าค่อยย้ายไป Raid) / <b>Auto Raid</b> (Gun Devil = เพชรคุ้มสุด) / <b>Auto Story</b> / <b>Infinite</b> แล้วกดปุ่ม <b>OFF → ON</b> มุมขวาบน (เปิด <b>Auto Equip Best Team</b> ด้านล่างด้วยถ้าอยากให้ใส่ตัว 6★ ออโต้)",
         "<b>• <font color=\"#7CD6EC\">QoL ที่ควรเปิดเสมอ:</font></b> <b>Auto Battle + Max Speed + Anti-AFK</b> (ระบบไก่ตันจะบังคับเปิด 3 ตัวนี้ให้เองอัตโนมัติ)",
     }, C.pink)
 
@@ -1101,6 +1104,8 @@ do
     local cQol = makeCard(p, "STORY & BATTLE QOL", C.cyan)
     addChoiceRow(cQol, "Story Difficulty (ความยากเมื่อใช้โหมด Auto Story)", { "Normal", "Hard", "Nightmare", "Abyss" },
         function() return cfg.StoryDiff end, function(v) cfg.StoryDiff = v; commitConfig("Story Diff: " .. v) end)
+    addToggle(cQol, "Auto Equip Best Team (ใส่ทีมตัว 6★/เมต้าอัตโนมัติ)", "ดึงตัวระดับสูงสุด (6★/Mythic/Secret + คู่หู Rimuru+Shizu) ลงทีมให้อัตโนมัติเมื่อเปิดใช้ (ไก่ตันเปิดให้อัตโนมัติอยู่แล้ว)",
+        function() return cfg.AutoEquipBestTeam end, function(v) cfg.AutoEquipBestTeam = v; commitConfig("Auto Equip Best Team: " .. tostring(v)) end)
     addToggle(cQol, "Auto World Boss", "เวิลด์บอสโผล่เมื่อไหร่จะกดเข้าตีให้เองทันที (ควรเปิดถ้าพลังทีมพอไหว)",
         function() return cfg.AutoWorldBoss end, function(v) cfg.AutoWorldBoss = v; commitConfig("Auto World Boss") end)
     addToggle(cQol, "Auto Battle Ultimates & Items", "เปิดออโต้กดอัลติตัวละครและกดสกิลเกียร์ในเกมตลอดเวลา (แนะนำเปิดตลอด)",

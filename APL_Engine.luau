@@ -117,7 +117,7 @@ local DEFAULT_CONFIG = {
     SniperStopOwned = true,
 
     -- 5. Upgrades, Gear & Crests
-    AutoEquipBestTeam = false,
+    AutoEquipBestTeam = true,
     AutoEquipBestGear = false,
     AutoLevelTeam = false,
     AutoAwakenTeam = false,
@@ -178,6 +178,8 @@ local state = {
     -- Cooldowns & caches
     triedCodes = {},
     redeemedCodes = {},
+    codeFailCounts = {},
+    lastTeamSyncWarnSig = nil,
     nextCodeAt = 0,
     nextClaimAt = 0,
     nextFoodAt = 0,
@@ -577,6 +579,11 @@ function APL.RedeemCodeNow(codeStr)
             local low = msg:lower()
             if low:find("already", 1, true) or low:find("used", 1, true) or low:find("expired", 1, true) or low:find("invalid", 1, true) then
                 state.triedCodes[codeStr] = msg
+            elseif not isRateLimitMsg(msg) then
+                state.codeFailCounts[codeStr] = (state.codeFailCounts[codeStr] or 0) + 1
+                if state.codeFailCounts[codeStr] >= 2 then
+                    state.triedCodes[codeStr] = msg
+                end
             end
             return false, msg
         end
@@ -899,13 +906,13 @@ local function sameTeamSet(a, b)
     if type(a) ~= "table" or type(b) ~= "table" then return false end
     local setA, setB = {}, {}
     local cntA, cntB = 0, 0
-    for _, v in ipairs(a) do
+    for _, v in pairs(a) do
         if type(v) == "string" and v ~= "" and not setA[v] then
             setA[v] = true
             cntA += 1
         end
     end
-    for _, v in ipairs(b) do
+    for _, v in pairs(b) do
         if type(v) == "string" and v ~= "" and not setB[v] then
             setB[v] = true
             cntB += 1
@@ -929,7 +936,7 @@ function APL.BuildBestTeam(d)
     local lvMap = type(d.lv) == "table" and d.lv or {}
     local evoMap = type(d.evo) == "table" and d.evo or {}
     local curTeamSet = {}
-    for _, cid in ipairs(type(d.team) == "table" and d.team or {}) do
+    for _, cid in pairs(type(d.team) == "table" and d.team or {}) do
         if type(cid) == "string" and cid ~= "" then curTeamSet[cid] = true end
     end
 
@@ -965,7 +972,7 @@ function APL.BuildBestTeam(d)
                             statScore = (tonumber(fs.atk) or 0) * 1.4 + (tonumber(fs.hp) or 0) * 0.15
                         end
                     end
-                    local score = rarity * 10000
+                    local score = rarity * 25000
                         + (META_BONUS[cid] or 0)
                         + (isEvo and 2200 or 0)
                         + curLv * 45
@@ -1024,23 +1031,36 @@ function APL.EquipBestTeamNow()
         return true, "Already optimal (" .. table.concat(best, ", ") .. ")"
     end
     local ok = fireRE("SetTeam", best)
-    if ok then
-        d.team = best
-        flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
-        return true, table.concat(best, ", ")
+    if not ok then
+        return false, "SetTeam failed"
     end
-    return false, "SetTeam failed"
+    for _ = 1, 6 do
+        task.wait(0.15)
+        local freshD = getData()
+        if freshD and sameTeamSet(freshD.team or {}, best) then
+            flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
+            return true, table.concat(best, ", ")
+        end
+    end
+    pushLog("SetTeam sent (" .. table.concat(best, ", ") .. "); awaiting server sync")
+    return false, "Sent SetTeam; blocked in current state or awaiting sync"
 end
 
 function APL.UnequipAllNow()
-    local d = getData()
     local ok = fireRE("SetTeam", {})
-    if ok then
-        if d then d.team = {} end
-        flashAction("Unequipped all team units", "upgrade", 2.2)
-        return true, "Unequipped all"
+    if not ok then
+        return false, "SetTeam failed"
     end
-    return false, "SetTeam failed"
+    for _ = 1, 5 do
+        task.wait(0.15)
+        local freshD = getData()
+        if freshD and (type(freshD.team) ~= "table" or next(freshD.team) == nil) then
+            flashAction("Unequipped all team units", "upgrade", 2.2)
+            return true, "Unequipped all"
+        end
+    end
+    pushLog("Sent SetTeam {}; awaiting server sync")
+    return false, "Sent Unequip All; awaiting server sync"
 end
 
 local function scoreGearForRole(m, gObj, role)
@@ -1319,9 +1339,20 @@ local function stepUpgrades(cfg, d)
         if #best > 0 and not sameTeamSet(curTeam, best) then
             local okS = fireRE("SetTeam", best)
             if okS then
-                d.team = best
-                flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
-                return true
+                task.wait(0.45)
+                local freshD = getData()
+                local freshTeam = freshD and type(freshD.team) == "table" and freshD.team or {}
+                if sameTeamSet(freshTeam, best) then
+                    state.lastTeamSyncWarnSig = nil
+                    flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
+                    return true
+                end
+                local sig = table.concat(best, ",")
+                if state.lastTeamSyncWarnSig ~= sig then
+                    state.lastTeamSyncWarnSig = sig
+                    pushLog("SetTeam requested (" .. sig .. "); retrying shortly")
+                end
+                state.nextTeamAt = os.clock() + 10.0
             end
         end
     end
@@ -1657,12 +1688,6 @@ local function resolveKaiTunConfig(baseCfg, d)
     eff.AutoEquipBestGear = true
     eff.AutoLevelTeam = true
     eff.AutoCraftAwakenMedals = true
-    if stage >= 2 and baseCfg.KaiTunAutoRollCrest ~= false then
-        eff.AutoCrestReroll = true
-        eff.CrestTargetMode = "MythicPlus"
-        eff.CrestKeepTokens = 50
-        eff.CrestMinRarity = (power >= 135000) and 4 or 3
-    end
 
     -- Helper for rotating Auction targets cleanly in late stages
     local function pickAuctionEndgameTarget()
@@ -1874,6 +1899,13 @@ local function resolveKaiTunConfig(baseCfg, d)
         end
     end
 
+    if stage >= 2 and baseCfg.KaiTunAutoRollCrest ~= false then
+        eff.AutoCrestReroll = true
+        eff.CrestTargetMode = "MythicPlus"
+        eff.CrestKeepTokens = 50
+        eff.CrestMinRarity = (power >= 135000) and 4 or 3
+    end
+
     state.kaiTunStage = stage
     state.kaiTunStageName = stageName
     state.kaiTunDetail = stageDetail
@@ -1969,7 +2001,7 @@ function APL.Step(userCfg)
 
     local cfg = resolveKaiTunConfig(rawCfg, d)
     stepBattleSettings(cfg, d)
-    if stepCodes(cfg, d) then return end
+    stepCodes(cfg, d)
     stepClaims(cfg)
     stepFood(cfg, d)
     stepSummonAndSniper(cfg, d)
@@ -2018,6 +2050,9 @@ function APL.Start(userCfg)
             local activeCfg = state.cfg or DEFAULT_CONFIG
             local ok, err = pcall(APL.Step, activeCfg)
             if not ok then
+                state.thought = "Engine Error: " .. tostring(err):sub(1, 80)
+                state.thoughtKind = "wait"
+                pushLog("Step error: " .. tostring(err))
                 warn("[BBP APL]", err)
             end
             task.wait(math.max(0.35, tonumber(activeCfg.TickRate) or 1.0))

@@ -707,6 +707,7 @@ local DEFAULT_CONFIG = {
     -- 0. Full Auto Kai-Tun (Lv.1 -> Endgame)
     KaiTunMode = false,
     KaiTunAutoBuyAuction = true,
+    KaiTunAutoRollCrest = true,
 
     -- 1. Farm & Combat
     FarmMode = "Off",          -- "Off" | "Raid" | "Story" | "Infinite" | "Smart"
@@ -743,13 +744,19 @@ local DEFAULT_CONFIG = {
     SniperKeepGems = 50000,
     SniperStopOwned = true,
 
-    -- 5. Upgrades & Progression
+    -- 5. Upgrades, Gear & Crests
     AutoEquipBestTeam = false,
+    AutoEquipBestGear = false,
     AutoLevelTeam = false,
     AutoAwakenTeam = false,
     AutoCraftAwakenMedals = true,
     AutoUpgradeEquippedGear = false,
     GearUpgradeKeepGems = 100000,
+    AutoCrestReroll = false,
+    CrestTargetMode = "Team", -- "Team" | "MythicPlus" | "Unit"
+    CrestTargetUnit = "tempest",
+    CrestMinRarity = 3, -- 2=Epic+, 3=Legendary+, 4=Mythic+, 5=Secret
+    CrestKeepTokens = 50,
 
     -- 6. Auction House Sniper (Lv.50+)
     AutoAuctionSniper = false,
@@ -805,6 +812,9 @@ local state = {
     nextFarmAt = 0,
     nextRollAt = 0,
     nextTeamAt = 0,
+    nextGearEquipAt = 0,
+    nextCrestAt = 0,
+    crestSkipSyncedTier = nil,
     nextUpgradeAt = 0,
     nextWorldBossAt = 0,
     nextAuctionAt = 0,
@@ -1661,6 +1671,274 @@ function APL.UnequipAllNow()
     return false, "SetTeam failed"
 end
 
+local function scoreGearForRole(m, gObj, role)
+    if type(gObj) ~= "table" or not m.Equip or type(m.Equip.Def) ~= "function" then
+        return 0, nil
+    end
+    local okD, gDef = safeCallGame(m.Equip.Def, gObj.t)
+    if not okD or type(gDef) ~= "table" then
+        return 0, nil
+    end
+    local okP, eqPow = safeCallGame(m.Equip.Power, gObj)
+    local pwr = okP and tonumber(eqPow) or 0
+    local tplR = tonumber(gDef.r) or 1
+    local dropR = tonumber(gObj.r) or 1
+    local lv = tonumber(gObj.lv or gObj.plus or gObj.u) or 0
+    local score = tplR * 1000 + dropR * 350 + lv * 140 + pwr * 8 + (gDef.pv and 250 or 0)
+
+    local statWeights
+    if role == "tank" then
+        statWeights = { hp = 260, dr = 280, heal = 200, dodge = 180, ls = 140, atk = 80, spd = 70 }
+    elseif role == "healer" or role == "support" then
+        statWeights = { sp = 260, en = 260, heal = 240, hp = 160, spd = 140, dr = 130, atk = 90 }
+    else
+        statWeights = { atk = 260, critDmg = 240, crit = 220, spd = 200, sp = 180, ls = 100, hp = 60 }
+    end
+    if type(gDef.stats) == "table" then
+        for _, st in ipairs(gDef.stats) do
+            score += (statWeights[st] or 75)
+        end
+    end
+    return score, gDef.t or gObj.t
+end
+
+local function buildBestGearPlan(d)
+    local m = loadModules()
+    if type(d) ~= "table" or type(d.gear) ~= "table" or not m.Equip then
+        return {}
+    end
+    local team = type(d.team) == "table" and d.team or {}
+    local maxGearSlots = (m.Meta and tonumber(m.Meta.GearSlots)) or 2
+    local equipMap = type(d.equip) == "table" and d.equip or {}
+
+    local usedGids = {}
+    local plan = {}
+
+    for _, cid in ipairs(team) do
+        if type(cid) == "string" and cid ~= "" then
+            local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+            local role = tostring(type(cDef) == "table" and (cDef.role or cDef.class) or "dps")
+            local candList = {}
+            for gid, gObj in pairs(d.gear) do
+                if not usedGids[gid] and type(gObj) == "table" then
+                    local sc = scoreGearForRole(m, gObj, role)
+                    if sc > 0 then
+                        table.insert(candList, { gid = gid, t = gObj.t, score = sc })
+                    end
+                end
+            end
+            table.sort(candList, function(a, b)
+                if a.score ~= b.score then return a.score > b.score end
+                return tostring(a.gid) < tostring(b.gid)
+            end)
+
+            local curSlots = type(equipMap[cid]) == "table" and equipMap[cid] or {}
+            local chosenTpls = {}
+            local unitActions = {}
+            for slotIdx = 1, maxGearSlots do
+                local curGid = curSlots[slotIdx]
+                local curObj = (type(curGid) == "string" and curGid ~= "") and d.gear[curGid] or nil
+                local curScore = (curObj and not usedGids[curGid]) and scoreGearForRole(m, curObj, role) or -1
+                if curObj and not usedGids[curGid] and chosenTpls[curObj.t] then
+                    curScore = -1
+                end
+
+                local pickCand = nil
+                for _, c in ipairs(candList) do
+                    if not usedGids[c.gid] and not chosenTpls[c.t] then
+                        pickCand = c
+                        break
+                    end
+                end
+
+                if pickCand and (curScore < 0 or pickCand.score > curScore * 1.04) then
+                    usedGids[pickCand.gid] = true
+                    chosenTpls[pickCand.t] = true
+                    if curGid ~= pickCand.gid then
+                        table.insert(unitActions, { cid = cid, slot = slotIdx, gid = pickCand.gid })
+                    end
+                elseif curObj and not usedGids[curGid] then
+                    usedGids[curGid] = true
+                    chosenTpls[curObj.t] = true
+                end
+            end
+            for _, actItem in ipairs(unitActions) do
+                table.insert(plan, actItem)
+            end
+        end
+    end
+    return plan
+end
+
+function APL.EquipBestGearNow()
+    local d = getData()
+    local m = loadModules()
+    if not d or not m.Equip then return false, "No game data" end
+    local plan = buildBestGearPlan(d)
+    if #plan == 0 then
+        return true, "Best gear already equipped"
+    end
+    local equippedCount = 0
+    for _, stepItem in ipairs(plan) do
+        if m.Meta and type(m.Meta.Wearer) == "function" then
+            local okW, wCid, wSlot = safeCallGame(m.Meta.Wearer, d, stepItem.gid)
+            if okW and type(wCid) == "string" and wCid ~= "" and (wCid ~= stepItem.cid or wSlot ~= stepItem.slot) then
+                invokeRF("Gear", "unequip", wCid, wSlot)
+                task.wait(0.15)
+            end
+        end
+        local okE, resE = invokeRF("Gear", "equip", stepItem.cid, stepItem.slot, stepItem.gid)
+        if okE and type(resE) == "table" and resE.ok then
+            equippedCount += 1
+        end
+        task.wait(0.15)
+    end
+    if equippedCount > 0 then
+        flashAction("Equipped " .. tostring(equippedCount) .. " best gear item(s)!", "upgrade", 2.8)
+        return true, "Equipped " .. tostring(equippedCount) .. " gear"
+    end
+    return false, "Gear equip failed"
+end
+
+function APL.UnequipAllGearNow()
+    local d = getData()
+    if not d then return false, "No game data" end
+    local equipMap = type(d.equip) == "table" and d.equip or {}
+    local removed = 0
+    for cid, slots in pairs(equipMap) do
+        if type(cid) == "string" and type(slots) == "table" then
+            for slotIdx, gid in pairs(slots) do
+                if type(gid) == "string" and gid ~= "" then
+                    local okU, resU = invokeRF("Gear", "unequip", cid, tonumber(slotIdx) or slotIdx)
+                    if okU and type(resU) == "table" and resU.ok then
+                        removed += 1
+                    end
+                    task.wait(0.12)
+                end
+            end
+        end
+    end
+    flashAction("Unequipped " .. tostring(removed) .. " gear item(s)", "upgrade", 2.2)
+    return true, "Unequipped " .. tostring(removed) .. " gear"
+end
+
+local function stepCrestReroll(cfg, d)
+    if not cfg.AutoCrestReroll or os.clock() < (state.nextCrestAt or 0) then return false end
+    local m = loadModules()
+    if not m.Crests or not m.Crests.Defs then return false end
+    state.nextCrestAt = os.clock() + 0.55
+
+    local crestsMap = type(d.crests) == "table" and d.crests or {}
+    local function crestRarityOf(crestId)
+        local def = crestId and m.Crests.Defs[crestId]
+        return tonumber(type(def) == "table" and def.r) or 0
+    end
+
+    -- 1. Resolve any pending replacement left open cleanly
+    if type(d.crestPending) == "table" and d.crestPending.crest then
+        local pendCrestId = d.crestPending.crest
+        local newR = crestRarityOf(pendCrestId)
+        local oldR = crestRarityOf(d.crestPending.old)
+        if newR >= oldR then
+            local okR, resR = invokeRF("Crest", "replace")
+            if okR and type(resR) == "table" and resR.ok then
+                crestsMap[d.crestPending.key or d.crestPending.cid or ""] = pendCrestId
+                d.crestPending = nil
+                flashAction("Replaced with better Crest (" .. tostring(pendCrestId) .. ")!", "upgrade", 2.5)
+                return true
+            end
+        else
+            local okK, resK = invokeRF("Crest", "keep")
+            if okK and type(resK) == "table" and resK.ok then
+                d.crestPending = nil
+                return true
+            end
+        end
+    end
+
+    local tokens = tonumber(d.crestTokens) or 0
+    local keepTokens = math.max(0, tonumber(cfg.CrestKeepTokens) or 50)
+    local rollCost = tonumber(m.Crests.RollCost) or 1
+    if tokens < rollCost or (tokens - rollCost) < keepTokens then
+        return false
+    end
+
+    local minR = math.clamp(tonumber(cfg.CrestMinRarity) or 3, 2, 5)
+
+    -- Sync skip settings cleanly for rarities below target so roll UX stays clean
+    if state.crestSkipSyncedTier ~= minR then
+        state.crestSkipSyncedTier = minR
+        for rIdx = 1, 4 do
+            fireRE("Setting", "crestSkip", { rIdx, rIdx < minR })
+        end
+    end
+
+    -- 2. Select target unit needing a Crest upgrade
+    local targets = {}
+    if cfg.CrestTargetMode == "Unit" then
+        local u = tostring(cfg.CrestTargetUnit or "")
+        if u ~= "" and d.owned and d.owned[u] ~= nil and d.owned[u] ~= false then
+            table.insert(targets, u)
+        end
+    else
+        local team = type(d.team) == "table" and d.team or {}
+        for _, cid in ipairs(team) do
+            if type(cid) == "string" and cid ~= "" then
+                local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+                local uRar = tonumber(type(cDef) == "table" and (cDef.rarity or cDef.r)) or 1
+                if cfg.CrestTargetMode ~= "MythicPlus" or uRar >= 4 then
+                    table.insert(targets, cid)
+                end
+            end
+        end
+    end
+
+    local pickCid = nil
+    for _, cid in ipairs(targets) do
+        if crestRarityOf(crestsMap[cid]) < minR then
+            pickCid = cid
+            break
+        end
+    end
+    if not pickCid then
+        return false
+    end
+
+    state.nextCrestAt = os.clock() + 0.4
+    local okA, resA = invokeRF("Crest", "auto", { pickCid, minR })
+    if not okA or type(resA) ~= "table" or not resA.ok then
+        return false
+    end
+    local payload = type(resA.res) == "table" and resA.res or resA
+    local rolledId = payload.crest
+    if payload.pending and rolledId then
+        local newR = crestRarityOf(rolledId)
+        local oldR = crestRarityOf(payload.old or crestsMap[pickCid])
+        if newR >= oldR or newR >= minR then
+            local okRep = invokeRF("Crest", "replace")
+            if okRep then
+                crestsMap[pickCid] = rolledId
+                local def = m.Crests.Defs[rolledId]
+                flashAction(string.format("Crest HIT! %s equipped on %s", tostring(def and def.name or rolledId), pickCid), "snipe", 3.5)
+            end
+        else
+            invokeRF("Crest", "keep")
+        end
+        return true
+    elseif payload.hit and rolledId then
+        crestsMap[pickCid] = rolledId
+        local def = m.Crests.Defs[rolledId]
+        flashAction(string.format("Crest HIT! %s on %s", tostring(def and def.name or rolledId), pickCid), "snipe", 3.5)
+        return true
+    elseif rolledId and m.Crests.Defs[rolledId] then
+        local def = m.Crests.Defs[rolledId]
+        state.thought = string.format("Rolling Crest for %s -> %s (%d tokens left)", pickCid, tostring(def.name or rolledId), tokens - rollCost)
+        state.thoughtKind = "upgrade"
+        return true
+    end
+    return false
+end
+
 local function stepUpgrades(cfg, d)
     if cfg.AutoEquipBestTeam and os.clock() >= (state.nextTeamAt or 0) then
         state.nextTeamAt = os.clock() + 14.0
@@ -1675,6 +1953,16 @@ local function stepUpgrades(cfg, d)
             end
         end
     end
+
+    if cfg.AutoEquipBestGear and os.clock() >= (state.nextGearEquipAt or 0) then
+        state.nextGearEquipAt = os.clock() + 14.0
+        local okG, msgG = APL.EquipBestGearNow()
+        if okG and msgG ~= "Best gear already equipped" then
+            return true
+        end
+    end
+
+    if stepCrestReroll(cfg, d) then return true end
 
     if os.clock() < state.nextUpgradeAt then return false end
     if not (cfg.AutoLevelTeam or cfg.AutoAwakenTeam or cfg.AutoUpgradeEquippedGear) then return false end
@@ -1994,8 +2282,15 @@ local function resolveKaiTunConfig(baseCfg, d)
     eff.FoodTarget = "AutoGem"
     eff.FoodRefillBelowMins = 240
     eff.AutoEquipBestTeam = true
+    eff.AutoEquipBestGear = true
     eff.AutoLevelTeam = true
     eff.AutoCraftAwakenMedals = true
+    if stage >= 2 and baseCfg.KaiTunAutoRollCrest ~= false then
+        eff.AutoCrestReroll = true
+        eff.CrestTargetMode = "MythicPlus"
+        eff.CrestKeepTokens = 50
+        eff.CrestMinRarity = (power >= 135000) and 4 or 3
+    end
 
     -- Helper for rotating Auction targets cleanly in late stages
     local function pickAuctionEndgameTarget()
@@ -3699,6 +3994,8 @@ do
     local cUpg = makeCard(p, "AUTO TEAM EQUIP, LEVEL, AWAKEN & GEAR UPGRADE", C.gold)
     addToggle(cUpg, "Auto Equip Best Team (ใส่ Rimuru+Shizu & ตัวท็อปลงทีม)", "จัดทีม 4 ตัวที่ดีที่สุดลงทีมให้อัตโนมัติ (ถ้ามี Rimuru+Shizu จะจับคู่ The Inherited Mask ลงทีมทันที!)",
         function() return cfg.AutoEquipBestTeam end, function(v) cfg.AutoEquipBestTeam = v; commitConfig("Auto Equip Best Team") end)
+    addToggle(cUpg, "Auto Equip Best Gear (ใส่เกียร์เทพให้ทีม 2 ช่อง)", "คัดเกียร์ระดับสูงสุดตามสาย DPS/Tank/Support ใส่ให้ทีม 4 ตัวอัตโนมัติ (ไม่ใส่ซ้ำชิ้น)",
+        function() return cfg.AutoEquipBestGear end, function(v) cfg.AutoEquipBestGear = v; commitConfig("Auto Equip Best Gear") end)
 
     local teamActRow = new("Frame", {
         BackgroundTransparency = 1,
@@ -3740,6 +4037,46 @@ do
         showToast(tostring(msg))
     end)
 
+    local gearActRow = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 30),
+    }, cUpg)
+    local equipGearNowBtn = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(28, 42, 62),
+        BorderSizePixel = 0,
+        Size = UDim2.new(0.5, -4, 1, 0),
+        Text = "ใส่เกียร์ดีสุดให้ทีมทันที",
+        TextColor3 = C.cyan,
+        TextSize = 11,
+        Font = BOLD,
+        AutoButtonColor = false,
+        ZIndex = 5,
+    }, gearActRow)
+    corner(equipGearNowBtn, 7)
+    stroke(equipGearNowBtn, C.cyan, 1, 0.55)
+    addConn(equipGearNowBtn.MouseButton1Click, function()
+        local ok, msg = APL.EquipBestGearNow()
+        showToast(tostring(msg))
+    end)
+    local unequipGearBtn = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(50, 26, 34),
+        BorderSizePixel = 0,
+        Position = UDim2.new(0.5, 4, 0, 0),
+        Size = UDim2.new(0.5, -4, 1, 0),
+        Text = "ถอดเกียร์ออกทั้งหมด",
+        TextColor3 = C.red,
+        TextSize = 11,
+        Font = BOLD,
+        AutoButtonColor = false,
+        ZIndex = 5,
+    }, gearActRow)
+    corner(unequipGearBtn, 7)
+    stroke(unequipGearBtn, C.red, 1, 0.55)
+    addConn(unequipGearBtn.MouseButton1Click, function()
+        local ok, msg = APL.UnequipAllGearNow()
+        showToast(tostring(msg))
+    end)
+
     addToggle(cUpg, "Auto Level Active Team (L / M / S XP Scrolls)", "ใช้ใบ EXP Scroll (L → M → S) อัพเวล 4 ตัวในทีมให้เต็ม 60/80 อัตโนมัติ (ไม่เสียเพชร · XP ไม่ล้นทิ้ง)",
         function() return cfg.AutoLevelTeam end, function(v) cfg.AutoLevelTeam = v; commitConfig("Auto Level Team") end)
     addToggle(cUpg, "Auto Awaken Lv.60 Heroes", "เมื่อตัวในทีมถึง Lv.60 จะกด Awaken ปลด Lv.80 ให้ (Mythic+ ใช้ Medal · Legend ลงมาใช้เพชร 3k–10k)",
@@ -3751,6 +4088,27 @@ do
     addInputRow(cUpg, "Keep Gems Floor (กันเพชรหมด)", "100000", function() return cfg.GearUpgradeKeepGems end, function(n)
         cfg.GearUpgradeKeepGems = math.max(0, math.floor(n))
         commitConfig("Gear Keep Gems updated")
+    end, true)
+
+    local cCrest = makeCard(p, "AUTO CREST REROLL (คุมหยุดได้ · สลับเอาอันดีกว่าให้เอง)", C.pink)
+    addToggle(cCrest, "Enable Auto Crest Reroll", "สุ่ม Crest ทีละรอบด้วย Crest:auto (หยุดทันทีเมื่อได้ระดับเป้าหมาย / Token เหลือตามเป้า / กดปิดสวิตช์นี้)",
+        function() return cfg.AutoCrestReroll end, function(v) cfg.AutoCrestReroll = v; commitConfig(v and "Auto Crest ON" or "Auto Crest Stopped") end)
+    addChoiceRow(cCrest, "Target Scope (Team = สุ่มทั้งทีม | Mythic+ = เฉพาะตัว Mythic ขึ้นไป | Unit = เจาะจงตัว)", {
+        { value = "Team", label = "Whole Team" },
+        { value = "MythicPlus", label = "Mythic+ Only" },
+        { value = "Unit", label = "Single Unit" },
+    }, function() return cfg.CrestTargetMode or "Team" end, function(v) cfg.CrestTargetMode = v; commitConfig("Crest Scope: " .. v) end)
+    addChoiceRow(cCrest, "Stop At Crest Rarity (เป้าหมายที่ต้องการ — ข้ามระดับต่ำกว่านี้ให้เอง)", {
+        { value = 2, label = "Epic+" },
+        { value = 3, label = "Legendary+" },
+        { value = 4, label = "Mythic+" },
+        { value = 5, label = "Secret" },
+    }, function() return tonumber(cfg.CrestMinRarity) or 3 end, function(v) cfg.CrestMinRarity = v; commitConfig("Crest Target Rarity: " .. tostring(v)) end)
+    addInputRow(cCrest, "Single Unit ID (กรณีเลือก Single Unit)", "tempest", function() return cfg.CrestTargetUnit end, function(s)
+        cfg.CrestTargetUnit = s; commitConfig("Crest Target Unit: " .. s)
+    end, false)
+    addInputRow(cCrest, "Keep Crest Tokens Floor (เหลือไว้อย่างน้อย)", "50", function() return cfg.CrestKeepTokens end, function(n)
+        cfg.CrestKeepTokens = math.max(0, math.floor(n)); commitConfig("Crest Keep Tokens: " .. tostring(cfg.CrestKeepTokens))
     end, true)
 end
 

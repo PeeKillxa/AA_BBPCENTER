@@ -1319,6 +1319,8 @@ do
     local cUpg = makeCard(p, "AUTO TEAM EQUIP, LEVEL, AWAKEN & GEAR UPGRADE", C.gold)
     addToggle(cUpg, "Auto Equip Best Team (ใส่ Rimuru+Shizu & ตัวท็อปลงทีม)", "จัดทีม 4 ตัวที่ดีที่สุดลงทีมให้อัตโนมัติ (ถ้ามี Rimuru+Shizu จะจับคู่ The Inherited Mask ลงทีมทันที!)",
         function() return cfg.AutoEquipBestTeam end, function(v) cfg.AutoEquipBestTeam = v; commitConfig("Auto Equip Best Team") end)
+    addToggle(cUpg, "Auto Equip Best Gear (ใส่เกียร์เทพให้ทีม 2 ช่อง)", "คัดเกียร์ระดับสูงสุดตามสาย DPS/Tank/Support ใส่ให้ทีม 4 ตัวอัตโนมัติ (ไม่ใส่ซ้ำชิ้น)",
+        function() return cfg.AutoEquipBestGear end, function(v) cfg.AutoEquipBestGear = v; commitConfig("Auto Equip Best Gear") end)
 
     local teamActRow = new("Frame", {
         BackgroundTransparency = 1,
@@ -1360,6 +1362,46 @@ do
         showToast(tostring(msg))
     end)
 
+    local gearActRow = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 30),
+    }, cUpg)
+    local equipGearNowBtn = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(28, 42, 62),
+        BorderSizePixel = 0,
+        Size = UDim2.new(0.5, -4, 1, 0),
+        Text = "ใส่เกียร์ดีสุดให้ทีมทันที",
+        TextColor3 = C.cyan,
+        TextSize = 11,
+        Font = BOLD,
+        AutoButtonColor = false,
+        ZIndex = 5,
+    }, gearActRow)
+    corner(equipGearNowBtn, 7)
+    stroke(equipGearNowBtn, C.cyan, 1, 0.55)
+    addConn(equipGearNowBtn.MouseButton1Click, function()
+        local ok, msg = APL.EquipBestGearNow()
+        showToast(tostring(msg))
+    end)
+    local unequipGearBtn = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(50, 26, 34),
+        BorderSizePixel = 0,
+        Position = UDim2.new(0.5, 4, 0, 0),
+        Size = UDim2.new(0.5, -4, 1, 0),
+        Text = "ถอดเกียร์ออกทั้งหมด",
+        TextColor3 = C.red,
+        TextSize = 11,
+        Font = BOLD,
+        AutoButtonColor = false,
+        ZIndex = 5,
+    }, gearActRow)
+    corner(unequipGearBtn, 7)
+    stroke(unequipGearBtn, C.red, 1, 0.55)
+    addConn(unequipGearBtn.MouseButton1Click, function()
+        local ok, msg = APL.UnequipAllGearNow()
+        showToast(tostring(msg))
+    end)
+
     addToggle(cUpg, "Auto Level Active Team (L / M / S XP Scrolls)", "ใช้ใบ EXP Scroll (L → M → S) อัพเวล 4 ตัวในทีมให้เต็ม 60/80 อัตโนมัติ (ไม่เสียเพชร · XP ไม่ล้นทิ้ง)",
         function() return cfg.AutoLevelTeam end, function(v) cfg.AutoLevelTeam = v; commitConfig("Auto Level Team") end)
     addToggle(cUpg, "Auto Awaken Lv.60 Heroes", "เมื่อตัวในทีมถึง Lv.60 จะกด Awaken ปลด Lv.80 ให้ (Mythic+ ใช้ Medal · Legend ลงมาใช้เพชร 3k–10k)",
@@ -1371,6 +1413,27 @@ do
     addInputRow(cUpg, "Keep Gems Floor (กันเพชรหมด)", "100000", function() return cfg.GearUpgradeKeepGems end, function(n)
         cfg.GearUpgradeKeepGems = math.max(0, math.floor(n))
         commitConfig("Gear Keep Gems updated")
+    end, true)
+
+    local cCrest = makeCard(p, "AUTO CREST REROLL (คุมหยุดได้ · สลับเอาอันดีกว่าให้เอง)", C.pink)
+    addToggle(cCrest, "Enable Auto Crest Reroll", "สุ่ม Crest ทีละรอบด้วย Crest:auto (หยุดทันทีเมื่อได้ระดับเป้าหมาย / Token เหลือตามเป้า / กดปิดสวิตช์นี้)",
+        function() return cfg.AutoCrestReroll end, function(v) cfg.AutoCrestReroll = v; commitConfig(v and "Auto Crest ON" or "Auto Crest Stopped") end)
+    addChoiceRow(cCrest, "Target Scope (Team = สุ่มทั้งทีม | Mythic+ = เฉพาะตัว Mythic ขึ้นไป | Unit = เจาะจงตัว)", {
+        { value = "Team", label = "Whole Team" },
+        { value = "MythicPlus", label = "Mythic+ Only" },
+        { value = "Unit", label = "Single Unit" },
+    }, function() return cfg.CrestTargetMode or "Team" end, function(v) cfg.CrestTargetMode = v; commitConfig("Crest Scope: " .. v) end)
+    addChoiceRow(cCrest, "Stop At Crest Rarity (เป้าหมายที่ต้องการ — ข้ามระดับต่ำกว่านี้ให้เอง)", {
+        { value = 2, label = "Epic+" },
+        { value = 3, label = "Legendary+" },
+        { value = 4, label = "Mythic+" },
+        { value = 5, label = "Secret" },
+    }, function() return tonumber(cfg.CrestMinRarity) or 3 end, function(v) cfg.CrestMinRarity = v; commitConfig("Crest Target Rarity: " .. tostring(v)) end)
+    addInputRow(cCrest, "Single Unit ID (กรณีเลือก Single Unit)", "tempest", function() return cfg.CrestTargetUnit end, function(s)
+        cfg.CrestTargetUnit = s; commitConfig("Crest Target Unit: " .. s)
+    end, false)
+    addInputRow(cCrest, "Keep Crest Tokens Floor (เหลือไว้อย่างน้อย)", "50", function() return cfg.CrestKeepTokens end, function(n)
+        cfg.CrestKeepTokens = math.max(0, math.floor(n)); commitConfig("Crest Keep Tokens: " .. tostring(cfg.CrestKeepTokens))
     end, true)
 end
 

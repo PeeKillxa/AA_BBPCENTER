@@ -744,8 +744,10 @@ local DEFAULT_CONFIG = {
     SniperStopOwned = true,
 
     -- 5. Upgrades & Progression
+    AutoEquipBestTeam = false,
     AutoLevelTeam = false,
     AutoAwakenTeam = false,
+    AutoCraftAwakenMedals = true,
     AutoUpgradeEquippedGear = false,
     GearUpgradeKeepGems = 100000,
 
@@ -802,6 +804,7 @@ local state = {
     nextFoodAt = 0,
     nextFarmAt = 0,
     nextRollAt = 0,
+    nextTeamAt = 0,
     nextUpgradeAt = 0,
     nextWorldBossAt = 0,
     nextAuctionAt = 0,
@@ -921,6 +924,7 @@ local function loadModules()
     state.mods = {
         Net      = safeReq(shared, "Net"),
         Defs     = safeReq(shared, "Defs"),
+        Balance  = safeReq(shared, "Balance"),
         Meta     = safeReq(shared, "Meta"),
         Raid     = safeReq(shared, "Raid"),
         Ramen    = safeReq(shared, "Ramen"),
@@ -931,6 +935,7 @@ local function loadModules()
         Pets     = safeReq(shared, "Pets"),
         UI       = safeReq(client, "UI"),
         BannerUI = safeReq(client, "BannerUI"),
+        TavernUI = safeReq(client, "TavernUI"),
     }
     restoreCapability()
     return state.mods
@@ -1508,15 +1513,179 @@ local function stepSummonAndSniper(cfg, d)
     return false
 end
 
+local function sameTeamSet(a, b)
+    if type(a) ~= "table" or type(b) ~= "table" then return false end
+    local setA, setB = {}, {}
+    local cntA, cntB = 0, 0
+    for _, v in ipairs(a) do
+        if type(v) == "string" and v ~= "" and not setA[v] then
+            setA[v] = true
+            cntA += 1
+        end
+    end
+    for _, v in ipairs(b) do
+        if type(v) == "string" and v ~= "" and not setB[v] then
+            setB[v] = true
+            cntB += 1
+        end
+    end
+    if cntA ~= cntB then return false end
+    for k in pairs(setA) do
+        if not setB[k] then return false end
+    end
+    return true
+end
+
+function APL.BuildBestTeam(d)
+    d = d or getData()
+    local m = loadModules()
+    if type(d) ~= "table" or type(d.owned) ~= "table" or not m.Defs or not m.Defs.Chars then
+        return {}
+    end
+
+    local maxSlots = tonumber(m.Defs.TeamSize) or 4
+    local lvMap = type(d.lv) == "table" and d.lv or {}
+    local evoMap = type(d.evo) == "table" and d.evo or {}
+    local curTeamSet = {}
+    for _, cid in ipairs(type(d.team) == "table" and d.team or {}) do
+        if type(cid) == "string" and cid ~= "" then curTeamSet[cid] = true end
+    end
+
+    -- Priority meta scores from verified tier lists + Rimuru/Shizu Inherited Mask core
+    local META_BONUS = {
+        soulking = 9500, herox = 9200, moonfang = 9000, lioness = 8400, despair = 8000,
+        tempest = 8800, flamemask = 8750, knight = 7600, overseer = 7500,
+        windspirit = 7200, antimagic = 7100, sorcerer = 7000, pride = 6900, herohunter = 6800,
+        gemmaster = 5200, reaper = 4800, scientist = 4600,
+    }
+
+    local candidates = {}
+    for cid, ownVal in pairs(d.owned) do
+        if ownVal ~= nil and ownVal ~= false and type(cid) == "string" and not cid:match("^test_") then
+            local cDef = m.Defs.Chars[cid]
+            if type(cDef) == "table" then
+                local blocked = false
+                if m.TavernUI and type(m.TavernUI.Blocked) == "function" then
+                    local okB, resB = safeCallGame(m.TavernUI.Blocked, cid)
+                    if okB and resB == true then blocked = true end
+                end
+                if not blocked then
+                    local rarity = tonumber(cDef.rarity or cDef.r) or 1
+                    local curLv = tonumber(lvMap[cid]) or 1
+                    local isEvo = evoMap[cid] == true
+                    local stars = tonumber(ownVal) or 0
+                    local role = tostring(cDef.role or cDef.class or "")
+                    local elem = tostring(cDef.elem or "")
+                    local statScore = 0
+                    if m.Meta and type(m.Meta.FighterStats) == "function" then
+                        local okF, fs = safeCallGame(m.Meta.FighterStats, d, cid)
+                        if okF and type(fs) == "table" then
+                            statScore = (tonumber(fs.atk) or 0) * 1.4 + (tonumber(fs.hp) or 0) * 0.15
+                        end
+                    end
+                    local score = rarity * 10000
+                        + (META_BONUS[cid] or 0)
+                        + (isEvo and 2200 or 0)
+                        + curLv * 45
+                        + stars * 400
+                        + statScore * 0.4
+                        + (elem == "water" and 450 or 0)
+                        + (curTeamSet[cid] and 120 or 0)
+                    table.insert(candidates, {
+                        id = cid,
+                        rarity = rarity,
+                        role = role,
+                        elem = elem,
+                        score = score,
+                    })
+                end
+            end
+        end
+    end
+
+    table.sort(candidates, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return a.id < b.id
+    end)
+
+    local chosen = {}
+    local pickedSet = {}
+    local function pick(cid)
+        if #chosen >= maxSlots or pickedSet[cid] then return false end
+        pickedSet[cid] = true
+        table.insert(chosen, cid)
+        return true
+    end
+
+    -- Lock in Rimuru + Shizu synergy duo whenever both are owned and unblocked
+    local byId = {}
+    for _, c in ipairs(candidates) do byId[c.id] = c end
+    if byId.tempest and byId.flamemask then
+        pick("tempest")
+        pick("flamemask")
+    end
+
+    -- Fill remaining slots with highest-scoring candidates
+    for _, c in ipairs(candidates) do
+        if #chosen >= maxSlots then break end
+        pick(c.id)
+    end
+    return chosen
+end
+
+function APL.EquipBestTeamNow()
+    local d = getData()
+    if not d then return false, "No game data" end
+    local best = APL.BuildBestTeam(d)
+    if #best == 0 then return false, "No available owned units" end
+    if sameTeamSet(d.team or {}, best) then
+        return true, "Already optimal (" .. table.concat(best, ", ") .. ")"
+    end
+    local ok = fireRE("SetTeam", best)
+    if ok then
+        d.team = best
+        flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
+        return true, table.concat(best, ", ")
+    end
+    return false, "SetTeam failed"
+end
+
+function APL.UnequipAllNow()
+    local d = getData()
+    local ok = fireRE("SetTeam", {})
+    if ok then
+        if d then d.team = {} end
+        flashAction("Unequipped all team units", "upgrade", 2.2)
+        return true, "Unequipped all"
+    end
+    return false, "SetTeam failed"
+end
+
 local function stepUpgrades(cfg, d)
+    if cfg.AutoEquipBestTeam and os.clock() >= (state.nextTeamAt or 0) then
+        state.nextTeamAt = os.clock() + 14.0
+        local best = APL.BuildBestTeam(d)
+        local curTeam = type(d.team) == "table" and d.team or {}
+        if #best > 0 and not sameTeamSet(curTeam, best) then
+            local okS = fireRE("SetTeam", best)
+            if okS then
+                d.team = best
+                flashAction("Equipped Best Team: " .. table.concat(best, ", "), "upgrade", 3.0)
+                return true
+            end
+        end
+    end
+
     if os.clock() < state.nextUpgradeAt then return false end
     if not (cfg.AutoLevelTeam or cfg.AutoAwakenTeam or cfg.AutoUpgradeEquippedGear) then return false end
-    state.nextUpgradeAt = os.clock() + 8.0
+    state.nextUpgradeAt = os.clock() + 5.0
 
+    local m = loadModules()
     local team = type(d.team) == "table" and d.team or {}
     local lvMap = type(d.lv) == "table" and d.lv or {}
     local evoMap = type(d.evo) == "table" and d.evo or {}
     local scrolls = type(d.scrolls) == "table" and d.scrolls or {}
+    local medals = type(d.medals) == "table" and d.medals or {}
 
     if cfg.AutoLevelTeam then
         for _, cid in pairs(team) do
@@ -1524,14 +1693,16 @@ local function stepUpgrades(cfg, d)
                 local curLv = tonumber(lvMap[cid]) or 1
                 local cap = (evoMap[cid] and 80) or 60
                 if curLv < cap then
-                    for tier = 3, 1, -1 do
-                        local have = tonumber(scrolls[tier] or scrolls[tostring(tier)]) or 0
+                    for _, scrollId in ipairs({ "l", "m", "s" }) do
+                        local have = tonumber(scrolls[scrollId]) or 0
                         if have > 0 then
                             local useCnt = math.min(have, 10)
-                            local okL, resL = invokeRF("Level", "scroll", cid, tier, useCnt)
+                            local okL, resL = invokeRF("Level", "scroll", cid, scrollId, useCnt)
                             if okL and type(resL) == "table" and resL.ok then
-                                flashAction(string.format("Leveled %s (+%dx Scroll T%d)", cid, useCnt, tier), "upgrade", 2.0)
-                                state.nextUpgradeAt = os.clock() + 1.2
+                                if type(resL.lv) == "number" then lvMap[cid] = resL.lv end
+                                if type(resL.scrolls) == "table" then d.scrolls = resL.scrolls end
+                                flashAction(string.format("Leveled %s (+%dx %s Scroll -> Lv.%d)", cid, tonumber(resL.used) or useCnt, scrollId:upper(), tonumber(resL.lv) or curLv), "upgrade", 2.2)
+                                state.nextUpgradeAt = os.clock() + 0.65
                                 return true
                             end
                         end
@@ -1542,15 +1713,44 @@ local function stepUpgrades(cfg, d)
     end
 
     if cfg.AutoAwakenTeam then
+        local craftOreCost = (m.Defs and m.Defs.MedalCraft and tonumber(m.Defs.MedalCraft.ore)) or 650
         for _, cid in pairs(team) do
-            if type(cid) == "string" and cid ~= "" then
+            if type(cid) == "string" and cid ~= "" and not evoMap[cid] then
                 local curLv = tonumber(lvMap[cid]) or 1
-                if curLv >= 60 and not evoMap[cid] then
-                    local okE, resE = invokeRF("Evolve", cid)
-                    if okE and type(resE) == "table" and resE.ok then
-                        flashAction("Awakened " .. cid .. "!", "upgrade", 3.0)
-                        state.nextUpgradeAt = os.clock() + 1.5
-                        return true
+                local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+                local rarity = tonumber(type(cDef) == "table" and (cDef.rarity or cDef.r)) or 1
+                local awReq = m.Defs and m.Defs.Awaken and m.Defs.Awaken[rarity]
+                local reqLv = tonumber(type(awReq) == "table" and awReq.level) or 60
+                if curLv >= reqLv then
+                    local needMedal = tonumber(type(awReq) == "table" and awReq.medal) or 0
+                    local needGems = tonumber(type(awReq) == "table" and awReq.gems) or 0
+                    if needMedal > 0 then
+                        local haveMedal = tonumber(medals[cid]) or 0
+                        if haveMedal < needMedal and cfg.AutoCraftAwakenMedals ~= false and (tonumber(d.ore) or 0) >= craftOreCost then
+                            local okM, resM = invokeRF("Evolve", cid, "craftmedal")
+                            if okM and type(resM) == "table" and resM.ok then
+                                medals[cid] = haveMedal + 1
+                                flashAction("Crafted Awaken Medal for " .. cid .. "!", "upgrade", 2.0)
+                                task.wait(0.25)
+                            end
+                        end
+                        if (tonumber(medals[cid]) or 0) >= needMedal then
+                            local okE, resE = invokeRF("Evolve", cid)
+                            if okE and type(resE) == "table" and resE.ok then
+                                evoMap[cid] = true
+                                flashAction("Awakened " .. cid .. " (Max Lv.80)!", "upgrade", 3.0)
+                                state.nextUpgradeAt = os.clock() + 1.0
+                                return true
+                            end
+                        end
+                    elseif needGems == 0 or (tonumber(d.gems) or 0) >= needGems then
+                        local okE, resE = invokeRF("Evolve", cid)
+                        if okE and type(resE) == "table" and resE.ok then
+                            evoMap[cid] = true
+                            flashAction("Awakened " .. cid .. " (Max Lv.80)!", "upgrade", 3.0)
+                            state.nextUpgradeAt = os.clock() + 1.0
+                            return true
+                        end
                     end
                 end
             end
@@ -1793,7 +1993,9 @@ local function resolveKaiTunConfig(baseCfg, d)
     eff.AutoFoodBuff = true
     eff.FoodTarget = "AutoGem"
     eff.FoodRefillBelowMins = 240
+    eff.AutoEquipBestTeam = true
     eff.AutoLevelTeam = true
+    eff.AutoCraftAwakenMedals = true
 
     -- Helper for rotating Auction targets cleanly in late stages
     local function pickAuctionEndgameTarget()
@@ -1881,7 +2083,7 @@ local function resolveKaiTunConfig(baseCfg, d)
         stageName = "เร่งเลเวล Lv.55 (ปลดโค้ด 1.6M + ตลาด)"
         eff.FarmMode = "Infinite"
         eff.AutoWorldBoss = (power >= 50000)
-        eff.AutoAwakenTeam = (gems >= 350000)
+        eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = false
 
         -- Only snipe Rimuru/Shizu cleanly without wasting Auction Pass budget
@@ -1911,7 +2113,7 @@ local function resolveKaiTunConfig(baseCfg, d)
         eff.RaidBoss = "raid_gun"
         eff.RaidDiff = "Auto"
         eff.AutoWorldBoss = (power >= 50000)
-        eff.AutoAwakenTeam = (gems >= 2600000)
+        eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = false
 
         if baseCfg.KaiTunAutoBuyAuction ~= false then
@@ -3494,11 +3696,56 @@ do
         commitConfig("Food refill < " .. cfg.FoodRefillBelowMins .. "m")
     end, true)
 
-    local cUpg = makeCard(p, "AUTO TEAM LEVEL, AWAKEN & GEAR UPGRADE", C.gold)
-    addToggle(cUpg, "Auto Level Active Team (EXP Scrolls)", "ใช้ใบ EXP Scroll อัพเลเวลตัวละคร 4 ตัวในทีมหลักให้ตัน Lv.60/80 อัตโนมัติ (ไม่เสียเพชร)",
+    local cUpg = makeCard(p, "AUTO TEAM EQUIP, LEVEL, AWAKEN & GEAR UPGRADE", C.gold)
+    addToggle(cUpg, "Auto Equip Best Team (ใส่ Rimuru+Shizu & ตัวท็อปลงทีม)", "จัดทีม 4 ตัวที่ดีที่สุดลงทีมให้อัตโนมัติ (ถ้ามี Rimuru+Shizu จะจับคู่ The Inherited Mask ลงทีมทันที!)",
+        function() return cfg.AutoEquipBestTeam end, function(v) cfg.AutoEquipBestTeam = v; commitConfig("Auto Equip Best Team") end)
+
+    local teamActRow = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 30),
+    }, cUpg)
+    local equipNowBtn = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(30, 52, 42),
+        BorderSizePixel = 0,
+        Size = UDim2.new(0.5, -4, 1, 0),
+        Text = "จัดทีมเทพ / ใส่ Rimuru+Shizu",
+        TextColor3 = C.green,
+        TextSize = 11,
+        Font = BOLD,
+        AutoButtonColor = false,
+        ZIndex = 5,
+    }, teamActRow)
+    corner(equipNowBtn, 7)
+    stroke(equipNowBtn, C.green, 1, 0.55)
+    addConn(equipNowBtn.MouseButton1Click, function()
+        local ok, msg = APL.EquipBestTeamNow()
+        showToast(ok and ("จัดทีม: " .. tostring(msg)) or tostring(msg))
+    end)
+    local unequipBtn = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(50, 26, 34),
+        BorderSizePixel = 0,
+        Position = UDim2.new(0.5, 4, 0, 0),
+        Size = UDim2.new(0.5, -4, 1, 0),
+        Text = "ถอดตัวละครออกทั้งหมด",
+        TextColor3 = C.red,
+        TextSize = 11,
+        Font = BOLD,
+        AutoButtonColor = false,
+        ZIndex = 5,
+    }, teamActRow)
+    corner(unequipBtn, 7)
+    stroke(unequipBtn, C.red, 1, 0.55)
+    addConn(unequipBtn.MouseButton1Click, function()
+        local ok, msg = APL.UnequipAllNow()
+        showToast(tostring(msg))
+    end)
+
+    addToggle(cUpg, "Auto Level Active Team (L / M / S XP Scrolls)", "ใช้ใบ EXP Scroll (L → M → S) อัพเวล 4 ตัวในทีมให้เต็ม 60/80 อัตโนมัติ (ไม่เสียเพชร · XP ไม่ล้นทิ้ง)",
         function() return cfg.AutoLevelTeam end, function(v) cfg.AutoLevelTeam = v; commitConfig("Auto Level Team") end)
-    addToggle(cUpg, "Auto Awaken Lv.60 Heroes", "เมื่อตัวในทีมหลักถึง Lv.60 จะกด Awaken ขึ้นร่าง 2 อัตโนมัติ (ใช้เพชร! ถ้าเก็บเพชรอยู่ให้ปิด)",
+    addToggle(cUpg, "Auto Awaken Lv.60 Heroes", "เมื่อตัวในทีมถึง Lv.60 จะกด Awaken ปลด Lv.80 ให้ (Mythic+ ใช้ Medal · Legend ลงมาใช้เพชร 3k–10k)",
         function() return cfg.AutoAwakenTeam end, function(v) cfg.AutoAwakenTeam = v; commitConfig("Auto Awaken") end)
+    addToggle(cUpg, "Auto Craft Awaken Medal (650 Ore)", "ถ้าขาด Medal สำหรับปลุก Mythic/Secret (เช่น Rimuru/Shizu) จะใช้ 650 Ore คราฟให้อัตโนมัติ",
+        function() return cfg.AutoCraftAwakenMedals ~= false end, function(v) cfg.AutoCraftAwakenMedals = v; commitConfig("Auto Craft Medal") end)
     addToggle(cUpg, "Auto Upgrade Equipped Gear (+1 → +5)", "ตีบวกเกียร์ที่ทีมหลักใส่อยู่ถึง +5 (ใช้เพชร — หยุดตีเมื่อเพชรใกล้ถึง Keep Gems Floor)",
         function() return cfg.AutoUpgradeEquippedGear end, function(v) cfg.AutoUpgradeEquippedGear = v; commitConfig("Auto Gear +5") end)
     addInputRow(cUpg, "Keep Gems Floor (กันเพชรหมด)", "100000", function() return cfg.GearUpgradeKeepGems end, function(n)

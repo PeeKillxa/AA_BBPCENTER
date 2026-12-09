@@ -1316,11 +1316,56 @@ do
         commitConfig("Food refill < " .. cfg.FoodRefillBelowMins .. "m")
     end, true)
 
-    local cUpg = makeCard(p, "AUTO TEAM LEVEL, AWAKEN & GEAR UPGRADE", C.gold)
-    addToggle(cUpg, "Auto Level Active Team (EXP Scrolls)", "ใช้ใบ EXP Scroll อัพเลเวลตัวละคร 4 ตัวในทีมหลักให้ตัน Lv.60/80 อัตโนมัติ (ไม่เสียเพชร)",
+    local cUpg = makeCard(p, "AUTO TEAM EQUIP, LEVEL, AWAKEN & GEAR UPGRADE", C.gold)
+    addToggle(cUpg, "Auto Equip Best Team (ใส่ Rimuru+Shizu & ตัวท็อปลงทีม)", "จัดทีม 4 ตัวที่ดีที่สุดลงทีมให้อัตโนมัติ (ถ้ามี Rimuru+Shizu จะจับคู่ The Inherited Mask ลงทีมทันที!)",
+        function() return cfg.AutoEquipBestTeam end, function(v) cfg.AutoEquipBestTeam = v; commitConfig("Auto Equip Best Team") end)
+
+    local teamActRow = new("Frame", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 30),
+    }, cUpg)
+    local equipNowBtn = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(30, 52, 42),
+        BorderSizePixel = 0,
+        Size = UDim2.new(0.5, -4, 1, 0),
+        Text = "จัดทีมเทพ / ใส่ Rimuru+Shizu",
+        TextColor3 = C.green,
+        TextSize = 11,
+        Font = BOLD,
+        AutoButtonColor = false,
+        ZIndex = 5,
+    }, teamActRow)
+    corner(equipNowBtn, 7)
+    stroke(equipNowBtn, C.green, 1, 0.55)
+    addConn(equipNowBtn.MouseButton1Click, function()
+        local ok, msg = APL.EquipBestTeamNow()
+        showToast(ok and ("จัดทีม: " .. tostring(msg)) or tostring(msg))
+    end)
+    local unequipBtn = new("TextButton", {
+        BackgroundColor3 = Color3.fromRGB(50, 26, 34),
+        BorderSizePixel = 0,
+        Position = UDim2.new(0.5, 4, 0, 0),
+        Size = UDim2.new(0.5, -4, 1, 0),
+        Text = "ถอดตัวละครออกทั้งหมด",
+        TextColor3 = C.red,
+        TextSize = 11,
+        Font = BOLD,
+        AutoButtonColor = false,
+        ZIndex = 5,
+    }, teamActRow)
+    corner(unequipBtn, 7)
+    stroke(unequipBtn, C.red, 1, 0.55)
+    addConn(unequipBtn.MouseButton1Click, function()
+        local ok, msg = APL.UnequipAllNow()
+        showToast(tostring(msg))
+    end)
+
+    addToggle(cUpg, "Auto Level Active Team (L / M / S XP Scrolls)", "ใช้ใบ EXP Scroll (L → M → S) อัพเวล 4 ตัวในทีมให้เต็ม 60/80 อัตโนมัติ (ไม่เสียเพชร · XP ไม่ล้นทิ้ง)",
         function() return cfg.AutoLevelTeam end, function(v) cfg.AutoLevelTeam = v; commitConfig("Auto Level Team") end)
-    addToggle(cUpg, "Auto Awaken Lv.60 Heroes", "เมื่อตัวในทีมหลักถึง Lv.60 จะกด Awaken ขึ้นร่าง 2 อัตโนมัติ (ใช้เพชร! ถ้าเก็บเพชรอยู่ให้ปิด)",
+    addToggle(cUpg, "Auto Awaken Lv.60 Heroes", "เมื่อตัวในทีมถึง Lv.60 จะกด Awaken ปลด Lv.80 ให้ (Mythic+ ใช้ Medal · Legend ลงมาใช้เพชร 3k–10k)",
         function() return cfg.AutoAwakenTeam end, function(v) cfg.AutoAwakenTeam = v; commitConfig("Auto Awaken") end)
+    addToggle(cUpg, "Auto Craft Awaken Medal (650 Ore)", "ถ้าขาด Medal สำหรับปลุก Mythic/Secret (เช่น Rimuru/Shizu) จะใช้ 650 Ore คราฟให้อัตโนมัติ",
+        function() return cfg.AutoCraftAwakenMedals ~= false end, function(v) cfg.AutoCraftAwakenMedals = v; commitConfig("Auto Craft Medal") end)
     addToggle(cUpg, "Auto Upgrade Equipped Gear (+1 → +5)", "ตีบวกเกียร์ที่ทีมหลักใส่อยู่ถึง +5 (ใช้เพชร — หยุดตีเมื่อเพชรใกล้ถึง Keep Gems Floor)",
         function() return cfg.AutoUpgradeEquippedGear end, function(v) cfg.AutoUpgradeEquippedGear = v; commitConfig("Auto Gear +5") end)
     addInputRow(cUpg, "Keep Gems Floor (กันเพชรหมด)", "100000", function() return cfg.GearUpgradeKeepGems end, function(n)

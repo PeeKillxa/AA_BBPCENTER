@@ -147,6 +147,8 @@ local state = {
     priorityCycles = setmetatable({}, { __mode = "k" }),
     soldFarms = false,
     soldAll = false,
+    sellAttemptedModels = setmetatable({}, { __mode = "k" }),
+    unsellableIds = {},
     lastAction = "Idle",
     thought = "Idle",
     thoughtKind = "idle",
@@ -1152,6 +1154,51 @@ local function stepBuffs(core, cfg, placed)
     end
 end
 
+local function isUnsellableUnit(def, st, id, model)
+    if model and state.sellAttemptedModels[model] then
+        return true
+    end
+    local idLow = type(id) == "string" and id:lower() or ""
+    if idLow ~= "" then
+        if state.unsellableIds[idLow] then return true end
+        if idLow:find("bulby", 1, true) then return true end
+    end
+    if type(def) == "table" then
+        if def.cannot_sell == true or def.cant_sell == true or def.unsellable == true or def.no_sell == true then
+            return true
+        end
+        local nmLow = type(def.name) == "string" and def.name:lower() or ""
+        if nmLow:find("bulby", 1, true) then return true end
+    end
+    if st then
+        if readStatValue(st, "cannot_sell", false) == true
+            or readStatValue(st, "cant_sell", false) == true
+            or readStatValue(st, "unsellable", false) == true then
+            return true
+        end
+    end
+    if model then
+        local mNameLow = tostring(model.Name or ""):lower()
+        if mNameLow:find("bulby", 1, true) then return true end
+    end
+    return false
+end
+
+local function trySellUnitModel(core, u, def, st)
+    if not u or not u.model or not core.SellRF then return false end
+    if isUnsellableUnit(def, st, u.id, u.model) then return false end
+    state.sellAttemptedModels[u.model] = true
+    local ok, res = invokeRemote(core.SellRF, u.model)
+    if not ok or res == false or (type(res) == "string" and res:lower():find("sell", 1, true)) then
+        local idLow = type(u.id) == "string" and u.id:lower() or ""
+        if idLow ~= "" and type(res) == "string" and (res:lower():find("cannot", 1, true) or res:lower():find("can't", 1, true) or res:lower():find("unsell", 1, true)) then
+            state.unsellableIds[idLow] = true
+        end
+        return false
+    end
+    return true
+end
+
 local function stepSellAtWave(core, cfg, placed)
     if not core.SellRF then return end
     if not (cfg.AutoSellFarmsAtWave or cfg.AutoSellAllAtWave) then return end
@@ -1168,7 +1215,7 @@ local function stepSellAtWave(core, cfg, placed)
                 local st = u.model:FindFirstChild("_stats")
                 local def = u.id and core.UnitsData[u.id]
                 local farmAmt = tonumber(readStatValue(st, "farm_amount", 0)) or 0
-                if farmAmt > 0 or (def and isFarmDef(def, u.id)) then
+                if (farmAmt > 0 or (def and isFarmDef(def, u.id))) and not isUnsellableUnit(def, st, u.id, u.model) then
                     if firstSell and not soldAny then
                         state.failStreak = {}
                         state.blockedUntil = {}
@@ -1178,7 +1225,7 @@ local function stepSellAtWave(core, cfg, placed)
                         flashAction("Selling Farms @ W" .. tostring(wave), "sell", 2.0)
                     end
                     soldAny = true
-                    invokeRemote(core.SellRF, u.model)
+                    trySellUnitModel(core, u, def, st)
                     task.wait(0.08)
                 end
             end
@@ -1200,8 +1247,12 @@ local function stepSellAtWave(core, cfg, placed)
         end
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
-                invokeRemote(core.SellRF, u.model)
-                task.wait(0.08)
+                local st = u.model:FindFirstChild("_stats")
+                local def = u.id and core.UnitsData[u.id]
+                if not isUnsellableUnit(def, st, u.id, u.model) then
+                    trySellUnitModel(core, u, def, st)
+                    task.wait(0.08)
+                end
             end
         end
     end
@@ -2192,6 +2243,7 @@ local function resetMatchState(bases, terrain, ground, hill, clearSpots)
     state.matchStartedAt = os.clock()
     state.soldFarms = false
     state.soldAll = false
+    state.sellAttemptedModels = setmetatable({}, { __mode = "k" })
     state.pending = {}
     state.failStreak = {}
     state.blockedUntil = {}
@@ -2722,6 +2774,7 @@ function AutoPlace.Start(userCfg)
     state.lastSpawnAttempt = nil
     state.soldFarms = false
     state.soldAll = false
+    state.sellAttemptedModels = setmetatable({}, { __mode = "k" })
     state.lastGroupBuffAt = {}
     state.lastAction = "Waiting for map"
     state.thought = "Waiting for match map to load..."

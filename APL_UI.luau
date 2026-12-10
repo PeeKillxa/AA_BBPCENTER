@@ -207,6 +207,38 @@ local function applyAccentGradient(obj, enabled, colA, colB)
         Rotation = 25,
         Enabled = enabled ~= false,
     }, obj)
+    if obj:IsA("TextButton") or obj:IsA("TextLabel") then
+        local lbl = obj:FindFirstChild("XtBtnLabel")
+        if not lbl then
+            lbl = new("TextLabel", {
+                Name = "XtBtnLabel",
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Size = UDim2.fromScale(1, 1),
+                Text = obj.Text,
+                TextColor3 = obj.TextColor3,
+                TextSize = obj.TextSize,
+                Font = obj.Font,
+                TextXAlignment = obj.TextXAlignment,
+                TextYAlignment = obj.TextYAlignment,
+                TextTruncate = obj.TextTruncate,
+                ZIndex = obj.ZIndex + 1,
+            }, obj)
+            obj.TextTransparency = 1
+            local function syncLbl()
+                if not lbl.Parent then return end
+                lbl.Text = obj.Text
+                lbl.TextColor3 = obj.TextColor3
+                lbl.TextSize = obj.TextSize
+                lbl.Font = obj.Font
+                lbl.TextXAlignment = obj.TextXAlignment
+            end
+            addConn(obj:GetPropertyChangedSignal("Text"), syncLbl)
+            addConn(obj:GetPropertyChangedSignal("TextColor3"), syncLbl)
+            addConn(obj:GetPropertyChangedSignal("Font"), syncLbl)
+            addConn(obj:GetPropertyChangedSignal("TextSize"), syncLbl)
+        end
+    end
     return grad
 end
 

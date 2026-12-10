@@ -1200,6 +1200,21 @@ local function collectUpgradeCandidates(core, cfg, placed)
     local yen = yenObj and yenObj.Value or 0
     local allFarms, allOthers = {}, {}
 
+    local uuidToSlot = {}
+    if core.UnitCollection and type(core.UnitCollection.get_equipped_units) == "function" then
+        local okEq, eq = pcall(core.UnitCollection.get_equipped_units)
+        if okEq and type(eq) == "table" then
+            for slotKey, uuid in pairs(eq) do
+                local slotNum = tonumber(slotKey)
+                if slotNum and slotNum >= 1 and slotNum <= 6 and uuid ~= nil then
+                    uuidToSlot[uuid] = slotNum
+                end
+            end
+        end
+    end
+
+    local capMap = type(cfg.SlotMaxUpgrade) == "table" and cfg.SlotMaxUpgrade or nil
+
     for _, u in ipairs(placed) do
         if u.isMine and u.model then
             local st = u.model:FindFirstChild("_stats")
@@ -1207,17 +1222,29 @@ local function collectUpgradeCandidates(core, cfg, placed)
             local upg = st and st:FindFirstChild("upgrade") and st.upgrade.Value or 0
             local def = id and core.UnitsData[id]
             if def and not (cfg.NoUpgradeIds and cfg.NoUpgradeIds[id]) and type(def.upgrade) == "table" then
-                local slotMax = cfg.SlotMaxUpgrade and cfg.SlotMaxUpgrade[id]
-                if not slotMax or upg < slotMax then
+                local slotMax = nil
+                if capMap then
+                    local slotNum = u.uuid and uuidToSlot[u.uuid] or nil
+                    if slotNum then
+                        local v = capMap[slotNum]
+                        if v == nil then v = capMap[tostring(slotNum)] end
+                        if type(v) == "number" then slotMax = v end
+                    end
+                    if slotMax == nil and id and type(capMap[id]) == "number" then
+                        slotMax = capMap[id]
+                    end
+                end
+                if slotMax == nil or upg < slotMax then
                     local nextLvl = def.upgrade[upg + 1]
                     if nextLvl and nextLvl.cost then
+                        local effectiveMax = slotMax ~= nil and math.min(#def.upgrade, slotMax) or #def.upgrade
                         local entry = {
                             model = u.model,
                             id = id,
                             name = displayUnitName(def, id),
                             cost = nextLvl.cost,
                             upg = upg,
-                            maxUpg = #def.upgrade,
+                            maxUpg = effectiveMax,
                             isFarm = isFarmDef(def, id),
                             farmAmt = tonumber(def.farm_amount) or 0,
                         }

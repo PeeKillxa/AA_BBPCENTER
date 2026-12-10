@@ -88,6 +88,11 @@ local state = {
     nextVillageAt = 0,
     nextDungeonAt = 0,
     lossesCount = 0,
+    matchDungeonRef = nil,
+    matchDungeonDepth = nil,
+    matchInitialLives = nil,
+    matchFinAt = nil,
+    shopContinueTries = 0,
 }
 
 local function deepCopy(v)
@@ -509,6 +514,9 @@ local function scoreDungeonRoom(c, cfg, data, types)
 end
 
 local function stepDungeon(cfg, remotes)
+    if type(ENV) == "table" then
+        ENV._AEV_AUTO_DUNGEON = (cfg.AutoDungeon == true)
+    end
     if not cfg.AutoDungeon then
         setEventReady("Dungeon", false)
         return
@@ -530,18 +538,73 @@ local function stepDungeon(cfg, remotes)
     local dungeonReadyInLobby = inLobby and (isStarted or isDead or keys > 0)
     setEventReady("Dungeon", dungeonReadyInLobby)
 
+    local ld = data.Loader and data.Loader.LevelData
+    local inDungeonMatch = (not inLobby) and type(ld) == "table" and ld._dungeon ~= nil
+
+    if not inLobby then
+        if not inDungeonMatch then
+            return
+        end
+        if not isMatchFinishedForDungeon() then
+            -- Capture pre-finish dungeon_data reference so we never re-enter stale selected_next before on_dungeon_changed arrives
+            if state.matchDungeonRef == nil and type(dData) == "table" then
+                state.matchDungeonRef = dData
+                state.matchDungeonDepth = tonumber(type(ld._dungeon) == "table" and ld._dungeon.depth) or nil
+                state.matchInitialLives = tonumber(type(dData.selected_next) == "table" and dData.selected_next.lives) or nil
+            end
+            state.matchFinAt = nil
+            state.shopContinueTries = 0
+            return
+        end
+    else
+        state.matchDungeonRef = nil
+        state.matchDungeonDepth = nil
+        state.matchInitialLives = nil
+        state.matchFinAt = nil
+    end
+
     if os.clock() < state.nextDungeonAt then return end
     state.nextDungeonAt = os.clock() + 2.2
-
-    -- Inside a match, only touch Dungeon UI once the match has finished
-    if not inLobby and not isMatchFinishedForDungeon() then
-        return
-    end
 
     if inLobby then
         local blocked, higher = isHigherPriorityActive("Dungeon")
         if blocked then
             state.status = "Yielded to " .. tostring(higher)
+            return
+        end
+    else
+        local now = os.clock()
+        if not state.matchFinAt then
+            state.matchFinAt = now
+        end
+        -- Wait for match reward/end processing and verify on_dungeon_changed updated dData
+        if (now - state.matchFinAt) < 2.5 then
+            state.status = "Dungeon: Waiting match results..."
+            return
+        end
+        local curShopCheck = type(dData) == "table" and type(dData.current_shops) == "table" and (dData.current_shops[1] or dData.current_shops["1"]) or nil
+        local curNextDepthCheck = type(dData) == "table" and type(dData.next) == "table" and type(dData.next["1"]) == "table" and tonumber(dData.next["1"]._d) or nil
+        local curLivesCheck = type(dData) == "table" and type(dData.selected_next) == "table" and tonumber(dData.selected_next.lives) or nil
+        local dDataUpdated = (state.matchDungeonRef == nil)
+            or (dData ~= state.matchDungeonRef)
+            or (not isStarted)
+            or isDead
+            or (curShopCheck ~= nil)
+            or (type(dData) == "table" and dData.selected_next == nil)
+            or (curNextDepthCheck ~= nil and state.matchDungeonDepth ~= nil and curNextDepthCheck > state.matchDungeonDepth)
+            or (curLivesCheck ~= nil and state.matchInitialLives ~= nil and curLivesCheck ~= state.matchInitialLives)
+
+        if not dDataUpdated then
+            if (now - state.matchFinAt) < 14.0 then
+                state.status = "Dungeon: Waiting server depth sync..."
+                return
+            end
+            -- Server didn't replicate dungeon_data inside match; return to Lobby safely instead of re-entering stale depth
+            state.status = "Dungeon: Sync timeout -> Lobby"
+            if not cfg.DryRun then
+                invokeRemote(remotes.BackToLobby)
+                state.nextDungeonAt = os.clock() + 5.0
+            end
             return
         end
     end
@@ -556,7 +619,7 @@ local function stepDungeon(cfg, remotes)
     end
 
     -- 2. Handle intermediate Shop / Open Treasure Chests / Shrine screens (dData.current_shops[1])
-    local curShop = type(dData) == "table" and type(dData.current_shops) == "table" and dData.current_shops[1] or nil
+    local curShop = type(dData) == "table" and type(dData.current_shops) == "table" and (dData.current_shops[1] or dData.current_shops["1"]) or nil
     if type(curShop) == "table" then
         if curShop._t == types.OPEN_CHEST then
             local nextDepth = type(dData.next) == "table" and type(dData.next["1"]) == "table" and tonumber(dData.next["1"]._d) or nil
@@ -585,7 +648,12 @@ local function stepDungeon(cfg, remotes)
             end
             state.status = "Dungeon Continue (Chests)"
             if not cfg.DryRun then
+                state.shopContinueTries = (state.shopContinueTries or 0) + 1
                 invokeRemote(remotes.DungeonContinueShop)
+                if not inLobby and state.shopContinueTries >= 6 then
+                    invokeRemote(remotes.BackToLobby)
+                    state.nextDungeonAt = os.clock() + 5.0
+                end
             end
             return
         elseif curShop._t == types.SHOP then
@@ -617,7 +685,12 @@ local function stepDungeon(cfg, remotes)
             end
             state.status = "Dungeon Continue (Shop)"
             if not cfg.DryRun then
+                state.shopContinueTries = (state.shopContinueTries or 0) + 1
                 invokeRemote(remotes.DungeonContinueShop)
+                if not inLobby and state.shopContinueTries >= 6 then
+                    invokeRemote(remotes.BackToLobby)
+                    state.nextDungeonAt = os.clock() + 5.0
+                end
             end
             return
         elseif curShop._t == types.SHRINE then
@@ -636,7 +709,7 @@ local function stepDungeon(cfg, remotes)
         end
     end
 
-    -- 3. Start a new Dungeon run in Lobby if not started yet
+    -- 3. Start a new Dungeon run in Lobby (or return to Lobby if the 20-room run just finished inside a match)
     if not isStarted then
         if inLobby and keys > 0 then
             state.status = "Dungeon Start"
@@ -645,6 +718,12 @@ local function stepDungeon(cfg, remotes)
             end
         elseif inLobby then
             state.status = "Dungeon: No Keys (0)"
+        else
+            state.status = "Dungeon Complete -> Lobby"
+            if not cfg.DryRun then
+                invokeRemote(remotes.BackToLobby)
+                state.nextDungeonAt = os.clock() + 5.0
+            end
         end
         return
     end
@@ -665,6 +744,7 @@ local function stepDungeon(cfg, remotes)
         state.status = "Dungeon Enter Room (Door " .. forcedChoice .. ")"
         if not cfg.DryRun then
             invokeRemote(remotes.DungeonEnter, forcedChoice)
+            state.nextDungeonAt = os.clock() + 5.0
         end
         return
     end
@@ -704,6 +784,7 @@ local function stepDungeon(cfg, remotes)
             state.status = string.format("Dungeon Enter Depth %d (Door %s)", bestDepth, tostring(bestChoice))
             if not cfg.DryRun then
                 invokeRemote(remotes.DungeonEnter, tostring(bestChoice))
+                state.nextDungeonAt = os.clock() + 5.0
             end
         end
     end
@@ -786,6 +867,9 @@ end
 function AutoEvents.Stop()
     state.running = false
     state.status = "Idle"
+    if type(ENV) == "table" then
+        ENV._AEV_AUTO_DUNGEON = false
+    end
     for _, lbl in ipairs({ "Event Tower", "Misty Village", "Dungeon", "Cursed Womb" }) do
         setEventReady(lbl, false)
     end

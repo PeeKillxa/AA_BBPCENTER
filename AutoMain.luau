@@ -1885,6 +1885,16 @@ local function stepInMatch(cfg, remotes)
         end
     end
 
+    -- Let AutoEvents handle Dungeon room progression / chests / shop without AutoReplay or AutoLeave hijacking it
+    do
+        local data = loadGameData()
+        local ld = data and data.Loader and data.Loader.LevelData
+        if type(ld) == "table" and ld._dungeon ~= nil and type(ENV) == "table" and ENV._AEV_AUTO_DUNGEON == true then
+            state.status = "Dungeon Match (AutoEvents)"
+            return
+        end
+    end
+
     local leaveDelay = 4.0
     local voteDelay = 2.0
     if cfg.AutoNextStory then

@@ -6328,20 +6328,25 @@ local function stepSellAtWave(core, cfg, placed)
     local wave = AutoPlace.GetWave()
     if wave <= 0 then return end
 
-    if cfg.AutoSellFarmsAtWave and not state.soldFarms and wave >= (tonumber(cfg.SellFarmsWave) or 15) then
+    if cfg.AutoSellFarmsAtWave and wave >= (tonumber(cfg.SellFarmsWave) or 15) then
+        local firstSell = not state.soldFarms
         state.soldFarms = true
-        state.failStreak = {}
-        state.blockedUntil = {}
-        state.lastAction = "Sell Farms @ W" .. tostring(wave)
-        state.thought = "Selling Farms @ Wave " .. tostring(wave)
-        state.thoughtKind = "sell"
-        flashAction("Selling Farms @ W" .. tostring(wave), "sell", 2.0)
+        local soldAny = false
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
                 local st = u.model:FindFirstChild("_stats")
                 local def = u.id and core.UnitsData[u.id]
                 local farmAmt = tonumber(readStatValue(st, "farm_amount", 0)) or 0
                 if farmAmt > 0 or (def and isFarmDef(def, u.id)) then
+                    if firstSell and not soldAny then
+                        state.failStreak = {}
+                        state.blockedUntil = {}
+                        state.lastAction = "Sell Farms @ W" .. tostring(wave)
+                        state.thought = "Selling Farms @ Wave " .. tostring(wave)
+                        state.thoughtKind = "sell"
+                        flashAction("Selling Farms @ W" .. tostring(wave), "sell", 2.0)
+                    end
+                    soldAny = true
                     invokeRemote(core.SellRF, u.model)
                     task.wait(0.08)
                 end
@@ -6349,16 +6354,19 @@ local function stepSellAtWave(core, cfg, placed)
         end
     end
 
-    if cfg.AutoSellAllAtWave and not state.soldAll and wave >= (tonumber(cfg.SellAllWave) or 25) then
+    if cfg.AutoSellAllAtWave and wave >= (tonumber(cfg.SellAllWave) or 25) then
+        local firstSell = not state.soldAll
         state.soldAll = true
-        state.failStreak = {}
-        state.blockedUntil = {}
-        state.lastAction = "Sell All @ W" .. tostring(wave)
-        state.thought = "Selling All Units @ Wave " .. tostring(wave)
-        state.thoughtKind = "sell"
-        state.nextPlace = nil
-        state.nextUpgrade = nil
-        flashAction("Sold All Units @ W" .. tostring(wave), "sell", 2.5)
+        if firstSell then
+            state.failStreak = {}
+            state.blockedUntil = {}
+            state.lastAction = "Sell All @ W" .. tostring(wave)
+            state.thought = "Selling All Units @ Wave " .. tostring(wave)
+            state.thoughtKind = "sell"
+            state.nextPlace = nil
+            state.nextUpgrade = nil
+            flashAction("Sold All Units @ W" .. tostring(wave), "sell", 2.5)
+        end
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
                 invokeRemote(core.SellRF, u.model)
@@ -6427,7 +6435,11 @@ local function collectUpgradeCandidates(core, cfg, placed)
                             farmAmt = tonumber(def.farm_amount) or 0,
                         }
                         if entry.isFarm then
-                            table.insert(allFarms, entry)
+                            local curWave = AutoPlace.GetWave()
+                            local farmsSoldOut = state.soldFarms or (cfg.AutoSellFarmsAtWave == true and curWave >= (tonumber(cfg.SellFarmsWave) or 15))
+                            if not farmsSoldOut then
+                                table.insert(allFarms, entry)
+                            end
                         else
                             table.insert(allOthers, entry)
                         end
@@ -7533,8 +7545,12 @@ function AutoPlace.Step(cfg)
             myAttackers += 1
         end
     end
+    local curWave = AutoPlace.GetWave()
+    local farmsSoldOut = state.soldFarms or (cfg.AutoSellFarmsAtWave == true and curWave >= (tonumber(cfg.SellFarmsWave) or 15))
+    local allowFarms = (cfg.PlaceFarms ~= false) and not farmsSoldOut
+
     local hasUnplacedFarm = false
-    if cfg.AutoPlace ~= false and cfg.PlaceFarms and cfg.FarmsBeforeAttackers then
+    if cfg.AutoPlace ~= false and allowFarms and cfg.FarmsBeforeAttackers then
         for _, ue in ipairs(equipped) do
             if ue.isFarm then
                 local cUuid = countByUuid[ue.uuid] or 0
@@ -7558,7 +7574,7 @@ function AutoPlace.Step(cfg)
     else
         state.nextUpgrade = nil
     end
-    if not hasUnplacedFarm and cfg.AutoUpgrade and cfg.UpgradeFarmsFirst and myAttackers >= 1 and #allFarms > 0 then
+    if not hasUnplacedFarm and cfg.AutoUpgrade and cfg.UpgradeFarmsFirst and allowFarms and myAttackers >= 1 and #allFarms > 0 then
         if state.lastFarmAction ~= "upgrade" then
             if stepUpgrade(core, cfg, placed, true) then
                 state.lastFarmAction = "upgrade"
@@ -7575,7 +7591,7 @@ function AutoPlace.Step(cfg)
     local savingForPlacement = false
     if cfg.AutoPlace ~= false and core.SpawnRF then
         for _, unitEntry in ipairs(equipped) do
-            if unitEntry.isFarm and not cfg.PlaceFarms then
+            if unitEntry.isFarm and not allowFarms then
                 continue
             end
             local currentByUuid = countByUuid[unitEntry.uuid] or 0
@@ -9838,6 +9854,16 @@ local function stepInMatch(cfg, remotes)
                 end
                 return
             end
+        end
+    end
+
+    -- Let AutoEvents handle Dungeon room progression / chests / shop without AutoReplay or AutoLeave hijacking it
+    do
+        local data = loadGameData()
+        local ld = data and data.Loader and data.Loader.LevelData
+        if type(ld) == "table" and ld._dungeon ~= nil and type(ENV) == "table" and ENV._AEV_AUTO_DUNGEON == true then
+            state.status = "Dungeon Match (AutoEvents)"
+            return
         end
     end
 
@@ -14376,6 +14402,11 @@ local state = {
     nextVillageAt = 0,
     nextDungeonAt = 0,
     lossesCount = 0,
+    matchDungeonRef = nil,
+    matchDungeonDepth = nil,
+    matchInitialLives = nil,
+    matchFinAt = nil,
+    shopContinueTries = 0,
 }
 
 local function deepCopy(v)
@@ -14797,6 +14828,9 @@ local function scoreDungeonRoom(c, cfg, data, types)
 end
 
 local function stepDungeon(cfg, remotes)
+    if type(ENV) == "table" then
+        ENV._AEV_AUTO_DUNGEON = (cfg.AutoDungeon == true)
+    end
     if not cfg.AutoDungeon then
         setEventReady("Dungeon", false)
         return
@@ -14818,18 +14852,73 @@ local function stepDungeon(cfg, remotes)
     local dungeonReadyInLobby = inLobby and (isStarted or isDead or keys > 0)
     setEventReady("Dungeon", dungeonReadyInLobby)
 
+    local ld = data.Loader and data.Loader.LevelData
+    local inDungeonMatch = (not inLobby) and type(ld) == "table" and ld._dungeon ~= nil
+
+    if not inLobby then
+        if not inDungeonMatch then
+            return
+        end
+        if not isMatchFinishedForDungeon() then
+            -- Capture pre-finish dungeon_data reference so we never re-enter stale selected_next before on_dungeon_changed arrives
+            if state.matchDungeonRef == nil and type(dData) == "table" then
+                state.matchDungeonRef = dData
+                state.matchDungeonDepth = tonumber(type(ld._dungeon) == "table" and ld._dungeon.depth) or nil
+                state.matchInitialLives = tonumber(type(dData.selected_next) == "table" and dData.selected_next.lives) or nil
+            end
+            state.matchFinAt = nil
+            state.shopContinueTries = 0
+            return
+        end
+    else
+        state.matchDungeonRef = nil
+        state.matchDungeonDepth = nil
+        state.matchInitialLives = nil
+        state.matchFinAt = nil
+    end
+
     if os.clock() < state.nextDungeonAt then return end
     state.nextDungeonAt = os.clock() + 2.2
-
-    -- Inside a match, only touch Dungeon UI once the match has finished
-    if not inLobby and not isMatchFinishedForDungeon() then
-        return
-    end
 
     if inLobby then
         local blocked, higher = isHigherPriorityActive("Dungeon")
         if blocked then
             state.status = "Yielded to " .. tostring(higher)
+            return
+        end
+    else
+        local now = os.clock()
+        if not state.matchFinAt then
+            state.matchFinAt = now
+        end
+        -- Wait for match reward/end processing and verify on_dungeon_changed updated dData
+        if (now - state.matchFinAt) < 2.5 then
+            state.status = "Dungeon: Waiting match results..."
+            return
+        end
+        local curShopCheck = type(dData) == "table" and type(dData.current_shops) == "table" and (dData.current_shops[1] or dData.current_shops["1"]) or nil
+        local curNextDepthCheck = type(dData) == "table" and type(dData.next) == "table" and type(dData.next["1"]) == "table" and tonumber(dData.next["1"]._d) or nil
+        local curLivesCheck = type(dData) == "table" and type(dData.selected_next) == "table" and tonumber(dData.selected_next.lives) or nil
+        local dDataUpdated = (state.matchDungeonRef == nil)
+            or (dData ~= state.matchDungeonRef)
+            or (not isStarted)
+            or isDead
+            or (curShopCheck ~= nil)
+            or (type(dData) == "table" and dData.selected_next == nil)
+            or (curNextDepthCheck ~= nil and state.matchDungeonDepth ~= nil and curNextDepthCheck > state.matchDungeonDepth)
+            or (curLivesCheck ~= nil and state.matchInitialLives ~= nil and curLivesCheck ~= state.matchInitialLives)
+
+        if not dDataUpdated then
+            if (now - state.matchFinAt) < 14.0 then
+                state.status = "Dungeon: Waiting server depth sync..."
+                return
+            end
+            -- Server didn't replicate dungeon_data inside match; return to Lobby safely instead of re-entering stale depth
+            state.status = "Dungeon: Sync timeout -> Lobby"
+            if not cfg.DryRun then
+                invokeRemote(remotes.BackToLobby)
+                state.nextDungeonAt = os.clock() + 5.0
+            end
             return
         end
     end
@@ -14844,7 +14933,7 @@ local function stepDungeon(cfg, remotes)
     end
 
     -- 2. Handle intermediate Shop / Open Treasure Chests / Shrine screens (dData.current_shops[1])
-    local curShop = type(dData) == "table" and type(dData.current_shops) == "table" and dData.current_shops[1] or nil
+    local curShop = type(dData) == "table" and type(dData.current_shops) == "table" and (dData.current_shops[1] or dData.current_shops["1"]) or nil
     if type(curShop) == "table" then
         if curShop._t == types.OPEN_CHEST then
             local nextDepth = type(dData.next) == "table" and type(dData.next["1"]) == "table" and tonumber(dData.next["1"]._d) or nil
@@ -14873,7 +14962,12 @@ local function stepDungeon(cfg, remotes)
             end
             state.status = "Dungeon Continue (Chests)"
             if not cfg.DryRun then
+                state.shopContinueTries = (state.shopContinueTries or 0) + 1
                 invokeRemote(remotes.DungeonContinueShop)
+                if not inLobby and state.shopContinueTries >= 6 then
+                    invokeRemote(remotes.BackToLobby)
+                    state.nextDungeonAt = os.clock() + 5.0
+                end
             end
             return
         elseif curShop._t == types.SHOP then
@@ -14905,7 +14999,12 @@ local function stepDungeon(cfg, remotes)
             end
             state.status = "Dungeon Continue (Shop)"
             if not cfg.DryRun then
+                state.shopContinueTries = (state.shopContinueTries or 0) + 1
                 invokeRemote(remotes.DungeonContinueShop)
+                if not inLobby and state.shopContinueTries >= 6 then
+                    invokeRemote(remotes.BackToLobby)
+                    state.nextDungeonAt = os.clock() + 5.0
+                end
             end
             return
         elseif curShop._t == types.SHRINE then
@@ -14924,7 +15023,7 @@ local function stepDungeon(cfg, remotes)
         end
     end
 
-    -- 3. Start a new Dungeon run in Lobby if not started yet
+    -- 3. Start a new Dungeon run in Lobby (or return to Lobby if the 20-room run just finished inside a match)
     if not isStarted then
         if inLobby and keys > 0 then
             state.status = "Dungeon Start"
@@ -14933,6 +15032,12 @@ local function stepDungeon(cfg, remotes)
             end
         elseif inLobby then
             state.status = "Dungeon: No Keys (0)"
+        else
+            state.status = "Dungeon Complete -> Lobby"
+            if not cfg.DryRun then
+                invokeRemote(remotes.BackToLobby)
+                state.nextDungeonAt = os.clock() + 5.0
+            end
         end
         return
     end
@@ -14953,6 +15058,7 @@ local function stepDungeon(cfg, remotes)
         state.status = "Dungeon Enter Room (Door " .. forcedChoice .. ")"
         if not cfg.DryRun then
             invokeRemote(remotes.DungeonEnter, forcedChoice)
+            state.nextDungeonAt = os.clock() + 5.0
         end
         return
     end
@@ -14992,6 +15098,7 @@ local function stepDungeon(cfg, remotes)
             state.status = string.format("Dungeon Enter Depth %d (Door %s)", bestDepth, tostring(bestChoice))
             if not cfg.DryRun then
                 invokeRemote(remotes.DungeonEnter, tostring(bestChoice))
+                state.nextDungeonAt = os.clock() + 5.0
             end
         end
     end
@@ -15074,6 +15181,9 @@ end
 function AutoEvents.Stop()
     state.running = false
     state.status = "Idle"
+    if type(ENV) == "table" then
+        ENV._AEV_AUTO_DUNGEON = false
+    end
     for _, lbl in ipairs({ "Event Tower", "Misty Village", "Dungeon", "Cursed Womb" }) do
         setEventReady(lbl, false)
     end

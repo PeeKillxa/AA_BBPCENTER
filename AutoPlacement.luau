@@ -1159,20 +1159,25 @@ local function stepSellAtWave(core, cfg, placed)
     local wave = AutoPlace.GetWave()
     if wave <= 0 then return end
 
-    if cfg.AutoSellFarmsAtWave and not state.soldFarms and wave >= (tonumber(cfg.SellFarmsWave) or 15) then
+    if cfg.AutoSellFarmsAtWave and wave >= (tonumber(cfg.SellFarmsWave) or 15) then
+        local firstSell = not state.soldFarms
         state.soldFarms = true
-        state.failStreak = {}
-        state.blockedUntil = {}
-        state.lastAction = "Sell Farms @ W" .. tostring(wave)
-        state.thought = "Selling Farms @ Wave " .. tostring(wave)
-        state.thoughtKind = "sell"
-        flashAction("Selling Farms @ W" .. tostring(wave), "sell", 2.0)
+        local soldAny = false
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
                 local st = u.model:FindFirstChild("_stats")
                 local def = u.id and core.UnitsData[u.id]
                 local farmAmt = tonumber(readStatValue(st, "farm_amount", 0)) or 0
                 if farmAmt > 0 or (def and isFarmDef(def, u.id)) then
+                    if firstSell and not soldAny then
+                        state.failStreak = {}
+                        state.blockedUntil = {}
+                        state.lastAction = "Sell Farms @ W" .. tostring(wave)
+                        state.thought = "Selling Farms @ Wave " .. tostring(wave)
+                        state.thoughtKind = "sell"
+                        flashAction("Selling Farms @ W" .. tostring(wave), "sell", 2.0)
+                    end
+                    soldAny = true
                     invokeRemote(core.SellRF, u.model)
                     task.wait(0.08)
                 end
@@ -1180,16 +1185,19 @@ local function stepSellAtWave(core, cfg, placed)
         end
     end
 
-    if cfg.AutoSellAllAtWave and not state.soldAll and wave >= (tonumber(cfg.SellAllWave) or 25) then
+    if cfg.AutoSellAllAtWave and wave >= (tonumber(cfg.SellAllWave) or 25) then
+        local firstSell = not state.soldAll
         state.soldAll = true
-        state.failStreak = {}
-        state.blockedUntil = {}
-        state.lastAction = "Sell All @ W" .. tostring(wave)
-        state.thought = "Selling All Units @ Wave " .. tostring(wave)
-        state.thoughtKind = "sell"
-        state.nextPlace = nil
-        state.nextUpgrade = nil
-        flashAction("Sold All Units @ W" .. tostring(wave), "sell", 2.5)
+        if firstSell then
+            state.failStreak = {}
+            state.blockedUntil = {}
+            state.lastAction = "Sell All @ W" .. tostring(wave)
+            state.thought = "Selling All Units @ Wave " .. tostring(wave)
+            state.thoughtKind = "sell"
+            state.nextPlace = nil
+            state.nextUpgrade = nil
+            flashAction("Sold All Units @ W" .. tostring(wave), "sell", 2.5)
+        end
         for _, u in ipairs(placed) do
             if u.isMine and u.model then
                 invokeRemote(core.SellRF, u.model)
@@ -1258,7 +1266,11 @@ local function collectUpgradeCandidates(core, cfg, placed)
                             farmAmt = tonumber(def.farm_amount) or 0,
                         }
                         if entry.isFarm then
-                            table.insert(allFarms, entry)
+                            local curWave = AutoPlace.GetWave()
+                            local farmsSoldOut = state.soldFarms or (cfg.AutoSellFarmsAtWave == true and curWave >= (tonumber(cfg.SellFarmsWave) or 15))
+                            if not farmsSoldOut then
+                                table.insert(allFarms, entry)
+                            end
                         else
                             table.insert(allOthers, entry)
                         end
@@ -2364,8 +2376,12 @@ function AutoPlace.Step(cfg)
             myAttackers += 1
         end
     end
+    local curWave = AutoPlace.GetWave()
+    local farmsSoldOut = state.soldFarms or (cfg.AutoSellFarmsAtWave == true and curWave >= (tonumber(cfg.SellFarmsWave) or 15))
+    local allowFarms = (cfg.PlaceFarms ~= false) and not farmsSoldOut
+
     local hasUnplacedFarm = false
-    if cfg.AutoPlace ~= false and cfg.PlaceFarms and cfg.FarmsBeforeAttackers then
+    if cfg.AutoPlace ~= false and allowFarms and cfg.FarmsBeforeAttackers then
         for _, ue in ipairs(equipped) do
             if ue.isFarm then
                 local cUuid = countByUuid[ue.uuid] or 0
@@ -2389,7 +2405,7 @@ function AutoPlace.Step(cfg)
     else
         state.nextUpgrade = nil
     end
-    if not hasUnplacedFarm and cfg.AutoUpgrade and cfg.UpgradeFarmsFirst and myAttackers >= 1 and #allFarms > 0 then
+    if not hasUnplacedFarm and cfg.AutoUpgrade and cfg.UpgradeFarmsFirst and allowFarms and myAttackers >= 1 and #allFarms > 0 then
         if state.lastFarmAction ~= "upgrade" then
             if stepUpgrade(core, cfg, placed, true) then
                 state.lastFarmAction = "upgrade"
@@ -2406,7 +2422,7 @@ function AutoPlace.Step(cfg)
     local savingForPlacement = false
     if cfg.AutoPlace ~= false and core.SpawnRF then
         for _, unitEntry in ipairs(equipped) do
-            if unitEntry.isFarm and not cfg.PlaceFarms then
+            if unitEntry.isFarm and not allowFarms then
                 continue
             end
             local currentByUuid = countByUuid[unitEntry.uuid] or 0

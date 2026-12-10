@@ -68,7 +68,11 @@ if type(APL) ~= "table" then
     error("[BBP APL UI] APL_Engine not loaded in getgenv()._APL_ENGINE")
 end
 
-local CONFIG_FILE = "BBP_APL_Config.json"
+local accountConfigTag = (LocalPlayer and tonumber(LocalPlayer.UserId) and LocalPlayer.UserId > 0)
+    and tostring(LocalPlayer.UserId)
+    or (LocalPlayer and tostring(LocalPlayer.Name or ""):gsub("[^%w_%-]", "") or "unknown")
+if accountConfigTag == "" then accountConfigTag = "unknown" end
+local CONFIG_FILE = "BBP_APL_Config_" .. accountConfigTag .. ".json"
 local cfg = APL.GetDefaultConfig()
 local meta = { UiScale = 100, AutoStartEngine = true }
 

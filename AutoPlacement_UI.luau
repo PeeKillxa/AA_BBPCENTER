@@ -769,13 +769,23 @@ local function copyShallowDeep(t)
     return out
 end
 
--- JSON Serialization Helpers (preserves numeric slot indices 1..6 cleanly)
+-- JSON Serialization Helpers (per-account config by UserId; preserves numeric slot indices 1..6 cleanly)
+local function getAccountConfigTag()
+    local uid = LocalPlayer and tonumber(LocalPlayer.UserId) or 0
+    if uid > 0 then
+        return tostring(uid)
+    end
+    local nm = LocalPlayer and tostring(LocalPlayer.Name or ""):gsub("[^%w_%-]", "") or ""
+    return nm ~= "" and nm or "unknown"
+end
+
 local function configFilePath(profileName)
     local p = tostring(profileName or "Default")
+    local tag = getAccountConfigTag()
     if p == "" or p == "Default" then
-        return "AutoHub_Config.json"
+        return "AutoHub_Config_" .. tag .. ".json"
     end
-    return "AutoHub_Profile_" .. p:gsub("[^%w_%-]", "") .. ".json"
+    return "AutoHub_Profile_" .. tag .. "_" .. p:gsub("[^%w_%-]", "") .. ".json"
 end
 
 local function encodeSlotMap(tbl)

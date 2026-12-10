@@ -89,17 +89,17 @@ local DEFAULT_CONFIG = {
     StoryDiff = "Normal",      -- "Normal" | "Hard" | "Nightmare" | "Abyss"
     StoryAutoMode = "next",    -- "next" | "repeat"
     AutoWorldBoss = false,
-    AutoBattleOn = true,
-    AutoMaxSpeed = true,
-    AntiAFK = true,
+    AutoBattleOn = false,
+    AutoMaxSpeed = false,
+    AntiAFK = false,
 
     -- 2. Codes & Claims
-    AutoRedeemCodes = true,
-    AutoClaimAll = true,
-    AutoClaimDaily = true,
-    AutoClaimOffline = true,
-    AutoClaimAuctionMail = true,
-    AutoRedeemGiftPasses = true,
+    AutoRedeemCodes = false,
+    AutoClaimAll = false,
+    AutoClaimDaily = false,
+    AutoClaimOffline = false,
+    AutoClaimAuctionMail = false,
+    AutoRedeemGiftPasses = false,
 
     -- 3. Food / Cooking (Ramen)
     AutoFoodBuff = false,
@@ -107,7 +107,7 @@ local DEFAULT_CONFIG = {
     FoodRefillBelowMins = 240, -- Refill when remaining < 4h (stacks up to 5h)
 
     -- 4. Banner Sniper & Summon
-    AutoFreeSummon = true,
+    AutoFreeSummon = false,
     AutoBannerSniper = false,
     SniperWanted = { tempest = true, flamemask = true },
     SniperBannerMode = "Standard", -- "Standard" | "Event"
@@ -118,11 +118,11 @@ local DEFAULT_CONFIG = {
     SniperStopOwned = true,
 
     -- 5. Upgrades, Gear & Crests
-    AutoEquipBestTeam = true,
+    AutoEquipBestTeam = false,
     AutoEquipBestGear = false,
     AutoLevelTeam = false,
     AutoAwakenTeam = false,
-    AutoCraftAwakenMedals = true,
+    AutoCraftAwakenMedals = false,
     AutoUpgradeEquippedGear = false,
     GearUpgradeKeepGems = 100000,
     AutoCrestReroll = false,

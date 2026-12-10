@@ -717,17 +717,17 @@ local DEFAULT_CONFIG = {
     StoryDiff = "Normal",      -- "Normal" | "Hard" | "Nightmare" | "Abyss"
     StoryAutoMode = "next",    -- "next" | "repeat"
     AutoWorldBoss = false,
-    AutoBattleOn = true,
-    AutoMaxSpeed = true,
-    AntiAFK = true,
+    AutoBattleOn = false,
+    AutoMaxSpeed = false,
+    AntiAFK = false,
 
     -- 2. Codes & Claims
-    AutoRedeemCodes = true,
-    AutoClaimAll = true,
-    AutoClaimDaily = true,
-    AutoClaimOffline = true,
-    AutoClaimAuctionMail = true,
-    AutoRedeemGiftPasses = true,
+    AutoRedeemCodes = false,
+    AutoClaimAll = false,
+    AutoClaimDaily = false,
+    AutoClaimOffline = false,
+    AutoClaimAuctionMail = false,
+    AutoRedeemGiftPasses = false,
 
     -- 3. Food / Cooking (Ramen)
     AutoFoodBuff = false,
@@ -735,7 +735,7 @@ local DEFAULT_CONFIG = {
     FoodRefillBelowMins = 240, -- Refill when remaining < 4h (stacks up to 5h)
 
     -- 4. Banner Sniper & Summon
-    AutoFreeSummon = true,
+    AutoFreeSummon = false,
     AutoBannerSniper = false,
     SniperWanted = { tempest = true, flamemask = true },
     SniperBannerMode = "Standard", -- "Standard" | "Event"
@@ -746,11 +746,11 @@ local DEFAULT_CONFIG = {
     SniperStopOwned = true,
 
     -- 5. Upgrades, Gear & Crests
-    AutoEquipBestTeam = true,
+    AutoEquipBestTeam = false,
     AutoEquipBestGear = false,
     AutoLevelTeam = false,
     AutoAwakenTeam = false,
-    AutoCraftAwakenMedals = true,
+    AutoCraftAwakenMedals = false,
     AutoUpgradeEquippedGear = false,
     GearUpgradeKeepGems = 100000,
     AutoCrestReroll = false,
@@ -2999,7 +2999,11 @@ if type(APL) ~= "table" then
     error("[BBP APL UI] APL_Engine not loaded in getgenv()._APL_ENGINE")
 end
 
-local CONFIG_FILE = "BBP_APL_Config.json"
+local accountConfigTag = (LocalPlayer and tonumber(LocalPlayer.UserId) and LocalPlayer.UserId > 0)
+    and tostring(LocalPlayer.UserId)
+    or (LocalPlayer and tostring(LocalPlayer.Name or ""):gsub("[^%w_%-]", "") or "unknown")
+if accountConfigTag == "" then accountConfigTag = "unknown" end
+local CONFIG_FILE = "BBP_APL_Config_" .. accountConfigTag .. ".json"
 local cfg = APL.GetDefaultConfig()
 local meta = { UiScale = 100, AutoStartEngine = true }
 
@@ -16201,13 +16205,23 @@ local function copyShallowDeep(t)
     return out
 end
 
--- JSON Serialization Helpers (preserves numeric slot indices 1..6 cleanly)
+-- JSON Serialization Helpers (per-account config by UserId; preserves numeric slot indices 1..6 cleanly)
+local function getAccountConfigTag()
+    local uid = LocalPlayer and tonumber(LocalPlayer.UserId) or 0
+    if uid > 0 then
+        return tostring(uid)
+    end
+    local nm = LocalPlayer and tostring(LocalPlayer.Name or ""):gsub("[^%w_%-]", "") or ""
+    return nm ~= "" and nm or "unknown"
+end
+
 local function configFilePath(profileName)
     local p = tostring(profileName or "Default")
+    local tag = getAccountConfigTag()
     if p == "" or p == "Default" then
-        return "AutoHub_Config.json"
+        return "AutoHub_Config_" .. tag .. ".json"
     end
-    return "AutoHub_Profile_" .. p:gsub("[^%w_%-]", "") .. ".json"
+    return "AutoHub_Profile_" .. tag .. "_" .. p:gsub("[^%w_%-]", "") .. ".json"
 end
 
 local function encodeSlotMap(tbl)

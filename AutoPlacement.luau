@@ -51,6 +51,7 @@ local DEFAULT_CONFIG = {
     HybridPreferHill = false,
     FaceRoad = true,
     AutoUpgrade = false,
+    UseUpgradeOrder = true,
     UpgradeFarmsFirst = true,
     SmartFarmUpgrade = false,
     AutoStart = false,
@@ -60,6 +61,7 @@ local DEFAULT_CONFIG = {
     SlotEnabled = { true, true, true, true, true, true },
     SlotLimit = { 6, 6, 6, 6, 6, 6 },
     SlotOrder = { 1, 2, 3, 4, 5, 6 },
+    SlotUpgradeOrder = { 1, 2, 3, 4, 5, 6 },
     SlotTargetPath = {}, -- Optional per-slot override: [slot] = 0.25
     SlotLane = {},       -- Optional per-slot lane pin: [slot] = 1..5
     LanePaths = {},      -- Advanced Lanes: [lane] = 0.0..1.0
@@ -1222,9 +1224,9 @@ local function collectUpgradeCandidates(core, cfg, placed)
             local upg = st and st:FindFirstChild("upgrade") and st.upgrade.Value or 0
             local def = id and core.UnitsData[id]
             if def and not (cfg.NoUpgradeIds and cfg.NoUpgradeIds[id]) and type(def.upgrade) == "table" then
+                local slotNum = u.uuid and uuidToSlot[u.uuid] or nil
                 local slotMax = nil
                 if capMap then
-                    local slotNum = u.uuid and uuidToSlot[u.uuid] or nil
                     if slotNum then
                         local v = capMap[slotNum]
                         if v == nil then v = capMap[tostring(slotNum)] end
@@ -1238,9 +1240,14 @@ local function collectUpgradeCandidates(core, cfg, placed)
                     local nextLvl = def.upgrade[upg + 1]
                     if nextLvl and nextLvl.cost then
                         local effectiveMax = slotMax ~= nil and math.min(#def.upgrade, slotMax) or #def.upgrade
+                        local rawOrd = slotNum and type(cfg.SlotUpgradeOrder) == "table"
+                            and (cfg.SlotUpgradeOrder[slotNum] or cfg.SlotUpgradeOrder[tostring(slotNum)]) or nil
+                        local upgOrder = tonumber(rawOrd) or slotNum or 99
                         local entry = {
                             model = u.model,
                             id = id,
+                            slot = slotNum,
+                            upgOrder = upgOrder,
                             name = displayUnitName(def, id),
                             cost = nextLvl.cost,
                             upg = upg,
@@ -1263,8 +1270,11 @@ end
 
 local function pickBestFarmUpgrade(cfg, yen, allFarms)
     if #allFarms == 0 then return nil, false end
-    -- Main farm = highest base payout / lowest upgrade stage
+    -- Main farm = highest upgrade order rank, then lowest upgrade stage / highest base payout
     table.sort(allFarms, function(a, b)
+        if cfg.UseUpgradeOrder ~= false and a.upgOrder ~= b.upgOrder then
+            return a.upgOrder < b.upgOrder
+        end
         if a.upg ~= b.upg then return a.upg < b.upg end
         if a.farmAmt ~= b.farmAmt then return a.farmAmt > b.farmAmt end
         return a.cost > b.cost
@@ -1279,7 +1289,12 @@ local function pickBestFarmUpgrade(cfg, yen, allFarms)
             if yen >= f.cost then table.insert(affordable, f) end
         end
         if #affordable > 0 then
-            table.sort(affordable, function(a, b) return a.cost < b.cost end)
+            table.sort(affordable, function(a, b)
+                if cfg.UseUpgradeOrder ~= false and a.upgOrder ~= b.upgOrder then
+                    return a.upgOrder < b.upgOrder
+                end
+                return a.cost < b.cost
+            end)
             return affordable[1], true
         end
     end
@@ -1298,6 +1313,21 @@ local function toUpgradeSnapshot(entry)
     }
 end
 
+local function sortUpgradePool(cfg, pool)
+    table.sort(pool, function(a, b)
+        if cfg.UpgradeFarmsFirst and a.isFarm ~= b.isFarm then
+            return a.isFarm
+        end
+        if cfg.UseUpgradeOrder ~= false and a.upgOrder ~= b.upgOrder then
+            return a.upgOrder < b.upgOrder
+        end
+        if cfg.UseUpgradeOrder ~= false and a.upg ~= b.upg then
+            return a.upg < b.upg
+        end
+        return a.cost < b.cost
+    end)
+end
+
 local function planNextUpgrade(cfg, yen, allFarms, allOthers)
     if not cfg.AutoUpgrade then return nil, false end
     if cfg.UpgradeFarmsFirst and #allFarms > 0 then
@@ -1310,12 +1340,7 @@ local function planNextUpgrade(cfg, yen, allFarms, allOthers)
     for _, cand in ipairs(allFarms) do table.insert(pool, cand) end
     for _, cand in ipairs(allOthers) do table.insert(pool, cand) end
     if #pool == 0 then return nil, false end
-    table.sort(pool, function(a, b)
-        if cfg.UpgradeFarmsFirst and a.isFarm ~= b.isFarm then
-            return a.isFarm
-        end
-        return a.cost < b.cost
-    end)
+    sortUpgradePool(cfg, pool)
     return pool[1], (yen >= (pool[1].cost or 0))
 end
 
@@ -1346,21 +1371,28 @@ local function stepUpgrade(core, cfg, placed, farmsOnly)
 
     if farmsOnly then return false end
 
+    local pool = {}
+    for _, cand in ipairs(allFarms) do table.insert(pool, cand) end
+    for _, cand in ipairs(allOthers) do table.insert(pool, cand) end
+    if #pool == 0 then return false end
+    sortUpgradePool(cfg, pool)
+
     local affordable = {}
-    for _, cand in ipairs(allFarms) do
-        if yen >= cand.cost then table.insert(affordable, cand) end
-    end
-    for _, cand in ipairs(allOthers) do
-        if yen >= cand.cost then table.insert(affordable, cand) end
+    if cfg.UseUpgradeOrder ~= false then
+        local topRank = pool[1].upgOrder
+        local topIsFarm = pool[1].isFarm
+        for _, cand in ipairs(pool) do
+            local sameGroup = (cand.upgOrder == topRank) and (not cfg.UpgradeFarmsFirst or cand.isFarm == topIsFarm)
+            if sameGroup and yen >= cand.cost then
+                table.insert(affordable, cand)
+            end
+        end
+    else
+        for _, cand in ipairs(pool) do
+            if yen >= cand.cost then table.insert(affordable, cand) end
+        end
     end
     if #affordable == 0 then return false end
-
-    table.sort(affordable, function(a, b)
-        if cfg.UpgradeFarmsFirst and a.isFarm ~= b.isFarm then
-            return a.isFarm
-        end
-        return a.cost < b.cost
-    end)
 
     local pick = affordable[1]
     local msg = string.format("Upgrading %s [%d→%d]", pick.name or tostring(pick.id), pick.upg, pick.upg + 1)

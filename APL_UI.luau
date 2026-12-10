@@ -1555,11 +1555,12 @@ end
 -- TAB 3: BANNER SNIPER
 -- ============================================================================
 local bannerNowLbl
+local eventBannerRows = {}
 do
     local p = tabPages[3]
     local colL, colR = makeColumns(p)
 
-    local gCtrl = makeGroup(colL, "20-Min Banner Controls", C.pink, "◈")
+    local gCtrl = makeGroup(colL, "Banner Controls", C.pink, "◈")
     bannerNowLbl = new("TextLabel", {
         BackgroundColor3 = C.header,
         BorderSizePixel = 0,
@@ -1577,10 +1578,12 @@ do
 
     makeToggle(gCtrl, "Auto Free 10x Summon", "ถึงเวลากดสุ่มฟรี x10 เมื่อไหร่กดรับทันที ไม่เสียเพชร",
         function() return cfg.AutoFreeSummon end, function(v) cfg.AutoFreeSummon = v; commitConfig("Auto Free Summon") end, C.green)
-    makeToggle(gCtrl, "Enable Banner Sniper", "เฝ้าตู้ 20 นาที — สุ่มเฉพาะตอนตัวที่ติ๊กเข้าหน้าตู้เท่านั้น",
+    makeToggle(gCtrl, "Enable Banner Sniper", "เปิดสุ่มออโต้ตามตู้ที่เลือกด้านขวา (20m Standard หรือ Limited Event)",
         function() return cfg.AutoBannerSniper end, function(v) cfg.AutoBannerSniper = v; commitConfig("Banner Sniper") end, C.pink)
-    makeSegmented(gCtrl, "Banner Target", { "Standard", "Event" },
-        function() return cfg.SniperBannerMode end, function(v) cfg.SniperBannerMode = v; commitConfig("Banner Mode: " .. v) end)
+    makeSegmented(gCtrl, "Banner Target", {
+        { value = "Standard", label = "Standard (20m)" },
+        { value = "Event",    label = "Limited / Event" },
+    }, function() return cfg.SniperBannerMode end, function(v) cfg.SniperBannerMode = v; commitConfig("Banner Mode: " .. v) end)
     makeSegmented(gCtrl, "Summon Luck Tier (Gold คุ้มหา Secret)", {
         { value = "normal",  label = "Normal (100)" },
         { value = "gold",    label = "Gold (1.5k)" },
@@ -1598,7 +1601,98 @@ do
     makeToggle(gCtrl, "Stop Pulling Once Owned", "ได้ตัวที่ต้องการเข้ากระเป๋าแล้ว 1 ตัว หยุดยิงทันที",
         function() return cfg.SniperStopOwned end, function(v) cfg.SniperStopOwned = v; commitConfig("Stop Owned") end, C.purple)
 
-    local gPool = makeGroup(colR, "Wanted Featured Mythics", C.purple, "❖")
+    local gLim = makeGroup(colR, "Limited / Event Banners (ตู้ลิมิเต็ด)", C.gold, "★")
+    new("TextLabel", {
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, 0, 0, 15),
+        Text = "คลิกเลือกตู้ Limited ที่ต้องการสุ่ม (สลับเป็นโหมด Limited / Event อัตโนมัติ):",
+        TextColor3 = C.muted,
+        TextSize = 10,
+        Font = FONT,
+        TextXAlignment = Enum.TextXAlignment.Left,
+    }, gLim)
+
+    local eventBanners = (type(APL.GetLiveEventBanners) == "function") and APL.GetLiveEventBanners() or {}
+    if #eventBanners == 0 then
+        table.insert(eventBanners, {
+            id = "cloverrivals",
+            name = "CLOVER RIVALS",
+            live = true,
+            leftSec = 0,
+            featured = { { id = "antimagic", name = "Anti-Magic Swordsman" }, { id = "windspirit", name = "Wind Spirit Mage" } },
+        })
+    end
+    for _, eb in ipairs(eventBanners) do
+        local uNames = {}
+        for _, fu in ipairs(eb.featured or {}) do
+            table.insert(uNames, fu.name .. (fu.owned and " ✓" or ""))
+        end
+        local uText = (#uNames > 0) and table.concat(uNames, " · ") or eb.tag
+        local b = new("TextButton", {
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Size = UDim2.new(1, 0, 0, 38),
+            Text = "",
+            AutoButtonColor = false,
+        }, gLim)
+        corner(b, 7)
+        local st = stroke(b, C.border)
+        local gr = applyAccentGradient(b, false)
+        local titleLbl = new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(10, 4),
+            Size = UDim2.new(1, -96, 0, 15),
+            Text = eb.name,
+            TextColor3 = C.text,
+            TextSize = 11,
+            Font = BOLD,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = b.ZIndex + 2,
+        }, b)
+        local subLbl = new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.fromOffset(10, 20),
+            Size = UDim2.new(1, -96, 0, 13),
+            Text = uText,
+            TextColor3 = C.muted,
+            TextSize = 9,
+            Font = FONT,
+            TextXAlignment = Enum.TextXAlignment.Left,
+            TextTruncate = Enum.TextTruncate.AtEnd,
+            ZIndex = b.ZIndex + 2,
+        }, b)
+        local badgeLbl = new("TextLabel", {
+            BackgroundTransparency = 1,
+            Position = UDim2.new(1, -86, 0, 0),
+            Size = UDim2.fromOffset(78, 38),
+            Text = eb.live and "LIVE" or "ENDED",
+            TextColor3 = eb.live and C.green or C.dim,
+            TextSize = 9,
+            Font = BOLD,
+            TextXAlignment = Enum.TextXAlignment.Right,
+            ZIndex = b.ZIndex + 2,
+        }, b)
+
+        local function paintEv()
+            local sel = (cfg.SniperEventId == eb.id) and (cfg.SniperBannerMode == "Event")
+            gr.Enabled = sel
+            b.BackgroundColor3 = sel and Color3.new(1, 1, 1) or C.raised
+            titleLbl.TextColor3 = sel and Color3.new(1, 1, 1) or (eb.live and C.gold or C.muted)
+            subLbl.TextColor3 = sel and Color3.fromRGB(245, 240, 255) or C.muted
+            st.Color = sel and C.pink or (eb.live and Color3.fromRGB(70, 58, 40) or C.border)
+        end
+        paintEv()
+        table.insert(S.repainters, paintEv)
+        table.insert(eventBannerRows, { id = eb.id, badge = badgeLbl, sub = subLbl })
+        addConn(b.MouseButton1Click, function()
+            cfg.SniperEventId = eb.id
+            cfg.SniperBannerMode = "Event"
+            commitConfig("Selected Limited Banner: " .. eb.name)
+        end)
+    end
+
+    local gPool = makeGroup(colR, "Wanted Featured Mythics (20m Standard)", C.purple, "❖")
     new("TextLabel", {
         BackgroundTransparency = 1,
         Size = UDim2.new(1, 0, 0, 15),
@@ -1611,12 +1705,18 @@ do
     local grid = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y }, gPool)
     new("UIGridLayout", { CellPadding = UDim2.fromOffset(5, 5), CellSize = UDim2.new(0.5, -3, 0, 28) }, grid)
 
-    local orderedKeys = { "tempest", "flamemask", "knight", "overseer", "pride", "sorcerer", "herohunter", "shadow", "firefoot", "ashknight", "elias" }
-    for _, key in ipairs(orderedKeys) do
+    local poolItems = (type(APL.GetStandardFeaturedKeys) == "function") and APL.GetStandardFeaturedKeys() or {}
+    if #poolItems == 0 then
+        for _, key in ipairs({ "tempest", "flamemask", "knight", "overseer", "pride", "sorcerer", "herohunter", "shadow", "firefoot", "ashknight", "elias" }) do
+            table.insert(poolItems, { id = key, label = APL.FEATURED_LABELS[key] or key })
+        end
+    end
+    for _, item in ipairs(poolItems) do
+        local key = item.id
         local b = new("TextButton", {
             BackgroundColor3 = C.raised,
             BorderSizePixel = 0,
-            Text = "  " .. (APL.FEATURED_LABELS[key] or key),
+            Text = "  " .. item.label,
             TextColor3 = C.muted,
             TextSize = 10,
             Font = FONT,
@@ -1963,6 +2063,34 @@ refreshUI = function()
     if bannerNowLbl then
         bannerNowLbl.Text = string.format("Live Now: %s  (%02d:%02d left)",
             snap.featured.label, math.floor(snap.featured.secondsLeft / 60), snap.featured.secondsLeft % 60)
+    end
+    if #eventBannerRows > 0 and S.currentTab == 3 and type(APL.GetLiveEventBanners) == "function" then
+        local liveById = {}
+        for _, eb in ipairs(APL.GetLiveEventBanners()) do
+            liveById[eb.id] = eb
+        end
+        for _, row in ipairs(eventBannerRows) do
+            local eb = liveById[row.id]
+            if eb then
+                if eb.live then
+                    local hrs = math.floor((eb.leftSec or 0) / 3600)
+                    local days = math.floor(hrs / 24)
+                    local remH = hrs % 24
+                    row.badge.Text = (days > 0) and string.format("LIVE %dd %dh", days, remH) or string.format("LIVE %dh", hrs)
+                    row.badge.TextColor3 = C.green
+                else
+                    row.badge.Text = "ENDED"
+                    row.badge.TextColor3 = C.dim
+                end
+                local uNames = {}
+                for _, fu in ipairs(eb.featured or {}) do
+                    table.insert(uNames, fu.name .. (fu.owned and " ✓" or ""))
+                end
+                if #uNames > 0 then
+                    row.sub.Text = table.concat(uNames, " · ")
+                end
+            end
+        end
     end
     if kaiTunStatusLbl and S.currentTab == 1 then
         if snap.kaiTunMode then

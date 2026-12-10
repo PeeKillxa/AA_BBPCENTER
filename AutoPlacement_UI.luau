@@ -184,6 +184,7 @@ local function makeDefaultPlaceCfg()
         HybridPreferHill = false,
         FaceRoad = true,
         AutoUpgrade = false,
+        UseUpgradeOrder = true,
         UpgradeFarmsFirst = true,
         AutoStart = false,
         AutoSkip = false,
@@ -192,6 +193,7 @@ local function makeDefaultPlaceCfg()
         SlotEnabled = { true, true, true, true, true, true },
         SlotLimit = { 6, 6, 6, 6, 6, 6 },
         SlotOrder = { 1, 2, 3, 4, 5, 6 },
+        SlotUpgradeOrder = { 1, 2, 3, 4, 5, 6 },
         SlotTargetPath = {},
         SlotTarget = {},
         SlotMaxUpgrade = {},
@@ -533,6 +535,8 @@ local tweens = setmetatable({}, { __mode = "k" })
 local repainters = {}
 local slotViews = {}
 local slotCapViews = {}
+local unitOrderBoards = {}
+local slotCapViews = {}
 local UI = {}
 
 local function addConnection(signal, callback)
@@ -808,7 +812,7 @@ local function applyLoadedPayload(decoded)
         for k, defVal in pairs(defPlace) do
             local v = decoded.place[k]
             if v ~= nil then
-                if k == "SlotEnabled" or k == "SlotLimit" or k == "SlotOrder" then
+                if k == "SlotEnabled" or k == "SlotLimit" or k == "SlotOrder" or k == "SlotUpgradeOrder" then
                     placeCfg[k] = decodeSlotMap(v, defVal, false)
                 elseif k == "SlotTargetPath" or k == "SlotTarget" or k == "SlotLane" or k == "SlotMaxUpgrade" then
                     placeCfg[k] = decodeSlotMap(v, nil, true)
@@ -983,6 +987,7 @@ local function buildConfigPayload()
     placeOut.SlotEnabled = encodeSlotMap(placeCfg.SlotEnabled)
     placeOut.SlotLimit = encodeSlotMap(placeCfg.SlotLimit)
     placeOut.SlotOrder = encodeSlotMap(placeCfg.SlotOrder)
+    placeOut.SlotUpgradeOrder = encodeSlotMap(placeCfg.SlotUpgradeOrder)
     placeOut.SlotTargetPath = encodeSlotMap(placeCfg.SlotTargetPath)
     placeOut.SlotTarget = encodeSlotMap(placeCfg.SlotTarget)
     placeOut.SlotMaxUpgrade = encodeSlotMap(placeCfg.SlotMaxUpgrade)
@@ -3695,6 +3700,261 @@ local function makeGroup(parent, name, title, iconKind)
     return group
 end
 
+local function normalizeOrderMap(orderTbl)
+    local list = {}
+    for s = 1, 6 do
+        local r = orderTbl and (orderTbl[s] or orderTbl[tostring(s)])
+        table.insert(list, { slot = s, rank = tonumber(r) or s })
+    end
+    table.sort(list, function(a, b)
+        if a.rank ~= b.rank then return a.rank < b.rank end
+        return a.slot < b.slot
+    end)
+    local out = {}
+    for idx, item in ipairs(list) do
+        out[idx] = item.slot
+        if orderTbl then orderTbl[item.slot] = idx end
+    end
+    return out
+end
+
+local function makeUnitOrderBoard(parent, orderTbl, opts)
+    opts = opts or {}
+    local showCap = opts.showCap == true
+    local subtitleText = opts.subtitle
+    if subtitleText and subtitleText ~= "" then
+        label(parent, subtitleText, { 2, 0, 1, -4, 0, 16 }, 11, C.muted)
+    end
+    local rowsWrap = new("Frame", {
+        Name = "UnitOrderRows",
+        BackgroundTransparency = 1,
+        Size = UDim2.new(1, -2, 0, 0),
+        AutomaticSize = Enum.AutomaticSize.Y,
+    }, parent)
+    new("UIListLayout", { Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder }, rowsWrap)
+
+    local rowViews = {}
+    local paintBoard
+
+    for posIdx = 1, 6 do
+        local row = new("Frame", {
+            Name = "OrderRow" .. posIdx,
+            LayoutOrder = posIdx,
+            BackgroundColor3 = C.raised,
+            BorderSizePixel = 0,
+            Size = UDim2.new(1, 0, 0, 44),
+        }, rowsWrap)
+        corner(row, 8)
+        stroke(row, posIdx == 1 and C.pink or C.border, 1, posIdx == 1 and 0.45 or 0)
+
+        local rankBadge = new("TextLabel", {
+            BackgroundColor3 = posIdx == 1 and Color3.new(1, 1, 1) or C.header,
+            BorderSizePixel = 0,
+            Position = UDim2.fromOffset(6, 10),
+            Size = UDim2.fromOffset(24, 24),
+            Text = "#" .. tostring(posIdx),
+            TextColor3 = posIdx == 1 and Color3.new(1, 1, 1) or C.muted,
+            TextSize = 10,
+            Font = BOLD,
+            ZIndex = 4,
+        }, row)
+        corner(rankBadge, 6)
+        if posIdx == 1 then
+            UI.applyXtGradient(rankBadge, true)
+        else
+            stroke(rankBadge, C.border)
+        end
+
+        local iconHost = new("Frame", {
+            Name = "PortraitHost",
+            BackgroundColor3 = C.header,
+            BorderSizePixel = 0,
+            Position = UDim2.fromOffset(35, 6),
+            Size = UDim2.fromOffset(32, 32),
+            ClipsDescendants = true,
+            ZIndex = 4,
+        }, row)
+        corner(iconHost, 6)
+
+        local rightPad = showCap and 156 or 66
+        local unitNameLbl = label(row, "Slot " .. tostring(posIdx), { 73, 5, 1, -(73 + rightPad), 0, 18 }, 12, C.text, BOLD)
+        unitNameLbl.TextTruncate = Enum.TextTruncate.AtEnd
+        local unitMetaLbl = label(row, "Slot " .. tostring(posIdx) .. " · Standby", { 73, 23, 1, -(73 + rightPad), 0, 15 }, 10, C.muted)
+        unitMetaLbl.TextTruncate = Enum.TextTruncate.AtEnd
+
+        local capBtn, capValLbl, capChevron, capOutline
+        if showCap then
+            capBtn = new("TextButton", {
+                Name = "CapBtn",
+                BackgroundColor3 = C.header,
+                BorderSizePixel = 0,
+                Position = UDim2.new(1, -150, 0, 8),
+                Size = UDim2.fromOffset(88, 28),
+                Text = "",
+                AutoButtonColor = false,
+            }, row)
+            corner(capBtn, 6)
+            capOutline = stroke(capBtn)
+            bindControlFeedback(capBtn, capOutline, C.header)
+            capValLbl = label(capBtn, "Max", { 7, 0, 1, -22, 1, 0 }, 10, C.text, BOLD)
+            capValLbl.TextTruncate = Enum.TextTruncate.AtEnd
+            capChevron = createChevron(capBtn, C.muted)
+        end
+
+        local upBtn = new("TextButton", {
+            Name = "Up",
+            BackgroundColor3 = C.header,
+            BorderSizePixel = 0,
+            Position = UDim2.new(1, -56, 0, 9),
+            Size = UDim2.fromOffset(25, 26),
+            Text = "▲",
+            TextColor3 = posIdx == 1 and C.dim or C.cyan,
+            TextSize = 10,
+            Font = BOLD,
+            AutoButtonColor = false,
+        }, row)
+        corner(upBtn, 6)
+        local upSt = stroke(upBtn)
+        bindControlFeedback(upBtn, upSt, C.header)
+
+        local downBtn = new("TextButton", {
+            Name = "Down",
+            BackgroundColor3 = C.header,
+            BorderSizePixel = 0,
+            Position = UDim2.new(1, -28, 0, 9),
+            Size = UDim2.fromOffset(25, 26),
+            Text = "▼",
+            TextColor3 = posIdx == 6 and C.dim or C.pink,
+            TextSize = 10,
+            Font = BOLD,
+            AutoButtonColor = false,
+        }, row)
+        corner(downBtn, 6)
+        local downSt = stroke(downBtn)
+        bindControlFeedback(downBtn, downSt, C.header)
+
+        rowViews[posIdx] = {
+            iconHost = iconHost,
+            nameLbl = unitNameLbl,
+            metaLbl = unitMetaLbl,
+            capBtn = capBtn,
+            capValLbl = capValLbl,
+            upBtn = upBtn,
+            downBtn = downBtn,
+            lastSig = nil,
+            slot = posIdx,
+        }
+
+        addConnection(upBtn.Activated, function()
+            if posIdx <= 1 then return end
+            local ordered = normalizeOrderMap(orderTbl)
+            ordered[posIdx], ordered[posIdx - 1] = ordered[posIdx - 1], ordered[posIdx]
+            for rIdx, sNum in ipairs(ordered) do
+                orderTbl[sNum] = rIdx
+            end
+            repaintAll()
+            onConfigCommit()
+        end)
+        addConnection(downBtn.Activated, function()
+            if posIdx >= 6 then return end
+            local ordered = normalizeOrderMap(orderTbl)
+            ordered[posIdx], ordered[posIdx + 1] = ordered[posIdx + 1], ordered[posIdx]
+            for rIdx, sNum in ipairs(ordered) do
+                orderTbl[sNum] = rIdx
+            end
+            repaintAll()
+            onConfigCommit()
+        end)
+
+        if showCap and capBtn then
+            addConnection(capBtn.Activated, function()
+                local slotNum = rowViews[posIdx].slot or posIdx
+                local eq = S.equippedUnits and S.equippedUnits[slotNum]
+                local mUpg = eq and eq.maxUpg or nil
+                local cur = placeCfg.SlotMaxUpgrade and placeCfg.SlotMaxUpgrade[slotNum]
+                local hi = math.max(mUpg or 20, tonumber(cur) or 0)
+                local items = {
+                    { value = -1, label = mUpg and ("Max (" .. tostring(mUpg) .. ")") or "Max (Full)" },
+                    { value = 0, label = "0 · Don't upgrade" },
+                }
+                for lv = 1, hi do
+                    table.insert(items, { value = lv, label = "Upgrade " .. tostring(lv) })
+                end
+                openDropdown({
+                    anchor = capBtn,
+                    chevron = capChevron,
+                    outline = capOutline,
+                    items = items,
+                    selectedValue = (cur == nil) and -1 or cur,
+                    searchable = false,
+                    minWidth = math.max(capBtn.AbsoluteSize.X, 165),
+                    onSelect = function(opt)
+                        placeCfg.SlotMaxUpgrade = placeCfg.SlotMaxUpgrade or {}
+                        if opt.value == nil or opt.value < 0 then
+                            placeCfg.SlotMaxUpgrade[slotNum] = nil
+                        else
+                            placeCfg.SlotMaxUpgrade[slotNum] = opt.value
+                        end
+                        repaintAll()
+                        revealValue(capValLbl)
+                        onConfigCommit()
+                    end,
+                })
+            end)
+        end
+    end
+
+    paintBoard = function()
+        local ordered = normalizeOrderMap(orderTbl)
+        local eqMap = S.equippedUnits
+        for posIdx, slotNum in ipairs(ordered) do
+            local rv = rowViews[posIdx]
+            rv.slot = slotNum
+            local info = eqMap and eqMap[slotNum] or nil
+            if info then
+                rv.nameLbl.Text = info.name
+                rv.nameLbl.TextColor3 = C.text
+                rv.metaLbl.Text = string.format("%s · Slot %d", info.tag, slotNum)
+                rv.metaLbl.TextColor3 = (info.tag == "FARM" and C.green) or ((info.tag == "HILL" or info.tag == "HYBRID") and C.cyan or C.muted)
+            else
+                rv.nameLbl.Text = eqMap and ("Empty Slot " .. tostring(slotNum)) or ("Loading Slot " .. tostring(slotNum) .. "…")
+                rv.nameLbl.TextColor3 = C.muted
+                rv.metaLbl.Text = "Slot " .. tostring(slotNum)
+                rv.metaLbl.TextColor3 = C.dim
+            end
+
+            local sig = info and (tostring(info.id) .. "|" .. tostring(info.rarity or "") .. "|" .. tostring(info.tag)) or ("empty|" .. tostring(slotNum))
+            if rv.lastSig ~= sig then
+                rv.lastSig = sig
+                for _, ch in ipairs(rv.iconHost:GetChildren()) do
+                    if not ch:IsA("UICorner") then ch:Destroy() end
+                end
+                makeUnitPortraitThumb(rv.iconHost, info and info.id or ("slot_" .. tostring(slotNum)), info and info.modelRef or nil, UDim2.fromOffset(0, 0), 32, 5, info and info.name or ("S" .. tostring(slotNum)), info and info.rarity or 3)
+            end
+
+            if showCap and rv.capValLbl then
+                local cur = placeCfg.SlotMaxUpgrade and placeCfg.SlotMaxUpgrade[slotNum]
+                local mUpg = info and info.maxUpg or nil
+                if cur == nil then
+                    rv.capValLbl.Text = mUpg and ("Max (" .. tostring(mUpg) .. ")") or "Max"
+                    rv.capValLbl.TextColor3 = C.text
+                elseif cur <= 0 then
+                    rv.capValLbl.Text = "0 · Skip"
+                    rv.capValLbl.TextColor3 = C.gold
+                else
+                    rv.capValLbl.Text = mUpg and (tostring(cur) .. " / " .. tostring(mUpg)) or ("Lv " .. tostring(cur))
+                    rv.capValLbl.TextColor3 = C.purple
+                end
+            end
+        end
+    end
+
+    paintBoard()
+    table.insert(repainters, paintBoard)
+    table.insert(unitOrderBoards, paintBoard)
+    return rowsWrap, paintBoard
+end
+
 local function buildMainTab()
     local stages, portals, results = makeSectionPages(tabPages[1], { "Stages", "Portals", "Results" })
     local compact = { compact = true }
@@ -4248,6 +4508,11 @@ local function buildPlacementTab()
 
     rule(farms, "Place Farms", "PlaceFarms", "Include economy units")
     rule(farms, "Farms Before Attackers", "FarmsBeforeAttackers")
+    local placeOrderGroup = makeGroup(rulesRight, "PlacementOrder", "Placement order (ลำดับการวางตัว)")
+    makeUnitOrderBoard(placeOrderGroup, placeCfg.SlotOrder, {
+        showCap = false,
+        subtitle = "ตัวด้านบนสุด (#1) จะถูกวางลงสนามก่อนเสมอ (กด ▲/▼ เพื่อสลับลำดับ)",
+    })
     local previewRow = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, -2, 0, 38) }, preview)
     local dryRunBtn = button(previewRow, "Preview spots", UDim2.fromOffset(0, 0), UDim2.new(0.5, -4, 1, 0), C.raised, C.text, 12)
     dryRunBtn.Name = "DryRun"
@@ -4553,7 +4818,8 @@ local function buildMatchTab()
     local checkTiming = makeGroup(upgradesLeft, "AutomationTiming", "Automation timing")
     local exclusions = makeGroup(upgradesRight, "ExcludedUpgrades", "Upgrade exclusions")
     placeToggle(upgradeRules, "Auto Upgrade", "Spend Yen on placed units", "AutoUpgrade")
-    placeToggle(upgradeRules, "Upgrade Farms First", "Alternate farm upgrades & attackers", "UpgradeFarmsFirst")
+    placeToggle(upgradeRules, "Follow Upgrade Order", "Save Yen & upgrade top-priority unit first", "UseUpgradeOrder", C.purple)
+    placeToggle(upgradeRules, "Upgrade Farms First", "Prioritize farm units before attackers", "UpgradeFarmsFirst")
     placeToggle(upgradeRules, "Smart Farm Upgrade", "Upgrade affordable farms while saving", "SmartFarmUpgrade")
     makeSlider(checkTiming, "Tick Interval", 0.1, 1.0, 0.05,
         function() return placeCfg.TickInterval end,
@@ -4633,83 +4899,11 @@ local function buildMatchTab()
         end
     end)
 
-    local upgradeCaps = makeGroup(upgradesRight, "UnitUpgradeCaps", "Unit max upgrade (Slots 1-6)")
-    label(upgradeCaps, "เลือกขั้นอัพสูงสุดของแต่ละช่อง (Max = อัพเต็ม, 0 = ไม่อัพ)", { 2, 0, 1, -4, 0, 18 }, 11, C.muted)
-    for slot = 1, 6 do
-        local row = new("Frame", {
-            Name = "SlotCapRow" .. slot,
-            BackgroundTransparency = 1,
-            Size = UDim2.new(1, -2, 0, 32),
-        }, upgradeCaps)
-        local rowLbl = label(row, "Slot " .. slot, { 2, 0, 0.52, -8, 1, 0 }, 12, C.text, BOLD)
-        rowLbl.TextTruncate = Enum.TextTruncate.AtEnd
-        local capBtn = new("TextButton", {
-            Name = "CapBtn" .. slot,
-            BackgroundColor3 = C.raised,
-            BorderSizePixel = 0,
-            Position = UDim2.new(0.52, 0, 0, 1),
-            Size = UDim2.new(0.48, -2, 0, 30),
-            Text = "",
-            AutoButtonColor = false,
-        }, row)
-        corner(capBtn, 7)
-        local capOutline = stroke(capBtn)
-        bindControlFeedback(capBtn, capOutline, C.raised)
-        local capValLbl = label(capBtn, "Max", { 10, 0, 1, -28, 1, 0 }, 11, C.text, BOLD)
-        capValLbl.TextTruncate = Enum.TextTruncate.AtEnd
-        local capChevron = createChevron(capBtn, C.muted)
-        local capView = { nameLbl = rowLbl, maxUpg = nil }
-        local function paintCap()
-            local cur = placeCfg.SlotMaxUpgrade and placeCfg.SlotMaxUpgrade[slot]
-            local mUpg = capView.maxUpg
-            if cur == nil then
-                capValLbl.Text = mUpg and ("Max (" .. tostring(mUpg) .. ")") or "Max"
-                capValLbl.TextColor3 = C.text
-            elseif cur <= 0 then
-                capValLbl.Text = "0 · Don't upgrade"
-                capValLbl.TextColor3 = C.gold
-            else
-                capValLbl.Text = mUpg and ("Up to " .. tostring(cur) .. " / " .. tostring(mUpg)) or ("Up to " .. tostring(cur))
-                capValLbl.TextColor3 = C.purple
-            end
-        end
-        capView.paint = paintCap
-        slotCapViews[slot] = capView
-        paintCap()
-        table.insert(repainters, paintCap)
-        addConnection(capBtn.Activated, function()
-            local mUpg = capView.maxUpg
-            local hi = math.max(mUpg or 20, tonumber(placeCfg.SlotMaxUpgrade and placeCfg.SlotMaxUpgrade[slot]) or 0)
-            local opts = {
-                { value = -1, label = mUpg and ("Max (Unlimited · " .. tostring(mUpg) .. ")") or "Max (Unlimited)" },
-                { value = 0, label = "0 · Don't upgrade" },
-            }
-            for lv = 1, hi do
-                table.insert(opts, { value = lv, label = "Upgrade " .. tostring(lv) })
-            end
-            local cur = placeCfg.SlotMaxUpgrade and placeCfg.SlotMaxUpgrade[slot]
-            openDropdown({
-                anchor = capBtn,
-                chevron = capChevron,
-                outline = capOutline,
-                items = opts,
-                selectedValue = (cur == nil) and -1 or cur,
-                searchable = false,
-                minWidth = math.max(capBtn.AbsoluteSize.X, 170),
-                onSelect = function(opt)
-                    placeCfg.SlotMaxUpgrade = placeCfg.SlotMaxUpgrade or {}
-                    if opt.value == nil or opt.value < 0 then
-                        placeCfg.SlotMaxUpgrade[slot] = nil
-                    else
-                        placeCfg.SlotMaxUpgrade[slot] = opt.value
-                    end
-                    repaintAll()
-                    revealValue(capValLbl)
-                    onConfigCommit()
-                end,
-            })
-        end)
-    end
+    local upgradeCaps = makeGroup(upgradesRight, "UnitUpgradeOrder", "Upgrade order & max cap (ลำดับอัพตัว)")
+    makeUnitOrderBoard(upgradeCaps, placeCfg.SlotUpgradeOrder, {
+        showCap = true,
+        subtitle = "เรียงลำดับตัวที่จะให้อัพก่อน (#1 ก่อนเสมอ) + เลือกขั้นสูงสุด (Max / 0 / 1..N)",
+    })
 
     local buffsLeft, buffsRight = makeColumns(buffs)
     local support = makeGroup(buffsLeft, "SupportUnits", "Auto-cast support buffs")
@@ -4792,7 +4986,14 @@ local function readEquipped()
                     or (info.hill_unit and "HILL")
                     or (info.hybrid_placement and "HYBRID") or "GROUND"
                 local maxUpg = (type(info.upgrade) == "table" and #info.upgrade > 0) and #info.upgrade or nil
-                result[slot] = { name = tostring(name), id = tostring(id or ""), tag = tag, maxUpg = maxUpg }
+                result[slot] = {
+                    name = tostring(name),
+                    id = tostring(id or ""),
+                    tag = tag,
+                    maxUpg = maxUpg,
+                    rarity = info.rarity or rec.rarity or 3,
+                    modelRef = info.model,
+                }
             end
         end
     end
@@ -4816,7 +5017,12 @@ local function buildSlotsTab()
         }, page)
         corner(card, 11)
         stroke(card)
-        local nameLabel = label(card, "Slot " .. slot, { 12, 7, 1, -104, 0, 28 }, 14, C.text, BOLD)
+        local iconHost = new("Frame", {
+            Name = "SlotPortrait", BackgroundColor3 = C.header, BorderSizePixel = 0,
+            Position = UDim2.fromOffset(12, 6), Size = UDim2.fromOffset(32, 32), ClipsDescendants = true,
+        }, card)
+        corner(iconHost, 6)
+        local nameLabel = label(card, "Slot " .. slot, { 50, 7, 1, -142, 0, 28 }, 14, C.text, BOLD)
         local tag = new("TextLabel", {
             BackgroundColor3 = C.raised, BorderSizePixel = 0,
             Position = UDim2.new(1, -86, 0, 10), Size = UDim2.fromOffset(74, 23),
@@ -5090,6 +5296,8 @@ local function buildSlotsTab()
 
         slotViews[slot] = {
             name = nameLabel,
+            iconHost = iconHost,
+            lastSig = nil,
             tag = tag,
             summary = summary,
             repaintPath = repaintPath,
@@ -5108,6 +5316,9 @@ local function refreshSlots()
         enqueueUiTask(function()
             S.refreshingSlots = false
             local hasLoadout = ok and slots ~= nil
+            if hasLoadout then
+                S.equippedUnits = slots
+            end
             local equippedCount = 0
             if hasLoadout then
                 for _ in pairs(slots) do
@@ -5137,6 +5348,16 @@ local function refreshSlots()
                     if type(view.paintMaxUpg) == "function" then
                         view.paintMaxUpg()
                     end
+                    if view.iconHost then
+                        local sig = info and (tostring(info.id) .. "|" .. tostring(info.rarity or "") .. "|" .. tostring(info.tag)) or ("empty|" .. tostring(slot))
+                        if view.lastSig ~= sig then
+                            view.lastSig = sig
+                            for _, ch in ipairs(view.iconHost:GetChildren()) do
+                                if not ch:IsA("UICorner") then ch:Destroy() end
+                            end
+                            makeUnitPortraitThumb(view.iconHost, info and info.id or ("slot_" .. tostring(slot)), info and info.modelRef or nil, UDim2.fromOffset(0, 0), 32, 5, info and info.name or ("S" .. tostring(slot)), info and info.rarity or 3)
+                        end
+                    end
                 end
                 local capView = slotCapViews[slot]
                 if capView then
@@ -5146,6 +5367,9 @@ local function refreshSlots()
                         capView.paint()
                     end
                 end
+            end
+            for _, paintFn in ipairs(unitOrderBoards) do
+                pcall(paintFn)
             end
         end)
     end)
@@ -5380,6 +5604,7 @@ local function applyXTConfig(parsed)
     placeCfg.LeakAheadPct = 0.15
     placeCfg.LeakAttackers = {}
     placeCfg.AutoUpgrade = false
+    placeCfg.UseUpgradeOrder = true
     placeCfg.UpgradeFarmsFirst = false
     placeCfg.SmartFarmUpgrade = false
     placeCfg.AutoUseAbilities = false
@@ -5398,6 +5623,7 @@ local function applyXTConfig(parsed)
     placeCfg.SlotLane = {}
     placeCfg.SlotEnabled = { true, true, true, true, true, true }
     placeCfg.SlotOrder = { 1, 2, 3, 4, 5, 6 }
+    placeCfg.SlotUpgradeOrder = { 1, 2, 3, 4, 5, 6 }
     placeCfg.SlotLimit = { 6, 6, 6, 6, 6, 6 }
     placeCfg.SlotTargetPath = {}
     placeCfg.SlotTarget = {}
@@ -6188,6 +6414,7 @@ local function encodeSerialPlace()
     placeOut.SlotEnabled = encodeSlotMap(placeCfg.SlotEnabled)
     placeOut.SlotLimit = encodeSlotMap(placeCfg.SlotLimit)
     placeOut.SlotOrder = encodeSlotMap(placeCfg.SlotOrder)
+    placeOut.SlotUpgradeOrder = encodeSlotMap(placeCfg.SlotUpgradeOrder)
     placeOut.SlotTargetPath = encodeSlotMap(placeCfg.SlotTargetPath)
     placeOut.SlotTarget = encodeSlotMap(placeCfg.SlotTarget)
     placeOut.SlotMaxUpgrade = encodeSlotMap(placeCfg.SlotMaxUpgrade)
@@ -8273,7 +8500,7 @@ local function applyWebPatch(payload)
         local secPatch = payload[secName]
         if type(secPatch) == "table" then
             for k, v in pairs(secPatch) do
-                if secName == "place" and (k == "SlotEnabled" or k == "SlotLimit" or k == "SlotOrder") and type(v) == "table" then
+                if secName == "place" and (k == "SlotEnabled" or k == "SlotLimit" or k == "SlotOrder" or k == "SlotUpgradeOrder") and type(v) == "table" then
                     targetTbl[k] = decodeSlotMap(v, defPlace[k], false)
                 elseif secName == "place" and (k == "SlotTargetPath" or k == "SlotTarget" or k == "SlotLane" or k == "SlotMaxUpgrade") and type(v) == "table" then
                     targetTbl[k] = decodeSlotMap(v, nil, true)

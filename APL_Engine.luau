@@ -467,6 +467,81 @@ function APL.GetFeaturedInfo()
     }
 end
 
+function APL.GetLiveEventBanners()
+    local m = loadModules()
+    local d = getData()
+    local now = serverNow()
+    local out = {}
+    if not m.Defs then return out end
+    local list = type(m.Defs.Banners) == "table" and m.Defs.Banners or {}
+    if #list == 0 and type(m.Defs.BannerById) == "table" then
+        list = {}
+        for _, b in pairs(m.Defs.BannerById) do
+            if type(b) == "table" then table.insert(list, b) end
+        end
+    end
+    local owned = type(d) == "table" and type(d.owned) == "table" and d.owned or {}
+    for _, b in ipairs(list) do
+        if type(b) == "table" and b.id then
+            local isLive = false
+            if type(m.Defs.BannerLive) == "function" then
+                local okL, resL = safeCallGame(m.Defs.BannerLive, b, now)
+                isLive = okL and resL == true
+            end
+            local endsAt = nil
+            if type(m.Defs.BannerEnds) == "function" then
+                local okE, resE = safeCallGame(m.Defs.BannerEnds, b, now)
+                if okE and type(resE) == "number" then endsAt = resE end
+            end
+            local leftSec = endsAt and math.max(0, math.floor(endsAt - now)) or 0
+            local feat = {}
+            for _, cid in ipairs(type(b.featured) == "table" and b.featured or {}) do
+                local cDef = m.Defs.Chars and m.Defs.Chars[cid]
+                table.insert(feat, {
+                    id = cid,
+                    name = (type(cDef) == "table" and cDef.name) or tostring(cid),
+                    owned = owned[cid] ~= nil and owned[cid] ~= false,
+                })
+            end
+            table.insert(out, {
+                id = tostring(b.id),
+                name = tostring(b.name or b.id),
+                tag = tostring(b.tag or "LIMITED"),
+                live = isLive,
+                leftSec = leftSec,
+                featured = feat,
+            })
+        end
+    end
+    table.sort(out, function(a, b)
+        if a.live ~= b.live then return a.live end
+        if a.leftSec ~= b.leftSec then return a.leftSec > b.leftSec end
+        return a.id < b.id
+    end)
+    return out
+end
+
+function APL.GetStandardFeaturedKeys()
+    local m = loadModules()
+    local seen = {}
+    local out = {}
+    local poolKeys = m.Defs and type(m.Defs.FeaturedPool) == "table" and m.Defs.FeaturedPool.keys
+    for _, list in ipairs({
+        type(poolKeys) == "table" and poolKeys or {},
+        { "tempest", "flamemask", "knight", "overseer", "pride", "sorcerer", "herohunter", "shadow", "firefoot", "ashknight", "elias" },
+    }) do
+        for _, cid in ipairs(list) do
+            if type(cid) == "string" and cid ~= "" and not seen[cid] then
+                seen[cid] = true
+                local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+                local lbl = APL.FEATURED_LABELS[cid] or (type(cDef) == "table" and cDef.name) or cid
+                table.insert(out, { id = cid, label = lbl })
+            end
+        end
+    end
+    return out
+end
+
 function APL.GetFoodStatus(d)
     d = d or getData()
     local m = loadModules()
@@ -912,15 +987,35 @@ local function stepSummonAndSniper(cfg, d)
     local targetLabel = ""
 
     if cfg.SniperBannerMode == "Event" then
-        bannerId = cfg.SniperEventId or "cloverrivals"
-        local bDef = m.Defs.BannerById and m.Defs.BannerById[bannerId]
-        local isLive = true
+        bannerId = cfg.SniperEventId
+        local bDef = bannerId and m.Defs.BannerById and m.Defs.BannerById[bannerId]
+        local isLive = false
         if bDef and type(m.Defs.BannerLive) == "function" then
             local okL, liveRes = safeCallGame(m.Defs.BannerLive, bDef, now)
             isLive = okL and liveRes == true
         end
         if not bDef or not isLive then
+            for _, eb in ipairs(APL.GetLiveEventBanners()) do
+                if eb.live then
+                    bannerId = eb.id
+                    bDef = m.Defs.BannerById and m.Defs.BannerById[bannerId]
+                    isLive = bDef ~= nil
+                    break
+                end
+            end
+        end
+        if not bDef or not isLive then
             return false
+        end
+        if cfg.SniperStopOwned and type(bDef.featured) == "table" and #bDef.featured > 0 and type(d.owned) == "table" then
+            local allOwned = true
+            for _, fid in ipairs(bDef.featured) do
+                if not d.owned[fid] then
+                    allOwned = false
+                    break
+                end
+            end
+            if allOwned then return false end
         end
         targetLabel = bDef.name or bannerId
     else

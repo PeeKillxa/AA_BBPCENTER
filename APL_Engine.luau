@@ -1103,11 +1103,12 @@ function APL.BuildBestTeam(d)
         if type(cid) == "string" and cid ~= "" then curTeamSet[cid] = true end
     end
 
-    -- Priority meta scores from verified tier lists + Rimuru/Shizu Inherited Mask core
+    -- Priority meta scores from verified tier lists + Rimuru/Shizu & Asta/Yuno synergy cores
     local META_BONUS = {
         soulking = 9500, herox = 9200, moonfang = 9000, lioness = 8400, despair = 8000,
-        tempest = 8800, flamemask = 8750, knight = 7600, overseer = 7500,
-        windspirit = 7200, antimagic = 7100, sorcerer = 7000, pride = 6900, herohunter = 6800,
+        tempest = 8800, flamemask = 8750, windspirit = 8650, antimagic = 8600,
+        knight = 7600, overseer = 7500,
+        sorcerer = 7000, pride = 6900, herohunter = 6800,
         gemmaster = 5200, reaper = 4800, scientist = 4600,
     }
 
@@ -1169,12 +1170,16 @@ function APL.BuildBestTeam(d)
         return true
     end
 
-    -- Lock in Rimuru + Shizu synergy duo whenever both are owned and unblocked
+    -- Lock in Rimuru + Shizu (Inherited Mask) and Asta + Yuno (Promise of the Wizard King) synergy duos
     local byId = {}
     for _, c in ipairs(candidates) do byId[c.id] = c end
     if byId.tempest and byId.flamemask then
         pick("tempest")
         pick("flamemask")
+    end
+    if byId.antimagic and byId.windspirit then
+        pick("antimagic")
+        pick("windspirit")
     end
 
     -- Fill remaining slots with highest-scoring candidates
@@ -1820,7 +1825,70 @@ local function resolveKaiTunConfig(baseCfg, d)
     local hasRimuru = owned.tempest ~= nil and owned.tempest ~= false
     local hasShizu = owned.flamemask ~= nil and owned.flamemask ~= false
     local hasGemDuo = hasRimuru and hasShizu
+    local hasAsta = owned.antimagic ~= nil and owned.antimagic ~= false
+    local hasYuno = owned.windspirit ~= nil and owned.windspirit ~= false
+    local hasCloverDuo = hasAsta and hasYuno
     local squadCount, hasCarryUnit = countSquadQuality(d)
+
+    local cloverLive = false
+    if m.Defs and m.Defs.BannerById and m.Defs.BannerById["cloverrivals"] then
+        local bDef = m.Defs.BannerById["cloverrivals"]
+        if type(m.Defs.BannerLive) == "function" then
+            local okL, resL = safeCallGame(m.Defs.BannerLive, bDef, serverNow())
+            cloverLive = okL and resL == true
+        else
+            cloverLive = true
+        end
+    end
+
+    local needCloverMedal = false
+    do
+        local evoMap = type(d.evo) == "table" and d.evo or {}
+        local lvMap = type(d.lv) == "table" and d.lv or {}
+        local medalsMap = type(d.medals) == "table" and d.medals or {}
+        for _, cid in ipairs({ "antimagic", "windspirit" }) do
+            if owned[cid] and not evoMap[cid] and (tonumber(lvMap[cid]) or 1) >= 60 then
+                local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+                local rar = tonumber(type(cDef) == "table" and (cDef.rarity or cDef.r)) or 5
+                local awReq = m.Defs and m.Defs.Awaken and m.Defs.Awaken[rar]
+                local needM = tonumber(type(awReq) == "table" and awReq.medal) or 1
+                if (tonumber(medalsMap[cid]) or 0) < needM then
+                    needCloverMedal = true
+                    break
+                end
+            end
+        end
+    end
+
+    local function applyKaiTunSummon(standardWanted, keepGems, allowClover)
+        local feat = APL.GetFeaturedInfo()
+        local standardHit = feat.id and standardWanted[feat.id] == true and not owned[feat.id]
+        if standardHit then
+            eff.AutoBannerSniper = true
+            eff.SniperBannerMode = "Standard"
+            eff.SniperTier = "normal"
+            eff.SniperKeepGems = keepGems
+            eff.SniperStopOwned = true
+            eff.SniperWanted = standardWanted
+            return "standard"
+        elseif allowClover and not hasCloverDuo and cloverLive then
+            eff.AutoBannerSniper = true
+            eff.SniperBannerMode = "Event"
+            eff.SniperEventId = "cloverrivals"
+            eff.SniperTier = "normal"
+            eff.SniperKeepGems = keepGems
+            eff.SniperStopOwned = true
+            return "clover"
+        else
+            eff.AutoBannerSniper = false
+            eff.SniperBannerMode = "Standard"
+            eff.SniperTier = "normal"
+            eff.SniperKeepGems = keepGems
+            eff.SniperStopOwned = true
+            eff.SniperWanted = standardWanted
+            return "none"
+        end
+    end
 
     state.kaiTunMilestones = {
         lv15 = lvl >= 15,
@@ -1829,6 +1897,7 @@ local function resolveKaiTunConfig(baseCfg, d)
         has3x = has3x,
         hasVip = hasVip,
         hasGemDuo = hasGemDuo,
+        hasCloverDuo = hasCloverDuo,
         abyssReady = power >= 135000,
     }
 
@@ -1940,23 +2009,18 @@ local function resolveKaiTunConfig(baseCfg, d)
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = false
 
-        -- Only snipe Rimuru/Shizu cleanly without wasting Auction Pass budget
-        eff.AutoBannerSniper = not hasGemDuo
-        eff.SniperBannerMode = "Standard"
-        eff.SniperTier = "normal"
-        eff.SniperKeepGems = 120000
-        eff.SniperStopOwned = true
-        eff.SniperWanted = { tempest = true, flamemask = true }
+        -- Snipe Rimuru/Shizu on Standard 20m window, or Asta+Yuno on Clover Rivals Limited banner
+        local pullTarget = applyKaiTunSummon({ tempest = true, flamemask = true }, 120000, true)
 
         if lvl >= 50 and baseCfg.KaiTunAutoBuyAuction ~= false and not has3x then
             eff.AutoAuctionSniper = true
             eff.AuctionQuery = "3x Speed"
             eff.AuctionMaxPrice = 2200000
             eff.AuctionKeepGems = 50000
-            stageDetail = string.format("Infinite Lv.%d/55 + รอดัก Rimuru/Shizu + สไนป์ 3x Speed", lvl)
+            stageDetail = string.format("Infinite Lv.%d/55 + ดักคู่เมต้า%s + สไนป์ 3x Speed", lvl, pullTarget == "clover" and " (Asta/Yuno)" or " (Rimuru/Shizu)")
         else
             eff.AutoAuctionSniper = false
-            stageDetail = string.format("ไต่ Infinite ปั๊ม Lv.%d/55 (ปลดโค้ดใหญ่ + อาหาร 5h)", lvl)
+            stageDetail = string.format("ไต่ Infinite ปั๊ม Lv.%d/55%s", lvl, pullTarget == "clover" and " + สุ่มคู่ Asta/Yuno" or " (ปลดโค้ดใหญ่ + อาหาร 5h)")
         end
 
     elseif (not has3x) or (not hasVip) then
@@ -1982,71 +2046,60 @@ local function resolveKaiTunConfig(baseCfg, d)
                 eff.AuctionMaxPrice = 2500000
                 stageDetail = "มี 3x แล้ว! ฟาร์ม Raid บอสปืน + สไนป์ VIP +25% Gems (<=2.5M)"
             end
-            -- Protect gem bank until passes are bought (only pull Rimuru/Shizu if above pass reserve)
-            eff.AutoBannerSniper = not hasGemDuo
-            eff.SniperBannerMode = "Standard"
-            eff.SniperTier = "normal"
-            eff.SniperKeepGems = 2350000
-            eff.SniperStopOwned = true
-            eff.SniperWanted = { tempest = true, flamemask = true }
+            -- Protect gem bank until passes are bought (only pull Rimuru/Shizu or Asta/Yuno above pass reserve)
+            applyKaiTunSummon({ tempest = true, flamemask = true }, 2350000, true)
         else
             eff.AutoAuctionSniper = false
-            eff.AutoBannerSniper = not hasGemDuo
-            eff.SniperBannerMode = "Standard"
-            eff.SniperTier = "normal"
-            eff.SniperKeepGems = 100000
-            eff.SniperWanted = { tempest = true, flamemask = true }
-            stageDetail = "ฟาร์ม Raid บอสปืน + ดัก Rimuru/Shizu บนตู้ 20 นาที"
+            local pullTarget = applyKaiTunSummon({ tempest = true, flamemask = true }, 100000, true)
+            stageDetail = pullTarget == "clover"
+                and "ฟาร์ม Raid บอสปืน + สุ่มคู่ Asta/Yuno (Clover Rivals)"
+                or "ฟาร์ม Raid บอสปืน + ดัก Rimuru/Shizu & Asta/Yuno"
         end
 
     elseif power < 135000 or not hasGemDuo then
-        -- STAGE 4: Late-Mid Engine Builder (Push Power -> 135k Abyss Gun Devil)
+        -- STAGE 4: Late-Mid Engine Builder (Push Power -> 135k Abyss Gun Devil + Asta/Yuno Medals)
         stage = 4
-        stageName = "กลาง-เลท (ปั้นทีมน้ำ & ดันพลังสู่ Abyss)"
+        stageName = "กลาง-เลท (ปั้นคู่เมต้า & ดันพลังสู่ Abyss)"
         eff.FarmMode = "Raid"
-        eff.RaidBoss = "raid_gun"
+        eff.RaidBoss = needCloverMedal and "rb_twin" or "raid_gun"
         eff.RaidDiff = "Auto"
         eff.AutoWorldBoss = true
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = true
         eff.GearUpgradeKeepGems = 150000
 
-        eff.AutoBannerSniper = true
-        eff.SniperBannerMode = "Standard"
-        eff.SniperTier = "normal"
-        eff.SniperKeepGems = 150000
-        eff.SniperStopOwned = true
-        eff.SniperWanted = { tempest = true, flamemask = true, knight = true, overseer = true }
+        local pullTarget = applyKaiTunSummon({ tempest = true, flamemask = true, knight = true, overseer = true }, 150000, true)
 
         if baseCfg.KaiTunAutoBuyAuction ~= false and not hasSkip then
             eff.AutoAuctionSniper = true
             eff.AuctionQuery = "Skip Summon"
             eff.AuctionMaxPrice = 1500000
             eff.AuctionKeepGems = 300000
-            stageDetail = string.format("Raid บอสปืน (%s/135k Power) + ตีบวกเกียร์ + สไนป์ Skip Summon", formatShort(power))
+            stageDetail = needCloverMedal
+                and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno + สไนป์ Skip Summon"
+                or string.format("Raid บอสปืน (%s/135k Power) + ตีบวกเกียร์ + สไนป์ Skip Summon", formatShort(power))
         else
             eff.AutoAuctionSniper = false
-            stageDetail = string.format("Raid บอสปืน (%s/135k Power) + ดัก Rimuru/Shizu/Tank S", formatShort(power))
+            stageDetail = needCloverMedal
+                and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno"
+                or (pullTarget == "clover"
+                    and string.format("Raid บอสปืน (%s/135k Power) + สุ่มคู่ Asta/Yuno", formatShort(power))
+                    or string.format("Raid บอสปืน (%s/135k Power) + ดัก Rimuru/Shizu/Tank S", formatShort(power)))
         end
 
     else
-        -- STAGE 5: Endgame Scaling (Abyss Gun Devil + Endgame Secrets & Tier-S Pets)
+        -- STAGE 5: Endgame Scaling (Abyss Gun Devil + Endgame Secrets, Asta/Yuno & Tier-S Pets)
         stage = 5
         stageName = "เลทเกม (Abyss Gun Devil + ล่า Secret/Pet)"
         eff.FarmMode = "Raid"
-        eff.RaidBoss = "raid_gun"
-        eff.RaidDiff = "Abyss"
+        eff.RaidBoss = needCloverMedal and "rb_twin" or "raid_gun"
+        eff.RaidDiff = needCloverMedal and "Auto" or "Abyss"
         eff.AutoWorldBoss = true
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = true
         eff.GearUpgradeKeepGems = 400000
 
-        eff.AutoBannerSniper = true
-        eff.SniperBannerMode = "Standard"
-        eff.SniperTier = "normal"
-        eff.SniperKeepGems = 500000
-        eff.SniperStopOwned = true
-        eff.SniperWanted = { tempest = true, flamemask = true, knight = true, overseer = true, sorcerer = true, pride = true }
+        local pullTarget = applyKaiTunSummon({ tempest = true, flamemask = true, knight = true, overseer = true, sorcerer = true, pride = true }, 500000, true)
 
         if baseCfg.KaiTunAutoBuyAuction ~= false then
             local target = pickAuctionEndgameTarget()
@@ -2054,10 +2107,16 @@ local function resolveKaiTunConfig(baseCfg, d)
             eff.AuctionQuery = target.query
             eff.AuctionMaxPrice = target.max
             eff.AuctionKeepGems = 500000
-            stageDetail = "ฟาร์ม Abyss บอสปืน + อาหาร 5h · สไนป์ " .. target.query .. " (<=" .. formatShort(target.max) .. ")"
+            stageDetail = needCloverMedal
+                and ("ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno · สไนป์ " .. target.query)
+                or ("ฟาร์ม Abyss บอสปืน + อาหาร 5h · สไนป์ " .. target.query .. " (<=" .. formatShort(target.max) .. ")")
         else
             eff.AutoAuctionSniper = false
-            stageDetail = "ฟาร์ม Abyss บอสปืนเต็มสูบ + อาหาร 5h + ดันทีม S-Tier"
+            stageDetail = needCloverMedal
+                and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno"
+                or (pullTarget == "clover"
+                    and "ฟาร์ม Abyss บอสปืน + สุ่มคู่ Asta/Yuno (Clover Rivals)"
+                    or "ฟาร์ม Abyss บอสปืนเต็มสูบ + อาหาร 5h + ดันทีม S-Tier")
         end
     end
 

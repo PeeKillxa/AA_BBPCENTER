@@ -185,6 +185,7 @@ local function getRemotes()
         DungeonOpenChest = r("dungeon_open_chest"),
         DungeonBuy = r("dungeon_buy_shop"),
         DungeonContinueShop = r("dungeon_continue_shop"),
+        DungeonContinueDeath = r("dungeon_continue_death"),
         DungeonShrine = r("dungeon_shrine_accept"),
         DungeonQuit = r("dungeon_quit"),
     }
@@ -284,9 +285,21 @@ function AutoEvents.GetCatalog()
     table.sort(curses, function(a, b) return a.name < b.name end)
     table.sort(shopItems, function(a, b) return a.name < b.name end)
 
+    local seenMaps = {}
     for id, m in pairs(data.Maps or {}) do
-        if type(m) == "table" and m.name and not m.hidden then
-            table.insert(maps, { id = tostring(id), name = tostring(m.name) })
+        if type(m) == "table" and type(m.name) == "string" and not m.hidden then
+            local idLow = tostring(id):lower()
+            if idLow ~= "template" and idLow ~= "map_test" then
+                local rawName = m.name:match("^%s*(.-)%s*$") or ""
+                local baseName = (rawName:gsub("%s*%b()%s*$", "")):match("^%s*(.-)%s*$") or ""
+                if baseName ~= "" then
+                    local key = baseName:lower()
+                    if not seenMaps[key] then
+                        seenMaps[key] = true
+                        table.insert(maps, { id = baseName, name = baseName })
+                    end
+                end
+            end
         end
     end
     table.sort(maps, function(a, b) return a.name < b.name end)
@@ -318,8 +331,11 @@ function AutoEvents.GetLiveState()
     end
     local dData = sess and sess.profile_data and sess.profile_data.dungeon_data or {}
     local dRun = "Not started"
-    if type(dData) == "table" and dData.active then
-        dRun = "Room " .. tostring(dData.room or dData.depth or 1)
+    if type(dData) == "table" and (dData._started or dData.active) then
+        local depth = (type(dData.next) == "table" and type(dData.next["1"]) == "table" and tonumber(dData.next["1"]._d))
+            or tonumber(dData.room or dData.depth)
+            or 20
+        dRun = "Room " .. tostring(depth) .. "/20"
     end
     return {
         status = state.status,
@@ -440,84 +456,255 @@ local function stepMistyLobby(cfg, remotes)
     end
 end
 
-local function stepDungeon(cfg, remotes)
-    if not cfg.AutoDungeon or os.clock() < state.nextDungeonAt then return end
-    state.nextDungeonAt = os.clock() + 3.0
+local function isMatchFinishedForDungeon()
+    local dataFolder = workspace:FindFirstChild("_DATA")
+    if dataFolder and readValue(dataFolder, "GameFinished", false) == true then
+        return true
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local resGui = pg and pg:FindFirstChild("ResultsUI")
+    if resGui and resGui:IsA("ScreenGui") and resGui.Enabled then
+        return true
+    end
+    return false
+end
 
+local function normalizeMapBaseName(name)
+    if type(name) ~= "string" then return "" end
+    local raw = name:match("^%s*(.-)%s*$") or ""
+    return (raw:gsub("%s*%b()%s*$", "")):match("^%s*(.-)%s*$") or ""
+end
+
+local function scoreDungeonRoom(c, cfg, data, types)
+    if type(c) ~= "table" then return -1e9 end
+    local score = 0
+    local tMap = type(c._t) == "table" and c._t or {}
+    if tMap[types.TREASURE_GOLD] then score += (tonumber(cfg.RoomScoreGold) or 64) end
+    if tMap[types.TREASURE] then score += (tonumber(cfg.RoomScoreWood) or 4) end
+    if tMap[types.MONEY] then score += (tonumber(cfg.RoomScoreMoney) or 2) end
+    if tMap[types.SHOP] then score += (tonumber(cfg.RoomScoreShop) or 1) end
+    if tMap[types.CURSE] then
+        local curseVal = tMap[types.CURSE]
+        local curseId = type(curseVal) == "table" and curseVal.id or nil
+        local curseDef = curseId and data.DungeonServiceCore and data.DungeonServiceCore.ITEMS and data.DungeonServiceCore.ITEMS[curseId]
+        local curseName = (type(curseDef) == "table" and curseDef.name) or tostring(curseId or "")
+        local noList = type(cfg.CursesToAvoid) ~= "table" or next(cfg.CursesToAvoid) == nil
+        if cfg.AvoidCurseRooms and (noList or cfg.CursesToAvoid[curseName] or (curseId and cfg.CursesToAvoid[curseId])) then
+            score -= 10000
+        end
+    end
+    local mapId = type(c._l) == "table" and c._l.map or nil
+    local locName = type(c._l) == "table" and c._l._location_name or nil
+    local mapDefName = mapId and data.Maps and data.Maps[mapId] and data.Maps[mapId].name or nil
+    local baseName = normalizeMapBaseName(mapDefName or locName or "")
+    if cfg.AvoidMapRooms and type(cfg.MapsToAvoid) == "table" then
+        if (mapId and cfg.MapsToAvoid[mapId])
+            or (mapDefName and cfg.MapsToAvoid[mapDefName])
+            or (locName and cfg.MapsToAvoid[locName])
+            or (baseName ~= "" and cfg.MapsToAvoid[baseName]) then
+            score -= 5000
+        end
+    end
+    return score
+end
+
+local function stepDungeon(cfg, remotes)
+    if not cfg.AutoDungeon then
+        setEventReady("Dungeon", false)
+        return
+    end
+    local inLobby = AutoEvents.IsLobby()
     local data = loadGameData()
     local sess = getSession()
     local dData = sess and sess.profile_data and sess.profile_data.dungeon_data
     local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
     local keys = tonumber(norm.dungeon_key) or 0
-    local types = data.DungeonServiceCore and data.DungeonServiceCore.TYPES or {}
+    local dsc = data.DungeonServiceCore
+    local types = (dsc and dsc.TYPES) or {
+        CURSE = "0", SHOP = "1", MONEY = "2", TREASURE_GOLD = "3",
+        TREASURE = "4", BOSS_FINAL = "5", OPEN_CHEST = "6", SHRINE = "7",
+    }
 
-    -- Start dungeon in Lobby if we have keys and no active run
-    local canStartDungeonLobby = AutoEvents.IsLobby() and cfg.AutoDungeon == true and keys > 0 and (type(dData) ~= "table" or not dData.active)
-    setEventReady("Dungeon", canStartDungeonLobby)
-    if canStartDungeonLobby then
+    local isStarted = type(dData) == "table" and (dData._started == true or dData.active == true)
+    local isDead = type(dData) == "table" and dData._dead ~= nil and dData._dead ~= false
+    local dungeonReadyInLobby = inLobby and (isStarted or isDead or keys > 0)
+    setEventReady("Dungeon", dungeonReadyInLobby)
+
+    if os.clock() < state.nextDungeonAt then return end
+    state.nextDungeonAt = os.clock() + 2.2
+
+    -- Inside a match, only touch Dungeon UI once the match has finished
+    if not inLobby and not isMatchFinishedForDungeon() then
+        return
+    end
+
+    if inLobby then
         local blocked, higher = isHigherPriorityActive("Dungeon")
         if blocked then
             state.status = "Yielded to " .. tostring(higher)
             return
         end
-        state.status = "Dungeon Start"
+    end
+
+    -- 1. Handle You Died screen
+    if isDead then
+        state.status = "Dungeon Continue (Died)"
         if not cfg.DryRun then
-            invokeRemote(remotes.DungeonStart)
+            invokeRemote(remotes.DungeonContinueDeath)
         end
         return
     end
 
-    if type(dData) ~= "table" or not dData.active then return end
-    local room = tonumber(dData.room or dData.depth or 1) or 1
-
-    if cfg.AutoOpenChests then
-        local openHere = (type(cfg.OpenChestsAt) ~= "table" or next(cfg.OpenChestsAt) == nil)
-            or cfg.OpenChestsAt["Room " .. tostring(room)] == true
-            or room == 20
-        if openHere and not cfg.DryRun then
-            invokeRemote(remotes.DungeonOpenChest)
+    -- 2. Handle intermediate Shop / Open Treasure Chests / Shrine screens (dData.current_shops[1])
+    local curShop = type(dData) == "table" and type(dData.current_shops) == "table" and dData.current_shops[1] or nil
+    if type(curShop) == "table" then
+        if curShop._t == types.OPEN_CHEST then
+            local nextDepth = type(dData.next) == "table" and type(dData.next["1"]) == "table" and tonumber(dData.next["1"]._d) or nil
+            local isFinalRoom = (nextDepth == nil)
+            local chestRoom = isFinalRoom and (tonumber(dsc and dsc.NUM_ROOMS) or 20) or math.max(1, nextDepth - 1)
+            local openHere = cfg.AutoOpenChests == true and (
+                (type(cfg.OpenChestsAt) ~= "table" or next(cfg.OpenChestsAt) == nil)
+                or cfg.OpenChestsAt["Room " .. tostring(chestRoom)] == true
+                or isFinalRoom
+            )
+            local res = type(dData._resources) == "table" and dData._resources or {}
+            local goldChests = tonumber(res.treasure_gold) or 0
+            local woodChests = tonumber(res.treasure) or 0
+            if openHere and not cfg.DryRun then
+                if goldChests > 0 then
+                    state.status = "Dungeon Open Gold Chest (Room " .. tostring(chestRoom) .. ")"
+                    invokeRemote(remotes.DungeonOpenChest, true)
+                    state.nextDungeonAt = os.clock() + 0.8
+                    return
+                elseif woodChests > 0 then
+                    state.status = "Dungeon Open Wood Chest (Room " .. tostring(chestRoom) .. ")"
+                    invokeRemote(remotes.DungeonOpenChest)
+                    state.nextDungeonAt = os.clock() + 0.8
+                    return
+                end
+            end
+            state.status = "Dungeon Continue (Chests)"
+            if not cfg.DryRun then
+                invokeRemote(remotes.DungeonContinueShop)
+            end
+            return
+        elseif curShop._t == types.SHOP then
+            if cfg.AutoBuyDungeonItems and type(curShop.data) == "table" and not cfg.DryRun then
+                local res = type(dData._resources) == "table" and dData._resources or {}
+                local money = tonumber(res.money) or 0
+                local priceMult = 1
+                if dsc and type(dsc.sum_item_values) == "function" then
+                    local okM, sumV = pcall(dsc.sum_item_values, dData, "shop_prices")
+                    if okM and type(sumV) == "number" then
+                        priceMult = math.max(0, sumV + 1)
+                    end
+                end
+                local noFilter = type(cfg.DungeonItemsToBuy) ~= "table" or next(cfg.DungeonItemsToBuy) == nil
+                for shopKey, entry in pairs(curShop.data) do
+                    if type(entry) == "table" and entry.id then
+                        local itemDef = dsc and dsc.ITEMS and dsc.ITEMS[entry.id]
+                        local itemName = type(itemDef) == "table" and itemDef.name or tostring(entry.id)
+                        local want = noFilter or cfg.DungeonItemsToBuy[entry.id] == true or cfg.DungeonItemsToBuy[itemName] == true
+                        local cost = math.ceil((tonumber(type(itemDef) == "table" and itemDef.cost) or 0) * priceMult)
+                        if want and cost > 0 and money >= cost then
+                            state.status = "Dungeon Buy: " .. tostring(itemName)
+                            invokeRemote(remotes.DungeonBuy, shopKey)
+                            state.nextDungeonAt = os.clock() + 0.9
+                            return
+                        end
+                    end
+                end
+            end
+            state.status = "Dungeon Continue (Shop)"
+            if not cfg.DryRun then
+                invokeRemote(remotes.DungeonContinueShop)
+            end
+            return
+        elseif curShop._t == types.SHRINE then
+            if cfg.AcceptShrineOffers then
+                state.status = "Dungeon Accept Shrine"
+                if not cfg.DryRun then
+                    invokeRemote(remotes.DungeonShrine)
+                end
+            else
+                state.status = "Dungeon Skip Shrine"
+                if not cfg.DryRun then
+                    invokeRemote(remotes.DungeonContinueShop)
+                end
+            end
+            return
         end
     end
 
-    if cfg.AutoBuyDungeonItems and dData.shop and not cfg.DryRun then
-        invokeRemote(remotes.DungeonContinueShop)
+    -- 3. Start a new Dungeon run in Lobby if not started yet
+    if not isStarted then
+        if inLobby and keys > 0 then
+            state.status = "Dungeon Start"
+            if not cfg.DryRun then
+                invokeRemote(remotes.DungeonStart)
+            end
+        elseif inLobby then
+            state.status = "Dungeon: No Keys (0)"
+        end
+        return
     end
 
-    -- Evaluate available next rooms on DungeonUI if visible
-    local choices = type(dData.choices) == "table" and dData.choices or nil
-    if choices and next(choices) ~= nil then
-        local bestKey, bestScore = nil, -1e9
-        for key, c in pairs(choices) do
+    -- 4. If a room is already locked in via selected_next (e.g. retrying after a defeat), re-enter it or stop on loss limit
+    if type(dData.selected_next) == "table" and dData.selected_next.choice_str then
+        local livesLeft = tonumber(dData.selected_next.lives) or 5
+        local losses = math.max(0, 5 - livesLeft)
+        local stopLim = tonumber(cfg.StopAfterLosses) or 0
+        if stopLim > 0 and losses >= stopLim then
+            state.status = string.format("Dungeon Stopped (%d/%d losses)", losses, stopLim)
+            if cfg.AutoLeaveDungeon and inLobby and not cfg.DryRun then
+                invokeRemote(remotes.DungeonQuit)
+            end
+            return
+        end
+        local forcedChoice = tostring(dData.selected_next.choice_str)
+        state.status = "Dungeon Enter Room (Door " .. forcedChoice .. ")"
+        if not cfg.DryRun then
+            invokeRemote(remotes.DungeonEnter, forcedChoice)
+        end
+        return
+    end
+
+    -- 5. Evaluate the 3 current room doors in dData.next["1".."3"] (with lookahead tiebreaker from next1..next3)
+    local nextTable = type(dData.next) == "table" and dData.next or nil
+    if nextTable then
+        local bestChoice, bestScore, bestDepth = nil, -1e9, 1
+        for i = 1, 3 do
+            local key = tostring(i)
+            local c = nextTable[key]
             if type(c) == "table" then
-                local score = 0
-                local tMap = type(c._t) == "table" and c._t or {}
-                if tMap[types.TREASURE_GOLD] then score += (tonumber(cfg.RoomScoreGold) or 64) end
-                if tMap[types.TREASURE] then score += (tonumber(cfg.RoomScoreWood) or 4) end
-                if tMap[types.MONEY] then score += (tonumber(cfg.RoomScoreMoney) or 2) end
-                if tMap[types.SHOP] then score += (tonumber(cfg.RoomScoreShop) or 1) end
-                if tMap[types.CURSE] then
-                    local curseId = tMap[types.CURSE].id
-                    local curseDef = data.DungeonServiceCore and data.DungeonServiceCore.ITEMS[curseId]
-                    local curseName = (type(curseDef) == "table" and curseDef.name) or tostring(curseId or "")
-                    local noList = type(cfg.CursesToAvoid) ~= "table" or next(cfg.CursesToAvoid) == nil
-                    if cfg.AvoidCurseRooms and (noList or cfg.CursesToAvoid[curseName] or cfg.CursesToAvoid[curseId]) then
-                        score -= 10000
+                local score = scoreDungeonRoom(c, cfg, data, types)
+                -- Tie-breaker using lookahead room(s) behind this door
+                local lookahead = nextTable["next" .. key]
+                if type(lookahead) == "table" then
+                    local bestNext = nil
+                    for j = 1, 3 do
+                        local nc = lookahead[tostring(j)]
+                        if type(nc) == "table" then
+                            local ns = scoreDungeonRoom(nc, cfg, data, types)
+                            if bestNext == nil or ns > bestNext then bestNext = ns end
+                        end
                     end
-                end
-                local mapId = type(c._l) == "table" and c._l.map or nil
-                local mapName = mapId and data.Maps[mapId] and data.Maps[mapId].name or mapId
-                if cfg.AvoidMapRooms and mapName and type(cfg.MapsToAvoid) == "table" and (cfg.MapsToAvoid[mapName] or cfg.MapsToAvoid[mapId]) then
-                    score -= 5000
+                    if bestNext then
+                        score += bestNext * 0.1
+                    end
                 end
                 if score > bestScore then
                     bestScore = score
-                    bestKey = c.choice_str or tostring(key)
+                    bestDepth = tonumber(c._d) or 1
+                    bestChoice = (type(c._l) == "table" and type(c._l._dungeon) == "table" and c._l._dungeon.choice_str) or key
                 end
             end
         end
-        if bestKey and not cfg.DryRun then
-            state.status = "Dungeon Room: " .. tostring(bestKey)
-            invokeRemote(remotes.DungeonEnter, bestKey)
+        if bestChoice then
+            state.status = string.format("Dungeon Enter Depth %d (Door %s)", bestDepth, tostring(bestChoice))
+            if not cfg.DryRun then
+                invokeRemote(remotes.DungeonEnter, tostring(bestChoice))
+            end
         end
     end
 end

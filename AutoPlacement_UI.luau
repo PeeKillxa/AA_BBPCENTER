@@ -7345,7 +7345,7 @@ local function buildEventsTab()
     evToggle(dFilters, "Auto Open Chests", "Opens treasure chests between rooms", "AutoOpenChests", C.gold)
     makeMultiDropdownCard(dFilters, "Open Chests At Rooms", "Empty = open at any room", function()
         local rooms = {}
-        for i = 1, 15 do
+        for _, i in ipairs({ 5, 10, 15, 20 }) do
             local rn = "Room " .. tostring(i)
             table.insert(rooms, { value = rn, label = rn })
         end

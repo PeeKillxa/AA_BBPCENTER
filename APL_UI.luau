@@ -1195,10 +1195,18 @@ do
         function() return cfg.AutoClaimOffline end, function(v) cfg.AutoClaimOffline = v; commitConfig("Auto Claim Offline") end)
     addToggle(c2, "Auto Claim Auction Mail", "ดูดเพชรคืน/รับของที่ประมูลได้จาก Mail อัตโนมัติ (ปลด Lv.50 · แนะนำเปิดตลอด!)",
         function() return cfg.AutoClaimAuctionMail end, function(v) cfg.AutoClaimAuctionMail = v; commitConfig("Auto Auction Mail") end)
+    addToggle(c2, "Auto Redeem Gamepass Tokens (กดใช้พาสจากตลาด/ของขวัญอัตโนมัติ)", "เมื่อประมูลได้พาส (เช่น 3x Speed / VIP / AutoSkip) หรือได้รับ Token จะกดเปิดใช้ให้อัตโนมัติเฉพาะพาสที่ยังไม่มี",
+        function() return cfg.AutoRedeemGiftPasses end, function(v) cfg.AutoRedeemGiftPasses = v; commitConfig("Auto Redeem Passes") end)
     addActionButton(c2, "Claim All Rewards Now", C.cyan, function()
         task.spawn(function()
             local n = APL.ClaimAllNow()
             showToast("Claim sweep done (" .. n .. " claimed)")
+        end)
+    end)
+    addActionButton(c2, "Redeem Gamepass Tokens Now", C.gold, function()
+        task.spawn(function()
+            local n = APL.RedeemGiftPassesNow()
+            showToast(n > 0 and ("Activated " .. n .. " gamepass token(s)!") or "No unowned gamepass tokens to redeem")
         end)
     end)
 end
@@ -1210,7 +1218,8 @@ local bannerNowLbl
 do
     local p = tabPages[3]
     addTipBox(p, "คู่มือหน้า Banner Sniper (สุ่มหาตัวฟาร์มเพชร & สายประหยัด)", {
-        "<b>• <font color=\"#F266A5\">สูตรดักตัวฟาร์มเพชร Gun Devil (คอมโบ Rimuru + Shizu):</font></b> เปิด <b>Banner Sniper</b> · เลือก <b>Standard</b> · ติ๊ก <b>Tempest Slime (Rimuru)</b> + <b>Masked Flame Swordswoman (Shizu)</b> · เปิด <b>Stop Pulling Once Owned</b> · ใช้โหมด <b>Normal (1k)</b> คุ้มสุด (ถ้าเวลาตู้ 20 นาทีใกล้หมดแล้วยังไม่ออกค่อยเปลี่ยนเป็น Gold/Diamond)",
+        "<b>• <font color=\"#F266A5\">สูตรดักตัวฟาร์มเพชร Gun Devil (คอมโบ Rimuru + Shizu):</font></b> เปิด <b>Banner Sniper</b> · เลือก <b>Standard</b> · ติ๊ก <b>Tempest Slime (Rimuru)</b> + <b>Masked Flame Swordswoman (Shizu)</b> · เปิด <b>Stop Pulling Once Owned</b> · ใช้โหมด <b>Normal (100/ตัว)</b> คุ้มสุด (ถ้าเวลาตู้ 20 นาทีใกล้หมดแล้วยังไม่ออกค่อยเปลี่ยนเป็น Gold/Diamond)",
+        "<b>• <font color=\"#FBCD74\">เทคนิคสุ่มหาตัวลับ (Secret / Divine):</font></b> แนะนำ <b>Gold (1.5k/ตัว · Secret 1.5%)</b> คุ้มกว่า Diamond 5 เท่าในราคาเท่ากัน (ประหยัดกว่า Diamond 1.5 เท่าต่อ Secret และ 2 เท่าต่อ Divine)!",
         "<b>• <font color=\"#FBCD74\">ข้อควรระวัง (อย่าเปิดทิ้งมั่ว!):</font></b> ถ้าคุณกำลัง <b>เก็บเพชร 2–3 ล้านไปซื้อ 3x Speed / VIP ในลานประมูล</b> ให้ <b>ปิด Enable Banner Sniper</b> ไปก่อน ไม่งั้นเพชรจะถูกเอาไปสุ่มหมด",
         "<b>• <font color=\"#6EE2A8\">Auto Free 10x Summon:</font></b> เปิดทิ้งไว้ได้ตลอดเลย ไม่เสียเพชร",
     }, C.pink)
@@ -1231,11 +1240,16 @@ do
         function() return cfg.AutoBannerSniper end, function(v) cfg.AutoBannerSniper = v; commitConfig("Banner Sniper") end)
     addChoiceRow(cTop, "Banner Target (Standard = ตู้หมุนทุก 20 นาที | Event = ตู้กิจกรรม)", { "Standard", "Event" },
         function() return cfg.SniperBannerMode end, function(v) cfg.SniperBannerMode = v; commitConfig("Banner Mode: " .. v) end)
-    addChoiceRow(cTop, "Summon Luck Tier (Gold/Diamond แพงขึ้นแต่เพิ่มโอกาส + ปั๊มโรลการันตีไวขึ้น)", {
-        { value = "normal",  label = "Normal (1k)" },
-        { value = "gold",    label = "Gold (1.5k)" },
-        { value = "diamond", label = "Diamond (7.5k)" },
+    addChoiceRow(cTop, "Summon Luck Tier (Gold = คุ้มสุดสำหรับล่า Secret · Diamond = เร่ง Pity/เรตสูงสุด)", {
+        { value = "normal",  label = "Normal (100/ตัว)" },
+        { value = "gold",    label = "Gold (1.5k/ตัว · คุ้มหา Secret)" },
+        { value = "diamond", label = "Diamond (7.5k/ตัว)" },
     }, function() return cfg.SniperTier end, function(v) cfg.SniperTier = v; commitConfig("Summon Tier: " .. v) end)
+    addChoiceRow(cTop, "Summon Batch Size (จำนวนสุ่มต่อรอบ)", {
+        { value = 1,  label = "1x" },
+        { value = 10, label = "10x" },
+        { value = 50, label = "50x" },
+    }, function() return cfg.SniperBatch end, function(v) cfg.SniperBatch = v; commitConfig("Summon Batch: " .. tostring(v) .. "x") end)
     addInputRow(cTop, "Keep Minimum Gems (กันเพชรหมด)", "50000", function() return cfg.SniperKeepGems end, function(n)
         cfg.SniperKeepGems = math.max(0, math.floor(n))
         commitConfig("Keep Gems: " .. fmtShort(cfg.SniperKeepGems))

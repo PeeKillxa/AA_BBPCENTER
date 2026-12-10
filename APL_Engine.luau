@@ -99,6 +99,7 @@ local DEFAULT_CONFIG = {
     AutoClaimDaily = true,
     AutoClaimOffline = true,
     AutoClaimAuctionMail = true,
+    AutoRedeemGiftPasses = true,
 
     -- 3. Food / Cooking (Ramen)
     AutoFoodBuff = false,
@@ -179,6 +180,7 @@ local state = {
     triedCodes = {},
     redeemedCodes = {},
     codeFailCounts = {},
+    nonCraftableMedals = {},
     lastTeamSyncWarnSig = nil,
     nextCodeAt = 0,
     nextClaimAt = 0,
@@ -607,6 +609,55 @@ local function stepCodes(cfg, d)
     return false
 end
 
+local function hasOwnedPass(d, passKeyOrSubstr)
+    if type(d) ~= "table" then return false end
+    local key = tostring(passKeyOrSubstr or "")
+    if key == "" then return false end
+    local m = loadModules()
+    if m.Defs and type(m.Defs.HasPass) == "function" then
+        local okH, has = safeCallGame(m.Defs.HasPass, d, key)
+        if okH and has == true then return true end
+    end
+    local sub = key:lower()
+    for _, tbl in ipairs({ d.passOwn, d.passes }) do
+        if type(tbl) == "table" then
+            if tbl[key] == true or (type(tbl[key]) == "number" and tbl[key] > 0) then
+                return true
+            end
+            for k, v in pairs(tbl) do
+                if v == true or (type(v) == "number" and v > 0) then
+                    if tostring(k):lower():find(sub, 1, true) then
+                        return true
+                    end
+                end
+            end
+        end
+    end
+    return false
+end
+
+function APL.RedeemGiftPassesNow()
+    local d = getData()
+    local m = loadModules()
+    if type(d) ~= "table" or type(d.giftTokens) ~= "table" then return 0 end
+    local redeemed = 0
+    for tokenKey, qty in pairs(d.giftTokens) do
+        if type(tokenKey) == "string" and (tonumber(qty) or 0) > 0 then
+            local gDef = m.Defs and m.Defs.GiftByKey and m.Defs.GiftByKey[tokenKey]
+            local passKey = type(gDef) == "table" and gDef.pass or nil
+            if passKey and not hasOwnedPass(d, passKey) then
+                local okR, resR = invokeRF("Gift", "redeem", tokenKey)
+                if okR and type(resR) == "table" and resR.ok then
+                    redeemed += 1
+                    flashAction("Activated Gamepass Token: " .. tokenKey .. "!", "claim", 3.5)
+                end
+                task.wait(0.25)
+            end
+        end
+    end
+    return redeemed
+end
+
 function APL.ClaimAllNow()
     local claimed = 0
     for _, kind in ipairs({ "all", "daily", "group", "bonus", "offline" }) do
@@ -648,6 +699,11 @@ local function stepClaims(cfg)
         if ok and type(res) == "table" and res.ok then
             did = true
             flashAction("Claimed Offline Rewards", "claim", 2.0)
+        end
+    end
+    if cfg.AutoRedeemGiftPasses ~= false then
+        if APL.RedeemGiftPassesNow() > 0 then
+            did = true
         end
     end
     return did
@@ -722,10 +778,17 @@ local function stepBattleSettings(cfg, d)
         fireRE("Setting", "auto", true)
     end
     if cfg.AutoMaxSpeed then
-        local passes = type(d.passes) == "table" and d.passes or {}
-        local passOwn = type(d.passOwn) == "table" and d.passOwn or {}
-        local has3x = passes.speed3 == true or passOwn.speed3 == true or passes["3x"] == true
-        local targetSpeed = has3x and 3 or 2
+        local m = loadModules()
+        local targetSpeed = nil
+        if m.Defs and type(m.Defs.MaxSpeed) == "function" then
+            local okM, ms = safeCallGame(m.Defs.MaxSpeed, d)
+            if okM and type(ms) == "number" and ms >= 1 then
+                targetSpeed = ms
+            end
+        end
+        if not targetSpeed then
+            targetSpeed = hasOwnedPass(d, "speed") and 3 or 2
+        end
         if (tonumber(d.speed) or 1) < targetSpeed then
             fireRE("Setting", "speed", targetSpeed)
         end
@@ -874,9 +937,14 @@ local function stepSummonAndSniper(cfg, d)
     end
 
     local tier = cfg.SniperTier or "normal"
-    local batch = tonumber(cfg.SniperBatch) or 10
-    local costPer10 = (tier == "diamond" and 7500) or (tier == "gold" and 1500) or 1000
-    if (gems - costPer10) < keepGems then return false end
+    local batch = math.clamp(math.floor(tonumber(cfg.SniperBatch) or 10), 1, 50)
+    local tierDef = m.Defs.TierById and m.Defs.TierById[tier]
+    local unitCost = (type(tierDef) == "table" and tonumber(tierDef.cost))
+        or (tier == "diamond" and 7500)
+        or (tier == "gold" and 1500)
+        or (tonumber(m.Defs.RollCost) or 100)
+    local totalCost = unitCost * batch
+    if (gems - totalCost) < keepGems then return false end
 
     local waitGap = 1.5
     if type(m.Defs.SummonWait) == "function" then
@@ -1075,7 +1143,7 @@ local function scoreGearForRole(m, gObj, role)
     local pwr = okP and tonumber(eqPow) or 0
     local tplR = tonumber(gDef.r) or 1
     local dropR = tonumber(gObj.r) or 1
-    local lv = tonumber(gObj.lv or gObj.plus or gObj.u) or 0
+    local lv = tonumber(gObj.l or gObj.lv or gObj.plus or gObj.u) or 0
     local score = tplR * 1000 + dropR * 350 + lv * 140 + pwr * 8 + (gDef.pv and 250 or 0)
 
     local statWeights
@@ -1417,12 +1485,14 @@ local function stepUpgrades(cfg, d)
                     local needGems = tonumber(type(awReq) == "table" and awReq.gems) or 0
                     if needMedal > 0 then
                         local haveMedal = tonumber(medals[cid]) or 0
-                        if haveMedal < needMedal and cfg.AutoCraftAwakenMedals ~= false and (tonumber(d.ore) or 0) >= craftOreCost then
+                        if haveMedal < needMedal and cfg.AutoCraftAwakenMedals ~= false and not state.nonCraftableMedals[cid] and (tonumber(d.ore) or 0) >= craftOreCost then
                             local okM, resM = invokeRF("Evolve", cid, "craftmedal")
                             if okM and type(resM) == "table" and resM.ok then
                                 medals[cid] = haveMedal + 1
                                 flashAction("Crafted Awaken Medal for " .. cid .. "!", "upgrade", 2.0)
                                 task.wait(0.25)
+                            elseif okM and type(resM) == "table" and not isRateLimitMsg(resM.msg) then
+                                state.nonCraftableMedals[cid] = true
                             end
                         end
                         if (tonumber(medals[cid]) or 0) >= needMedal then
@@ -1450,7 +1520,9 @@ local function stepUpgrades(cfg, d)
 
     if cfg.AutoUpgradeEquippedGear then
         local gems = tonumber(d.gems) or 0
-        if gems > (tonumber(cfg.GearUpgradeKeepGems) or 100000) then
+        local keepG = tonumber(cfg.GearUpgradeKeepGems) or 100000
+        if gems > keepG then
+            local maxGearLv = (m.Meta and tonumber(m.Meta.GearMaxLevel)) or 5
             local equip = type(d.equip) == "table" and d.equip or {}
             local gearBag = type(d.gear) == "table" and d.gear or {}
             for _, cid in pairs(team) do
@@ -1458,13 +1530,20 @@ local function stepUpgrades(cfg, d)
                 if type(slots) == "table" then
                     for _, gid in pairs(slots) do
                         local gObj = gearBag[gid]
-                        local gLv = tonumber(type(gObj) == "table" and (gObj.lv or gObj.plus or gObj.u)) or 0
-                        if gObj and gLv < 5 then
-                            local okG, resG = invokeRF("Gear", "upgrade", gid)
-                            if okG and type(resG) == "table" and resG.ok then
-                                flashAction("Upgraded equipped gear #" .. tostring(gid), "upgrade", 1.8)
-                                state.nextUpgradeAt = os.clock() + 1.2
-                                return true
+                        local gLv = tonumber(type(gObj) == "table" and (gObj.l or gObj.lv or gObj.plus or gObj.u)) or 0
+                        if gObj and gLv < maxGearLv then
+                            local upgCost = 0
+                            if m.Meta and type(m.Meta.UpgradeCost) == "function" then
+                                local okCost, cVal = safeCallGame(m.Meta.UpgradeCost, gObj)
+                                if okCost and type(cVal) == "number" then upgCost = cVal end
+                            end
+                            if (gems - upgCost) >= keepG then
+                                local okG, resG = invokeRF("Gear", "upgrade", gid)
+                                if okG and type(resG) == "table" and resG.ok then
+                                    flashAction("Upgraded equipped gear #" .. tostring(gid) .. " (+" .. tostring(gLv + 1) .. ")", "upgrade", 1.8)
+                                    state.nextUpgradeAt = os.clock() + 1.2
+                                    return true
+                                end
                             end
                         end
                     end
@@ -1485,6 +1564,10 @@ local function stepAuction(cfg, d)
         local okM, resM = invokeRF("Auction", "claim", "all")
         if okM and type(resM) == "table" and resM.ok and ((tonumber(resM.n) or 0) > 0 or (tonumber(resM.gems) or 0) > 0) then
             flashAction(string.format("Claimed Auction Mail (+%s Gems)", formatShort(resM.gems or 0)), "claim", 2.8)
+            if cfg.AutoRedeemGiftPasses ~= false then
+                task.wait(0.25)
+                APL.RedeemGiftPassesNow()
+            end
         end
     end
 
@@ -1575,23 +1658,6 @@ local function stepWebhook(cfg)
     )
 end
 
-local function hasOwnedPass(d, matchSubstr)
-    if type(d) ~= "table" then return false end
-    local sub = tostring(matchSubstr or ""):lower()
-    for _, tbl in ipairs({ d.passes, d.passOwn }) do
-        if type(tbl) == "table" then
-            for k, v in pairs(tbl) do
-                if v == true or (type(v) == "number" and v > 0) then
-                    if tostring(k):lower():find(sub, 1, true) then
-                        return true
-                    end
-                end
-            end
-        end
-    end
-    return false
-end
-
 local function hasOwnedPetSubstr(d, sub)
     if type(d) ~= "table" then return false end
     local s = tostring(sub):lower()
@@ -1653,9 +1719,9 @@ local function resolveKaiTunConfig(baseCfg, d)
     local owned = type(d.owned) == "table" and d.owned or {}
     local m = loadModules()
 
-    local has3x = hasOwnedPass(d, "speed3") or hasOwnedPass(d, "3x") or (tonumber(d.speed) or 1) >= 3
+    local has3x = hasOwnedPass(d, "speed") or (tonumber(d.speed) or 1) >= 3
     local hasVip = hasOwnedPass(d, "vip")
-    local hasSkip = hasOwnedPass(d, "skip")
+    local hasSkip = hasOwnedPass(d, "autoskip") or hasOwnedPass(d, "skip")
     local hasRimuru = owned.tempest ~= nil and owned.tempest ~= false
     local hasShizu = owned.flamemask ~= nil and owned.flamemask ~= false
     local hasGemDuo = hasRimuru and hasShizu
@@ -1680,6 +1746,7 @@ local function resolveKaiTunConfig(baseCfg, d)
     eff.AutoClaimDaily = true
     eff.AutoClaimOffline = true
     eff.AutoClaimAuctionMail = true
+    eff.AutoRedeemGiftPasses = true
     eff.AutoFreeSummon = true
     eff.AutoFoodBuff = true
     eff.FoodTarget = "AutoGem"

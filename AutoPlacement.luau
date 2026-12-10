@@ -47,7 +47,7 @@ local DEFAULT_CONFIG = {
     MinRoadOffset = 3.0,
     PlaceFarms = true,
     AutoPlace = true,
-    FarmsBeforeAttackers = true,
+    FarmsBeforeAttackers = false,
     HybridPreferHill = false,
     FaceRoad = true,
     AutoUpgrade = false,
@@ -703,12 +703,14 @@ local function getEquippedSlots(core, cfg)
                     or (unitId and state.learnedGlobalCap[unitId])
                     or nil
                 local cap = gameCap
-                if cfg.SlotLimit[slotNum] then
-                    cap = math.min(cap, cfg.SlotLimit[slotNum])
+                local slotLim = cfg.SlotLimit and (cfg.SlotLimit[slotNum] or cfg.SlotLimit[tostring(slotNum)])
+                if tonumber(slotLim) then
+                    cap = math.min(cap, tonumber(slotLim))
                 end
+                local rawOrder = cfg.SlotOrder and (cfg.SlotOrder[slotNum] or cfg.SlotOrder[tostring(slotNum)])
                 table.insert(result, {
                     slot = slotNum,
-                    order = cfg.SlotOrder[slotNum] or slotNum,
+                    order = tonumber(rawOrder) or slotNum,
                     uuid = uuid,
                     id = unitId,
                     def = def,
@@ -2401,6 +2403,7 @@ function AutoPlace.Step(cfg)
     local firstPlace = nil
     local waitingTeammates = false
     local savingForFarm = false
+    local savingForPlacement = false
     if cfg.AutoPlace ~= false and core.SpawnRF then
         for _, unitEntry in ipairs(equipped) do
             if unitEntry.isFarm and not cfg.PlaceFarms then
@@ -2441,12 +2444,17 @@ function AutoPlace.Step(cfg)
                         if not nextCandidate and cfg.ShowNextPlacement then
                             nextCandidate = { unitEntry = unitEntry, spot = spot }
                         end
+                        savingForPlacement = true
                         if unitEntry.isFarm and cfg.FarmsBeforeAttackers then
                             savingForFarm = true
                             state.lastAction = "Saving for farm: " .. uname
-                            break
+                        else
+                            state.lastAction = string.format("Saving for #%d %s", tonumber(unitEntry.order) or unitEntry.slot, uname)
                         end
-                    elseif (now - lastT) >= cfg.PlaceDelay then
+                        break
+                    elseif (now - lastT) < cfg.PlaceDelay then
+                        break
+                    else
                         local lookVec = Vector3.new(0, 0, -1)
                         if cfg.FaceRoad and spot.roadPos then
                             local dir = Vector3.new(spot.roadPos.X - spot.pos.X, 0, spot.roadPos.Z - spot.pos.Z)
@@ -2532,7 +2540,7 @@ function AutoPlace.Step(cfg)
     updateNextPlacementVisual(cfg, nextCandidate, yen)
     updatePlaceAreaVisual(core, cfg, placed, equipped)
     local didUpgrade = false
-    if not savingForFarm then
+    if not savingForFarm and not savingForPlacement then
         didUpgrade = stepUpgrade(core, cfg, placed, false)
     end
 

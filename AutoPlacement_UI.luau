@@ -180,7 +180,7 @@ local function makeDefaultPlaceCfg()
         UnitGap = 1.97,
         FarmGap = 2.80,
         PlaceFarms = true,
-        FarmsBeforeAttackers = true,
+        FarmsBeforeAttackers = false,
         HybridPreferHill = false,
         FaceRoad = true,
         AutoUpgrade = false,
@@ -3850,6 +3850,23 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
             slot = posIdx,
         }
 
+        local function onReorder()
+            if showCap then
+                placeCfg.UseUpgradeOrder = true
+                if placeCfg.UpgradeFarmsFirst then
+                    placeCfg.UpgradeFarmsFirst = false
+                    showMessage("Upgrade order active (Upgrade Farms First turned off)")
+                end
+            else
+                if placeCfg.FarmsBeforeAttackers then
+                    placeCfg.FarmsBeforeAttackers = false
+                    showMessage("Placement order active (Farms Before Attackers turned off)")
+                end
+            end
+            repaintAll()
+            onConfigCommit()
+        end
+
         addConnection(upBtn.Activated, function()
             if posIdx <= 1 then return end
             local ordered = normalizeOrderMap(orderTbl)
@@ -3857,8 +3874,7 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
             for rIdx, sNum in ipairs(ordered) do
                 orderTbl[sNum] = rIdx
             end
-            repaintAll()
-            onConfigCommit()
+            onReorder()
         end)
         addConnection(downBtn.Activated, function()
             if posIdx >= 6 then return end
@@ -3867,8 +3883,7 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
             for rIdx, sNum in ipairs(ordered) do
                 orderTbl[sNum] = rIdx
             end
-            repaintAll()
-            onConfigCommit()
+            onReorder()
         end)
 
         if showCap and capBtn then

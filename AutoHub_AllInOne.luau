@@ -15955,7 +15955,7 @@ UI.applyXtGradient = function(obj, enabled)
         }, obj)
     end
     grad.Enabled = enabled ~= false
-    if obj:IsA("TextButton") then
+    if obj:IsA("TextButton") or obj:IsA("TextLabel") then
         local lbl = obj:FindFirstChild("XtBtnLabel")
         if not lbl then
             lbl = new("TextLabel", {
@@ -19101,13 +19101,16 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
     local rowViews = {}
     local paintBoard
 
+    local thumbPx = showCap and 36 or 32
+    local rowH = showCap and 56 or 44
+
     for posIdx = 1, 6 do
         local row = new("Frame", {
             Name = "OrderRow" .. posIdx,
             LayoutOrder = posIdx,
             BackgroundColor3 = C.raised,
             BorderSizePixel = 0,
-            Size = UDim2.new(1, 0, 0, 44),
+            Size = UDim2.new(1, 0, 0, rowH),
         }, rowsWrap)
         corner(row, 8)
         stroke(row, posIdx == 1 and C.pink or C.border, 1, posIdx == 1 and 0.45 or 0)
@@ -19115,8 +19118,8 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
         local rankBadge = new("TextLabel", {
             BackgroundColor3 = posIdx == 1 and Color3.new(1, 1, 1) or C.header,
             BorderSizePixel = 0,
-            Position = UDim2.fromOffset(6, 10),
-            Size = UDim2.fromOffset(24, 24),
+            Position = UDim2.fromOffset(6, math.floor((rowH - 22) / 2)),
+            Size = UDim2.fromOffset(22, 22),
             Text = "#" .. tostring(posIdx),
             TextColor3 = posIdx == 1 and Color3.new(1, 1, 1) or C.muted,
             TextSize = 10,
@@ -19134,17 +19137,17 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
             Name = "PortraitHost",
             BackgroundColor3 = C.header,
             BorderSizePixel = 0,
-            Position = UDim2.fromOffset(35, 6),
-            Size = UDim2.fromOffset(32, 32),
+            Position = UDim2.fromOffset(33, math.floor((rowH - thumbPx) / 2)),
+            Size = UDim2.fromOffset(thumbPx, thumbPx),
             ClipsDescendants = true,
             ZIndex = 4,
         }, row)
         corner(iconHost, 6)
 
-        local rightPad = showCap and 156 or 66
-        local unitNameLbl = label(row, "Slot " .. tostring(posIdx), { 73, 5, 1, -(73 + rightPad), 0, 18 }, 12, C.text, BOLD)
+        local nameX = 33 + thumbPx + 7
+        local unitNameLbl = label(row, "Slot " .. tostring(posIdx), { nameX, showCap and 6 or 5, 1, -(nameX + 62), 0, 18 }, 12, C.text, BOLD)
         unitNameLbl.TextTruncate = Enum.TextTruncate.AtEnd
-        local unitMetaLbl = label(row, "Slot " .. tostring(posIdx) .. " · Standby", { 73, 23, 1, -(73 + rightPad), 0, 15 }, 10, C.muted)
+        local unitMetaLbl = label(row, "Slot " .. tostring(posIdx), { nameX, showCap and 30 or 23, 1, -(nameX + (showCap and 126 or 62)), 0, 18 }, 10, C.muted)
         unitMetaLbl.TextTruncate = Enum.TextTruncate.AtEnd
 
         local capBtn, capValLbl, capChevron, capOutline
@@ -19153,28 +19156,30 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
                 Name = "CapBtn",
                 BackgroundColor3 = C.header,
                 BorderSizePixel = 0,
-                Position = UDim2.new(1, -150, 0, 8),
-                Size = UDim2.fromOffset(88, 28),
+                Position = UDim2.new(1, -120, 0, 29),
+                Size = UDim2.fromOffset(114, 22),
                 Text = "",
                 AutoButtonColor = false,
             }, row)
             corner(capBtn, 6)
             capOutline = stroke(capBtn)
             bindControlFeedback(capBtn, capOutline, C.header)
-            capValLbl = label(capBtn, "Max", { 7, 0, 1, -22, 1, 0 }, 10, C.text, BOLD)
+            capValLbl = label(capBtn, "Max", { 8, 0, 1, -22, 1, 0 }, 10, C.text, BOLD)
             capValLbl.TextTruncate = Enum.TextTruncate.AtEnd
             capChevron = createChevron(capBtn, C.muted)
         end
 
+        local btnY = showCap and 5 or 9
+        local btnH = showCap and 21 or 26
         local upBtn = new("TextButton", {
             Name = "Up",
             BackgroundColor3 = C.header,
             BorderSizePixel = 0,
-            Position = UDim2.new(1, -56, 0, 9),
-            Size = UDim2.fromOffset(25, 26),
+            Position = UDim2.new(1, -56, 0, btnY),
+            Size = UDim2.fromOffset(24, btnH),
             Text = "▲",
             TextColor3 = posIdx == 1 and C.dim or C.cyan,
-            TextSize = 10,
+            TextSize = 9,
             Font = BOLD,
             AutoButtonColor = false,
         }, row)
@@ -19186,11 +19191,11 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
             Name = "Down",
             BackgroundColor3 = C.header,
             BorderSizePixel = 0,
-            Position = UDim2.new(1, -28, 0, 9),
-            Size = UDim2.fromOffset(25, 26),
+            Position = UDim2.new(1, -29, 0, btnY),
+            Size = UDim2.fromOffset(24, btnH),
             Text = "▼",
             TextColor3 = posIdx == 6 and C.dim or C.pink,
-            TextSize = 10,
+            TextSize = 9,
             Font = BOLD,
             AutoButtonColor = false,
         }, row)
@@ -19294,7 +19299,7 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
                 for _, ch in ipairs(rv.iconHost:GetChildren()) do
                     if not ch:IsA("UICorner") then ch:Destroy() end
                 end
-                makeUnitPortraitThumb(rv.iconHost, info and info.id or ("slot_" .. tostring(slotNum)), info and info.modelRef or nil, UDim2.fromOffset(0, 0), 32, 5, info and info.name or ("S" .. tostring(slotNum)), info and info.rarity or 3)
+                makeUnitPortraitThumb(rv.iconHost, info and info.id or ("slot_" .. tostring(slotNum)), info and info.modelRef or nil, UDim2.fromOffset(0, 0), thumbPx, 5, info and info.name or ("S" .. tostring(slotNum)), info and info.rarity or 3)
             end
 
             if showCap and rv.capValLbl then
@@ -23377,7 +23382,7 @@ local function selectTab(which)
         end
     end
     if which == 1 or which == 2 or which == 3 or which == 7 or which == 8 or which == 9 then refreshCatalog() end
-    if which == 6 then refreshSlots() end
+    if which == 4 or which == 5 or which == 6 then refreshSlots() end
     if which == 2 and UI.refreshSummerTelemetry then pcall(UI.refreshSummerTelemetry) end
     if which == 3 and UI.refreshEventsTelemetry then pcall(UI.refreshEventsTelemetry) end
     if which == 7 and UI.refreshExtrasTelemetry then pcall(UI.refreshExtrasTelemetry) end
@@ -23804,8 +23809,8 @@ S.bgThread = task.spawn(function()
             nextMain = now + 2.5
             if UI.refreshMainBanner then pcall(UI.refreshMainBanner) end
         end
-        if S.currentTab == 6 and now >= nextSlots then
-            nextSlots = now + 7
+        if (S.currentTab == 4 or S.currentTab == 5 or S.currentTab == 6 or not S.equippedUnits) and now >= nextSlots then
+            nextSlots = now + (S.equippedUnits and 7 or 2.5)
             refreshSlots()
         end
         if S.currentTab == 2 and now >= nextSummer then

@@ -195,6 +195,10 @@ local state = {
     nextUpgradeAt = 0,
     nextWorldBossAt = 0,
     lastRaidBoss = nil,
+    lastRaidDiff = nil,
+    lastRaidFailAt = 0,
+    nextFailScanAt = 0,
+    raidFailDowngrade = {},
     nextAuctionAt = 0,
     nextAuctionMailAt = 0,
     nextWebhookAt = 0,
@@ -322,6 +326,7 @@ local function loadModules()
         Crests   = safeReq(shared, "Crests"),
         Pets     = safeReq(shared, "Pets"),
         UI       = safeReq(client, "UI"),
+        RaidUI   = safeReq(client, "RaidUI"),
         BannerUI = safeReq(client, "BannerUI"),
         TavernUI = safeReq(client, "TavernUI"),
     }
@@ -872,14 +877,66 @@ local function stepBattleSettings(cfg, d)
     end
 end
 
-local function pickRaidDiffIndex(cfg, power)
-    if cfg.RaidDiff == "Normal" then return 1 end
-    if cfg.RaidDiff == "Nightmare" then return 2 end
-    if cfg.RaidDiff == "Abyss" then return 3 end
-    -- Auto pick highest difficulty where TeamPower >= recommended
-    if power >= 135000 then return 3 end
-    if power >= 69000 then return 2 end
-    return 1
+local function isGuiActuallyVisible(inst)
+    local cur = inst
+    while cur and cur ~= game do
+        if cur:IsA("ScreenGui") then
+            if not cur.Enabled then return false end
+            return true
+        elseif cur:IsA("GuiObject") then
+            if not cur.Visible then return false end
+        end
+        cur = cur.Parent
+    end
+    return false
+end
+
+local function detectRaidFailureUi()
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    if not pg then return nil end
+    for _, sg in ipairs(pg:GetChildren()) do
+        if sg:IsA("ScreenGui") and sg.Enabled then
+            for _, desc in ipairs(sg:GetDescendants()) do
+                if desc:IsA("TextLabel") and desc.Visible then
+                    local txt = tostring(desc.Text or ""):upper()
+                    if txt:find("THE RAID FAILED", 1, true) or txt:find("YOUR TEAM FELL", 1, true) then
+                        if isGuiActuallyVisible(desc) then
+                            return txt
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function pickRaidDiffIndex(cfg, power, bossKey)
+    local diffIdx
+    if cfg.RaidDiff == "Normal" then
+        diffIdx = 1
+    elseif cfg.RaidDiff == "Nightmare" then
+        diffIdx = 2
+    elseif cfg.RaidDiff == "Abyss" then
+        diffIdx = 3
+    else
+        -- Solo-safe Auto thresholds (Abyss Gun Devil Rage requires ~200k+ solo)
+        if power >= 200000 then diffIdx = 3
+        elseif power >= 75000 then diffIdx = 2
+        else diffIdx = 1 end
+    end
+
+    -- Apply automatic downgrade cap if this boss recently failed (until +15% power or 15 min)
+    local bKey = bossKey or cfg.RaidBoss or "raid_gun"
+    local cap = state.raidFailDowngrade and state.raidFailDowngrade[bKey]
+    if type(cap) == "table" and (cfg.RaidDiff == "Auto" or cfg.KaiTunMode) then
+        if power >= (cap.untilPower or 1e12) or os.clock() >= (cap.untilTime or 0) then
+            state.raidFailDowngrade[bKey] = nil
+        else
+            diffIdx = math.min(diffIdx, cap.maxDiff or 1)
+        end
+    end
+    return diffIdx
 end
 
 local function stepFarmMode(cfg, d)
@@ -909,32 +966,100 @@ local function stepFarmMode(cfg, d)
         end
     end
 
+    -- Read live raid party state from RaidUI (exact boss & difficulty even if raid started before script loaded)
+    local liveInRaid = false
+    local liveParty = nil
+    if m.RaidUI then
+        if type(m.RaidUI.InRaid) == "function" then
+            local okIn, resIn = safeCallGame(m.RaidUI.InRaid)
+            if okIn then liveInRaid = resIn == true end
+        end
+        if type(m.RaidUI.Party) == "function" then
+            local okP, resP = safeCallGame(m.RaidUI.Party)
+            if okP and type(resP) == "table" then liveParty = resP end
+        end
+    end
+    local liveBoss = liveParty and liveParty.boss or nil
+    local liveDiff = liveParty and tonumber(liveParty.diff) or nil
+
+    -- Detect "YOUR TEAM FELL!" / "THE RAID FAILED..." popup in Raid mode and auto-downgrade difficulty immediately
+    if effectiveMode == "Raid" and os.clock() >= (state.nextFailScanAt or 0) then
+        state.nextFailScanAt = os.clock() + 2.0
+        if (os.clock() - (state.lastRaidFailAt or 0)) >= 18.0 then
+            local failTxt = detectRaidFailureUi()
+            if failTxt then
+                state.lastRaidFailAt = os.clock()
+                local bossKey = liveBoss or cfg.RaidBoss or "raid_gun"
+                local curDiff = liveDiff or state.lastRaidDiff or pickRaidDiffIndex(cfg, power, bossKey)
+                local nextDiff = math.max(1, curDiff - 1)
+                local diffNames = { "Normal", "Nightmare", "Abyss" }
+                if curDiff > 1 and (cfg.RaidDiff == "Auto" or cfg.KaiTunMode) then
+                    state.raidFailDowngrade[bossKey] = {
+                        maxDiff = nextDiff,
+                        untilPower = math.floor(power * 1.15),
+                        untilTime = os.clock() + 900,
+                    }
+                    flashAction(string.format("Raid Failed (%s) -> Dropped to %s!", diffNames[curDiff] or "?", diffNames[nextDiff] or "Normal"), "farm", 4.5)
+                    pushLog(string.format("Raid failed on %s (%s) @ %s Power -> downgraded to %s for 15m or until %s Power",
+                        bossKey, diffNames[curDiff] or "?", formatShort(power), diffNames[nextDiff] or "Normal", formatShort(math.floor(power * 1.15))))
+                else
+                    flashAction("Raid Failed -> Leaving & restarting cleanly...", "farm", 3.5)
+                end
+                invokeRF("Raid", "back")
+                task.wait(0.2)
+                invokeRF("Raid", "leave")
+                task.wait(0.45)
+                state.lastRaidBoss = nil
+                state.lastRaidDiff = nil
+                state.nextFarmAt = 0
+            end
+        end
+    end
+
     if os.clock() < state.nextFarmAt then return false end
 
     if effectiveMode == "Raid" then
         if d.raidAuto ~= true then
             fireRE("Setting", "raidAuto", true)
         end
-        local diffIdx = pickRaidDiffIndex(cfg, power)
-        local diffName = ({ "Normal", "Nightmare", "Abyss" })[diffIdx] or "Normal"
         local bossKey = cfg.RaidBoss or "raid_gun"
+        local diffIdx = pickRaidDiffIndex(cfg, power, bossKey)
+        local diffName = ({ "Normal", "Nightmare", "Abyss" })[diffIdx] or "Normal"
         state.nextFarmAt = os.clock() + 8.0
-        -- If target raid boss changed (e.g. Gun Devil <-> Twin Devils for medals), leave current raid first
-        if state.lastRaidBoss ~= nil and state.lastRaidBoss ~= bossKey then
+        local liveMismatch = (liveInRaid or liveParty ~= nil) and (
+            (liveBoss ~= nil and liveBoss ~= bossKey)
+            or (liveDiff ~= nil and liveDiff ~= diffIdx)
+        )
+        local targetChanged = liveMismatch
+            or (state.lastRaidBoss ~= nil and state.lastRaidBoss ~= bossKey)
+            or (state.lastRaidDiff ~= nil and state.lastRaidDiff ~= diffIdx)
+        -- If already inside the exact desired boss & difficulty, do not disturb it
+        if liveInRaid and liveBoss == bossKey and liveDiff == diffIdx then
+            state.lastRaidBoss = bossKey
+            state.lastRaidDiff = diffIdx
+            return false
+        end
+        -- If target raid boss or difficulty changed (e.g. Gun Devil <-> Twin Devils, or Abyss -> Nightmare), leave current raid first
+        if targetChanged then
+            invokeRF("Raid", "back")
+            task.wait(0.2)
             invokeRF("Raid", "leave")
-            task.wait(0.4)
+            task.wait(0.45)
         end
         local okC, resC = invokeRF("Raid", "create", diffIdx, bossKey)
-        if not (okC and type(resC) == "table" and resC.ok) and state.lastRaidBoss ~= bossKey then
+        if not (okC and type(resC) == "table" and resC.ok) and (state.lastRaidBoss ~= bossKey or state.lastRaidDiff ~= diffIdx) then
             local msgLow = (type(resC) == "table" and type(resC.msg) == "string") and resC.msg:lower() or ""
             if msgLow:find("already", 1, true) or msgLow:find("raid", 1, true) or msgLow:find("active", 1, true) or msgLow:find("party", 1, true) then
+                invokeRF("Raid", "back")
+                task.wait(0.2)
                 invokeRF("Raid", "leave")
-                task.wait(0.4)
+                task.wait(0.45)
                 okC, resC = invokeRF("Raid", "create", diffIdx, bossKey)
             end
         end
         if okC and type(resC) == "table" and resC.ok then
             state.lastRaidBoss = bossKey
+            state.lastRaidDiff = diffIdx
             task.wait(0.25)
             invokeRF("Raid", "start")
             flashAction(string.format("Started Solo Raid: %s (%s)", bossKey, diffName), "farm", 2.5)
@@ -2016,7 +2141,7 @@ local function resolveKaiTunConfig(baseCfg, d)
         hasVip = hasVip,
         hasGemDuo = hasGemDuo,
         hasCloverDuo = hasCloverDuo,
-        abyssReady = power >= 135000,
+        abyssReady = power >= 200000,
     }
 
     -- Always-on Core Automation Backbone
@@ -2183,8 +2308,8 @@ local function resolveKaiTunConfig(baseCfg, d)
                     or "ฟาร์ม Raid บอสปืน + ดัก Rimuru/Shizu & Asta/Yuno")
         end
 
-    elseif power < 135000 or not hasGemDuo then
-        -- STAGE 4: Late-Mid Engine Builder (Push Power -> 135k Abyss Gun Devil + Asta/Yuno Medals)
+    elseif power < 200000 or not hasGemDuo then
+        -- STAGE 4: Late-Mid Engine Builder (Push Power -> 200k Solo Abyss Gun Devil + Asta/Yuno Medals)
         stage = 4
         stageName = "กลาง-เลท (ปั้นคู่เมต้า & ดันพลังสู่ Abyss)"
         eff.FarmMode = "Raid"
@@ -2205,23 +2330,23 @@ local function resolveKaiTunConfig(baseCfg, d)
             eff.AuctionKeepGems = 300000
             stageDetail = needCloverMedal
                 and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno + ประมูล Skip Summon"
-                or string.format("Raid บอสปืน (%s/135k Power) + ตีบวกเกียร์ + ประมูล Skip Summon", formatShort(power))
+                or string.format("Raid บอสปืน (%s/200k Power) + ตีบวกเกียร์ + ประมูล Skip Summon", formatShort(power))
         else
             eff.AutoAuctionSniper = false
             stageDetail = needCloverMedal
                 and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno"
                 or (pullTarget == "clover"
-                    and string.format("Raid บอสปืน (%s/135k Power) + สุ่มคู่ Asta/Yuno", formatShort(power))
-                    or string.format("Raid บอสปืน (%s/135k Power) + ดัก Rimuru/Shizu/Tank S", formatShort(power)))
+                    and string.format("Raid บอสปืน (%s/200k Power) + สุ่มคู่ Asta/Yuno", formatShort(power))
+                    or string.format("Raid บอสปืน (%s/200k Power) + ดัก Rimuru/Shizu/Tank S", formatShort(power)))
         end
 
     else
-        -- STAGE 5: Endgame Scaling (Abyss Gun Devil + Endgame Secrets, Asta/Yuno & Tier-S Pets)
+        -- STAGE 5: Endgame Scaling (Abyss/Auto Gun Devil + Endgame Secrets, Asta/Yuno & Tier-S Pets)
         stage = 5
         stageName = "เลทเกม (Abyss Gun Devil + ล่า Secret/Pet)"
         eff.FarmMode = "Raid"
         eff.RaidBoss = needCloverMedal and "rb_twin" or "raid_gun"
-        eff.RaidDiff = needCloverMedal and "Normal" or "Abyss"
+        eff.RaidDiff = needCloverMedal and "Normal" or "Auto"
         eff.AutoWorldBoss = true
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = true

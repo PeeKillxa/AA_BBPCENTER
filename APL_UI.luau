@@ -1869,15 +1869,17 @@ do
     local p = tabPages[5]
     local colL, colR = makeColumns(p)
 
-    local gAh = makeGroup(colL, "Buy-Now Sniper (Lv.50+)", C.gold, "⚖")
-    makeToggle(gAh, "Enable Auction Sniper", "สแกนตลาดประมูล (ต้อง Lv.50+) เจอราคา <= Max กดซื้อทันที",
+    local gAh = makeGroup(colL, "Buy-Now & Auto-Bid Sniper (Lv.50+)", C.gold, "⚖")
+    makeToggle(gAh, "Enable Auction Sniper", "สแกนตลาดประมูล (Lv.50+) เจอ Buy-Now หรือ Bid ที่คุ้มจะกดให้อัตโนมัติ",
         function() return cfg.AutoAuctionSniper end, function(v) cfg.AutoAuctionSniper = v; commitConfig("Auction Sniper") end, C.gold)
-    makeToggle(gAh, "Dry-Run Mode (ซ้อมดูราคา · ไม่เสียเพชร)", "สแกนส่องราคาตลาดอย่างเดียว ไม่กดซื้อจริง",
+    makeToggle(gAh, "Auto-Bid (ประมูลแข่งอัตโนมัติ)", "ถ้าไม่มี Buy-Now ถูก จะบิดรายการใกล้หมดเวลาทีละ 1 รายการ (ไม่บิดซ้อน)",
+        function() return cfg.AuctionAllowBid ~= false end, function(v) cfg.AuctionAllowBid = v; commitConfig("Auto-Bid") end, C.pink)
+    makeToggle(gAh, "Dry-Run Mode (ซ้อมดูราคา · ไม่เสียเพชร)", "สแกนส่องราคาตลาดอย่างเดียว ไม่กดซื้อ/บิดจริง",
         function() return cfg.AuctionDryRun end, function(v) cfg.AuctionDryRun = v; commitConfig("Auction DryRun") end, C.cyan)
     local qBox = makeInputRow(gAh, "Search Query", "3x Speed", function() return cfg.AuctionQuery end, function(s)
         cfg.AuctionQuery = s; commitConfig("Auction Query: " .. s)
     end, false)
-    local pBox = makeInputRow(gAh, "Max Buy-Now Price", "2000000", function() return cfg.AuctionMaxPrice end, function(n)
+    local pBox = makeInputRow(gAh, "Max Price (Buy-Now / Bid)", "8000000", function() return cfg.AuctionMaxPrice end, function(n)
         cfg.AuctionMaxPrice = math.max(0, math.floor(n)); commitConfig("Max Price: " .. fmtShort(cfg.AuctionMaxPrice))
     end, true)
     makeInputRow(gAh, "Keep Minimum Gems", "100000", function() return cfg.AuctionKeepGems end, function(n)
@@ -2146,12 +2148,16 @@ refreshUI = function()
         if snap.level < 50 then
             ahResultsLbl.Text = string.format("Auction House unlocks at Level 50 (Current: Lv.%d)", snap.level)
         elseif #snap.lastAuctionMatches == 0 then
-            ahResultsLbl.Text = "No Buy-Now listings matched query '" .. tostring(cfg.AuctionQuery) .. "' yet..."
+            ahResultsLbl.Text = "No listings matched query '" .. tostring(cfg.AuctionQuery) .. "' yet..."
         else
             local lines = {}
             for i = 1, math.min(6, #snap.lastAuctionMatches) do
                 local m = snap.lastAuctionMatches[i]
-                table.insert(lines, string.format("#%d  %s  —  💎 %s  (by %s)", i, m.name, fmtCommas(m.bo), m.seller))
+                local bidStr = (m.nextBid and m.nextBid > 0) and ("Bid " .. fmtShort(m.nextBid)) or ""
+                local boStr = (m.bo and m.bo > 0) and (" · BN " .. fmtShort(m.bo)) or ""
+                local topTag = m.top and " [YOU]" or ""
+                local minsLeft = math.max(0, math.floor((tonumber(m.leftSec) or 0) / 60))
+                table.insert(lines, string.format("#%d %s — %s%s (%dm)%s", i, m.name, bidStr, boStr, minsLeft, topTag))
             end
             ahResultsLbl.Text = table.concat(lines, "\n")
         end

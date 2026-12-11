@@ -690,15 +690,15 @@ APL.RAID_BOSS_LIST = {
 }
 
 APL.AUCTION_PRESETS = {
-    { query = "3x Speed",         label = "3x Battle Speed Pass",  defaultMax = 2200000 },
-    { query = "VIP",              label = "VIP (+25% Gems) Pass",  defaultMax = 2500000 },
-    { query = "Skip Summon",      label = "Skip Summon Pass",      defaultMax = 1500000 },
-    { query = "Final Moon Fang",  label = "Final Moon Fang (S)",   defaultMax = 3500000 },
-    { query = "Number One Hero",  label = "Number One Hero (S)",   defaultMax = 4500000 },
-    { query = "Crimson Lioness",  label = "Crimson Lioness (A)",   defaultMax = 2800000 },
-    { query = "Gun Devil's Maw",  label = "Gun Devil's Maw (S)",   defaultMax = 3000000 },
-    { query = "Ten-Tails",        label = "Ten-Tails Pet (S)",     defaultMax = 3500000 },
-    { query = "Wish Dragon",      label = "Wish Dragon Pet (S)",   defaultMax = 4500000 },
+    { query = "3x Speed",         label = "3x Battle Speed Pass",  defaultMax = 8000000 },
+    { query = "VIP",              label = "VIP (+25% Gems) Pass",  defaultMax = 9000000 },
+    { query = "Skip Summon",      label = "Skip Summon Pass",      defaultMax = 5000000 },
+    { query = "Final Moon Fang",  label = "Final Moon Fang (S)",   defaultMax = 4500000 },
+    { query = "Number One Hero",  label = "Number One Hero (S)",   defaultMax = 5500000 },
+    { query = "Crimson Lioness",  label = "Crimson Lioness (A)",   defaultMax = 3500000 },
+    { query = "Gun Devil's Maw",  label = "Gun Devil's Maw (S)",   defaultMax = 4000000 },
+    { query = "Ten-Tails",        label = "Ten-Tails Pet (S)",     defaultMax = 4500000 },
+    { query = "Wish Dragon",      label = "Wish Dragon Pet (S)",   defaultMax = 6000000 },
 }
 
 local DEFAULT_CONFIG = {
@@ -761,8 +761,9 @@ local DEFAULT_CONFIG = {
 
     -- 6. Auction House Sniper (Lv.50+)
     AutoAuctionSniper = false,
+    AuctionAllowBid = true,
     AuctionQuery = "3x Speed",
-    AuctionMaxPrice = 2000000,
+    AuctionMaxPrice = 8000000,
     AuctionKeepGems = 100000,
     AuctionScanInterval = 8,
     AuctionDryRun = false,
@@ -2288,7 +2289,7 @@ local function stepAuction(cfg, d)
 
     -- 1. Auto Claim Auction Mail (refunded gems & won items)
     if cfg.AutoClaimAuctionMail and os.clock() >= state.nextAuctionMailAt then
-        state.nextAuctionMailAt = os.clock() + 30.0
+        state.nextAuctionMailAt = os.clock() + (cfg.AutoAuctionSniper and 12.0 or 30.0)
         local okM, resM = invokeRF("Auction", "claim", "all")
         if okM and type(resM) == "table" and resM.ok and ((tonumber(resM.n) or 0) > 0 or (tonumber(resM.gems) or 0) > 0) then
             flashAction(string.format("Claimed Auction Mail (+%s Gems)", formatShort(resM.gems or 0)), "claim", 2.8)
@@ -2299,7 +2300,7 @@ local function stepAuction(cfg, d)
         end
     end
 
-    -- 2. Auction House Buy-Now Sniper
+    -- 2. Auction House Buy-Now & Auto-Bid Sniper
     if not cfg.AutoAuctionSniper or os.clock() < state.nextAuctionAt then return false end
     state.nextAuctionAt = os.clock() + math.max(5, tonumber(cfg.AuctionScanInterval) or 8)
 
@@ -2309,34 +2310,93 @@ local function stepAuction(cfg, d)
     if maxPrice <= 0 then return false end
     local gems = tonumber(d.gems) or 0
     local keepGems = tonumber(cfg.AuctionKeepGems) or 0
+    local allowBid = cfg.AuctionAllowBid ~= false
 
     local m = loadModules()
-    local okB, resB = invokeRF("Auction", "browse", {
-        cat = "all",
-        sort = "low",
-        page = 1,
-        q = query,
-        buy = true,
-    })
-    if not okB or type(resB) ~= "table" or not resB.ok or type(resB.list) ~= "table" then
-        return false
+    local holdMap = (type(d.ah) == "table" and type(d.ah.hold) == "table") and d.ah.hold or {}
+    local myName = LocalPlayer and LocalPlayer.Name or ""
+
+    -- Scan ending-soon first (catches both Buy-Now and soonest-closing bids), then also low-price if needed
+    local combined = {}
+    local seenId = {}
+    local function collectBrowse(sortMode, buyOnly)
+        local okB, resB = invokeRF("Auction", "browse", {
+            cat = "all",
+            sort = sortMode,
+            page = 1,
+            q = query,
+            buy = buyOnly == true,
+        })
+        if okB and type(resB) == "table" and resB.ok and type(resB.list) == "table" then
+            for _, it in ipairs(resB.list) do
+                if type(it) == "table" and it.id and not seenId[it.id] then
+                    seenId[it.id] = true
+                    table.insert(combined, it)
+                end
+            end
+        end
+    end
+
+    collectBrowse("end", not allowBid)
+    local hasAffordableInEnd = false
+    for _, it in ipairs(combined) do
+        local bo = tonumber(it.bo) or 0
+        local nxt = tonumber(it.next) or tonumber(it.sp) or 0
+        if (bo > 0 and bo <= maxPrice) or (allowBid and nxt > 0 and nxt <= maxPrice) then
+            hasAffordableInEnd = true
+            break
+        end
+    end
+    if not hasAffordableInEnd then
+        collectBrowse("low", not allowBid)
     end
 
     local matches = {}
-    for _, item in ipairs(resB.list) do
+    local alreadyLeading = (next(holdMap) ~= nil)
+    local bestBid = nil
+    local nowSec = serverNow()
+
+    for _, item in ipairs(combined) do
         local bo = tonumber(item.bo) or 0
+        local cur = tonumber(item.cur) or 0
+        local nextBid = tonumber(item.next) or tonumber(item.sp) or 0
+        local endTs = tonumber(item.e) or 0
+        local refNow = tonumber(item.now) or nowSec
+        local leftSec = math.max(0, endTs - refNow)
+        local isTop = (item.top == true) or (myName ~= "" and tostring(item.bn or "") == myName) or (holdMap[item.id] ~= nil)
+        if isTop then alreadyLeading = true end
+
         local itemName = query
         if m.Auction and type(m.Auction.Name) == "function" and type(item.g) == "table" then
             local okNm, nm = safeCallGame(m.Auction.Name, item.g)
             if okNm and nm ~= nil then itemName = tostring(nm) end
         end
-        table.insert(matches, { id = item.id, name = itemName, bo = bo, seller = tostring(item.n or "?") })
 
-        if bo > 0 and bo <= maxPrice and not item.mine and not state.snipedListings[item.id] then
-            if (gems - bo) >= keepGems then
+        table.insert(matches, {
+            id = item.id,
+            name = itemName,
+            bo = bo,
+            cur = cur,
+            nextBid = nextBid,
+            leftSec = leftSec,
+            top = isTop,
+            seller = tostring(item.n or "?"),
+        })
+
+        local heldOnThis = type(holdMap[item.id]) == "table" and (tonumber(holdMap[item.id].p) or 0) or 0
+        local canBuyNow = bo > 0 and bo <= maxPrice and not item.mine and leftSec > 0
+        if canBuyNow and m.Auction and type(m.Auction.CanBuyNow) == "function" then
+            local okC, resC = safeCallGame(m.Auction.CanBuyNow, item)
+            if okC and resC == false then canBuyNow = false end
+        end
+
+        -- Priority 1: Instant Buy-Now if within maxPrice
+        if canBuyNow and not state.snipedListings[item.id] then
+            local extraCost = math.max(0, bo - heldOnThis)
+            if (gems - extraCost) >= keepGems then
                 state.snipedListings[item.id] = true
                 if cfg.AuctionDryRun then
-                    flashAction(string.format("[DryRun] Snipe Hit: %s @ %s Gems", itemName, formatShort(bo)), "snipe", 3.5)
+                    flashAction(string.format("[DryRun] Buy-Now Hit: %s @ %s Gems", itemName, formatShort(bo)), "snipe", 3.5)
                 else
                     local okBuy, resBuy = invokeRF("Auction", "buynow", item.id, bo)
                     if okBuy and type(resBuy) == "table" and resBuy.ok then
@@ -2352,13 +2412,57 @@ local function stepAuction(cfg, d)
                             )
                         end
                         state.nextAuctionMailAt = os.clock() + 1.5
+                        state.lastAuctionMatches = matches
                         return true
                     end
                 end
             end
         end
+
+        -- Priority 2: Evaluate Auto-Bid candidate (soonest-ending affordable auction)
+        if allowBid and not item.mine and not isTop and leftSec > 0 and nextBid > 0 and nextBid <= maxPrice then
+            local extraBid = math.max(0, nextBid - heldOnThis)
+            local bidValid = (gems - extraBid) >= keepGems
+            if bidValid and m.Auction and type(m.Auction.BidOk) == "function" then
+                local okV, resV = safeCallGame(m.Auction.BidOk, { cur = item.cur, sp = item.sp }, nextBid)
+                if okV and resV == false then bidValid = false end
+            end
+            if bidValid then
+                if not bestBid or leftSec < bestBid.leftSec or (leftSec == bestBid.leftSec and nextBid < bestBid.nextBid) then
+                    bestBid = {
+                        id = item.id,
+                        name = itemName,
+                        nextBid = nextBid,
+                        leftSec = leftSec,
+                        seller = tostring(item.n or "?"),
+                    }
+                end
+            end
+        end
     end
+
     state.lastAuctionMatches = matches
+
+    if allowBid and bestBid and not alreadyLeading then
+        if cfg.AuctionDryRun then
+            flashAction(string.format("[DryRun] Would BID %s @ %s Gems (%ds left)", bestBid.name, formatShort(bestBid.nextBid), math.floor(bestBid.leftSec)), "snipe", 3.5)
+        else
+            local okBid, resBid = invokeRF("Auction", "bid", bestBid.id, bestBid.nextBid)
+            if okBid and type(resBid) == "table" and resBid.ok then
+                flashAction(string.format("BID %s @ %s Gems (%dm left)!", bestBid.name, formatShort(bestBid.nextBid), math.floor(bestBid.leftSec / 60)), "snipe", 4.0)
+                if cfg.WebhookEnabled and cfg.WebhookNotifySnipe then
+                    task.spawn(APL.SendWebhook,
+                        "Auction Bid Placed: " .. bestBid.name,
+                        string.format("Placed top bid on **%s** for **%s Gems** (Ends in %dm)", bestBid.name, formatCommas(bestBid.nextBid), math.floor(bestBid.leftSec / 60)),
+                        0xFBCD74
+                    )
+                end
+                state.nextAuctionMailAt = os.clock() + 10.0
+                return true
+            end
+        end
+    end
+
     return false
 end
 
@@ -2642,17 +2746,18 @@ local function resolveKaiTunConfig(baseCfg, d)
 
         if lvl >= 50 and baseCfg.KaiTunAutoBuyAuction ~= false and not has3x then
             eff.AutoAuctionSniper = true
+            eff.AuctionAllowBid = true
             eff.AuctionQuery = "3x Speed"
-            eff.AuctionMaxPrice = 2200000
+            eff.AuctionMaxPrice = 8000000
             eff.AuctionKeepGems = 50000
-            stageDetail = string.format("Infinite Lv.%d/55 + ดักคู่เมต้า%s + สไนป์ 3x Speed", lvl, pullTarget == "clover" and " (Asta/Yuno)" or " (Rimuru/Shizu)")
+            stageDetail = string.format("Infinite Lv.%d/55 + ดักคู่เมต้า%s + ประมูล/สไนป์ 3x Speed", lvl, pullTarget == "clover" and " (Asta/Yuno)" or " (Rimuru/Shizu)")
         else
             eff.AutoAuctionSniper = false
             stageDetail = string.format("ไต่ Infinite ปั๊ม Lv.%d/55%s", lvl, pullTarget == "clover" and " + สุ่มคู่ Asta/Yuno" or " (ปลดโค้ดใหญ่ + อาหาร 5h)")
         end
 
     elseif (not has3x) or (not hasVip) then
-        -- STAGE 3: Mid-Game Pass Hunt (Gun Devil Raid + Snipe 3x Speed & VIP)
+        -- STAGE 3: Mid-Game Pass Hunt (Gun Devil Raid + Auto-Bid/Snipe 3x Speed & VIP)
         stage = 3
         stageName = "กลางเกม (ล่าพาส 3x Speed + VIP)"
         eff.FarmMode = "Raid"
@@ -2664,18 +2769,19 @@ local function resolveKaiTunConfig(baseCfg, d)
 
         if baseCfg.KaiTunAutoBuyAuction ~= false then
             eff.AutoAuctionSniper = true
+            eff.AuctionAllowBid = true
             eff.AuctionKeepGems = 50000
             if not has3x then
                 eff.AuctionQuery = "3x Speed"
-                eff.AuctionMaxPrice = 2200000
-                stageDetail = "ฟาร์ม Raid บอสปืน + ออมเพชรสไนป์ 3x Speed (<=2.2M)"
+                eff.AuctionMaxPrice = 8000000
+                stageDetail = "ฟาร์ม Raid บอสปืน + ประมูล/สไนป์ 3x Speed (<=8M)"
             else
                 eff.AuctionQuery = "VIP"
-                eff.AuctionMaxPrice = 2500000
-                stageDetail = "มี 3x แล้ว! ฟาร์ม Raid บอสปืน + สไนป์ VIP +25% Gems (<=2.5M)"
+                eff.AuctionMaxPrice = 9000000
+                stageDetail = "มี 3x แล้ว! ฟาร์ม Raid บอสปืน + ประมูล/สไนป์ VIP +25% Gems (<=9M)"
             end
             -- Protect gem bank until passes are bought (only pull Rimuru/Shizu or Asta/Yuno above pass reserve)
-            applyKaiTunSummon({ tempest = true, flamemask = true }, 2350000, true)
+            applyKaiTunSummon({ tempest = true, flamemask = true }, 8500000, true)
         else
             eff.AutoAuctionSniper = false
             local pullTarget = applyKaiTunSummon({ tempest = true, flamemask = true }, 100000, true)
@@ -2700,12 +2806,13 @@ local function resolveKaiTunConfig(baseCfg, d)
 
         if baseCfg.KaiTunAutoBuyAuction ~= false and not hasSkip then
             eff.AutoAuctionSniper = true
+            eff.AuctionAllowBid = true
             eff.AuctionQuery = "Skip Summon"
-            eff.AuctionMaxPrice = 1500000
+            eff.AuctionMaxPrice = 5000000
             eff.AuctionKeepGems = 300000
             stageDetail = needCloverMedal
-                and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno + สไนป์ Skip Summon"
-                or string.format("Raid บอสปืน (%s/135k Power) + ตีบวกเกียร์ + สไนป์ Skip Summon", formatShort(power))
+                and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno + ประมูล Skip Summon"
+                or string.format("Raid บอสปืน (%s/135k Power) + ตีบวกเกียร์ + ประมูล Skip Summon", formatShort(power))
         else
             eff.AutoAuctionSniper = false
             stageDetail = needCloverMedal
@@ -2732,6 +2839,7 @@ local function resolveKaiTunConfig(baseCfg, d)
         if baseCfg.KaiTunAutoBuyAuction ~= false then
             local target = pickAuctionEndgameTarget()
             eff.AutoAuctionSniper = true
+            eff.AuctionAllowBid = true
             eff.AuctionQuery = target.query
             eff.AuctionMaxPrice = target.max
             eff.AuctionKeepGems = 500000
@@ -4800,15 +4908,17 @@ do
     local p = tabPages[5]
     local colL, colR = makeColumns(p)
 
-    local gAh = makeGroup(colL, "Buy-Now Sniper (Lv.50+)", C.gold, "⚖")
-    makeToggle(gAh, "Enable Auction Sniper", "สแกนตลาดประมูล (ต้อง Lv.50+) เจอราคา <= Max กดซื้อทันที",
+    local gAh = makeGroup(colL, "Buy-Now & Auto-Bid Sniper (Lv.50+)", C.gold, "⚖")
+    makeToggle(gAh, "Enable Auction Sniper", "สแกนตลาดประมูล (Lv.50+) เจอ Buy-Now หรือ Bid ที่คุ้มจะกดให้อัตโนมัติ",
         function() return cfg.AutoAuctionSniper end, function(v) cfg.AutoAuctionSniper = v; commitConfig("Auction Sniper") end, C.gold)
-    makeToggle(gAh, "Dry-Run Mode (ซ้อมดูราคา · ไม่เสียเพชร)", "สแกนส่องราคาตลาดอย่างเดียว ไม่กดซื้อจริง",
+    makeToggle(gAh, "Auto-Bid (ประมูลแข่งอัตโนมัติ)", "ถ้าไม่มี Buy-Now ถูก จะบิดรายการใกล้หมดเวลาทีละ 1 รายการ (ไม่บิดซ้อน)",
+        function() return cfg.AuctionAllowBid ~= false end, function(v) cfg.AuctionAllowBid = v; commitConfig("Auto-Bid") end, C.pink)
+    makeToggle(gAh, "Dry-Run Mode (ซ้อมดูราคา · ไม่เสียเพชร)", "สแกนส่องราคาตลาดอย่างเดียว ไม่กดซื้อ/บิดจริง",
         function() return cfg.AuctionDryRun end, function(v) cfg.AuctionDryRun = v; commitConfig("Auction DryRun") end, C.cyan)
     local qBox = makeInputRow(gAh, "Search Query", "3x Speed", function() return cfg.AuctionQuery end, function(s)
         cfg.AuctionQuery = s; commitConfig("Auction Query: " .. s)
     end, false)
-    local pBox = makeInputRow(gAh, "Max Buy-Now Price", "2000000", function() return cfg.AuctionMaxPrice end, function(n)
+    local pBox = makeInputRow(gAh, "Max Price (Buy-Now / Bid)", "8000000", function() return cfg.AuctionMaxPrice end, function(n)
         cfg.AuctionMaxPrice = math.max(0, math.floor(n)); commitConfig("Max Price: " .. fmtShort(cfg.AuctionMaxPrice))
     end, true)
     makeInputRow(gAh, "Keep Minimum Gems", "100000", function() return cfg.AuctionKeepGems end, function(n)
@@ -5077,12 +5187,16 @@ refreshUI = function()
         if snap.level < 50 then
             ahResultsLbl.Text = string.format("Auction House unlocks at Level 50 (Current: Lv.%d)", snap.level)
         elseif #snap.lastAuctionMatches == 0 then
-            ahResultsLbl.Text = "No Buy-Now listings matched query '" .. tostring(cfg.AuctionQuery) .. "' yet..."
+            ahResultsLbl.Text = "No listings matched query '" .. tostring(cfg.AuctionQuery) .. "' yet..."
         else
             local lines = {}
             for i = 1, math.min(6, #snap.lastAuctionMatches) do
                 local m = snap.lastAuctionMatches[i]
-                table.insert(lines, string.format("#%d  %s  —  💎 %s  (by %s)", i, m.name, fmtCommas(m.bo), m.seller))
+                local bidStr = (m.nextBid and m.nextBid > 0) and ("Bid " .. fmtShort(m.nextBid)) or ""
+                local boStr = (m.bo and m.bo > 0) and (" · BN " .. fmtShort(m.bo)) or ""
+                local topTag = m.top and " [YOU]" or ""
+                local minsLeft = math.max(0, math.floor((tonumber(m.leftSec) or 0) / 60))
+                table.insert(lines, string.format("#%d %s — %s%s (%dm)%s", i, m.name, bidStr, boStr, minsLeft, topTag))
             end
             ahResultsLbl.Text = table.concat(lines, "\n")
         end

@@ -93,6 +93,8 @@ local state = {
     matchInitialLives = nil,
     matchFinAt = nil,
     shopContinueTries = 0,
+    deadTries = 0,
+    enterTries = 0,
 }
 
 local function deepCopy(v)
@@ -554,6 +556,8 @@ local function stepDungeon(cfg, remotes)
             end
             state.matchFinAt = nil
             state.shopContinueTries = 0
+            state.deadTries = 0
+            state.enterTries = 0
             return
         end
     else
@@ -561,6 +565,7 @@ local function stepDungeon(cfg, remotes)
         state.matchDungeonDepth = nil
         state.matchInitialLives = nil
         state.matchFinAt = nil
+        state.enterTries = 0
     end
 
     if os.clock() < state.nextDungeonAt then return end
@@ -609,13 +614,40 @@ local function stepDungeon(cfg, remotes)
         end
     end
 
-    -- 1. Handle You Died screen
-    if isDead then
-        state.status = "Dungeon Continue (Died)"
-        if not cfg.DryRun then
-            invokeRemote(remotes.DungeonContinueDeath)
+    -- 1. Handle You Died screen (all 5 lives lost)
+    if isDead or (type(dData) == "table" and type(dData.selected_next) == "table" and tonumber(dData.selected_next.lives) == 0) then
+        state.deadTries = (state.deadTries or 0) + 1
+        if not inLobby then
+            -- Match servers ignore dungeon_continue_death; try once then return to Lobby to reset cleanly back to Depth 1
+            if state.deadTries == 1 then
+                state.status = "Dungeon Died -> Continue"
+                if not cfg.DryRun then
+                    invokeRemote(remotes.DungeonContinueDeath)
+                end
+            else
+                state.status = "Dungeon Died -> Lobby (Reset Depth 1)"
+                if not cfg.DryRun then
+                    invokeRemote(remotes.BackToLobby)
+                    state.nextDungeonAt = os.clock() + 5.0
+                end
+            end
+        else
+            if state.deadTries <= 3 then
+                state.status = "Dungeon Continue (Died -> Reset)"
+                if not cfg.DryRun then
+                    invokeRemote(remotes.DungeonContinueDeath)
+                end
+            else
+                state.status = "Dungeon Reset (Quit fallback)"
+                if not cfg.DryRun then
+                    invokeRemote(remotes.DungeonQuit)
+                    state.deadTries = 0
+                end
+            end
         end
         return
+    else
+        state.deadTries = 0
     end
 
     -- 2. Handle intermediate Shop / Open Treasure Chests / Shrine screens (dData.current_shops[1])
@@ -728,20 +760,34 @@ local function stepDungeon(cfg, remotes)
         return
     end
 
-    -- 4. If a room is already locked in via selected_next (e.g. retrying after a defeat), re-enter it or stop on loss limit
+    -- 4. If a room is already locked in via selected_next (e.g. retrying after a defeat, 1..4 lives left), re-enter it or stop on loss limit
     if type(dData.selected_next) == "table" and dData.selected_next.choice_str then
         local livesLeft = tonumber(dData.selected_next.lives) or 5
         local losses = math.max(0, 5 - livesLeft)
         local stopLim = tonumber(cfg.StopAfterLosses) or 0
         if stopLim > 0 and losses >= stopLim then
             state.status = string.format("Dungeon Stopped (%d/%d losses)", losses, stopLim)
-            if cfg.AutoLeaveDungeon and inLobby and not cfg.DryRun then
-                invokeRemote(remotes.DungeonQuit)
+            if cfg.AutoLeaveDungeon and not cfg.DryRun then
+                if inLobby then
+                    invokeRemote(remotes.DungeonQuit)
+                else
+                    invokeRemote(remotes.BackToLobby)
+                    state.nextDungeonAt = os.clock() + 5.0
+                end
             end
             return
         end
         local forcedChoice = tostring(dData.selected_next.choice_str)
-        state.status = "Dungeon Enter Room (Door " .. forcedChoice .. ")"
+        state.enterTries = (state.enterTries or 0) + 1
+        if not inLobby and state.enterTries >= 4 then
+            state.status = "Dungeon Retry -> Lobby"
+            if not cfg.DryRun then
+                invokeRemote(remotes.BackToLobby)
+                state.nextDungeonAt = os.clock() + 5.0
+            end
+            return
+        end
+        state.status = string.format("Dungeon Retry Room (Door %s · %d/5 lives)", forcedChoice, livesLeft)
         if not cfg.DryRun then
             invokeRemote(remotes.DungeonEnter, forcedChoice)
             state.nextDungeonAt = os.clock() + 5.0
@@ -781,6 +827,15 @@ local function stepDungeon(cfg, remotes)
             end
         end
         if bestChoice then
+            state.enterTries = (state.enterTries or 0) + 1
+            if not inLobby and state.enterTries >= 4 then
+                state.status = "Dungeon Next -> Lobby"
+                if not cfg.DryRun then
+                    invokeRemote(remotes.BackToLobby)
+                    state.nextDungeonAt = os.clock() + 5.0
+                end
+                return
+            end
             state.status = string.format("Dungeon Enter Depth %d (Door %s)", bestDepth, tostring(bestChoice))
             if not cfg.DryRun then
                 invokeRemote(remotes.DungeonEnter, tostring(bestChoice))

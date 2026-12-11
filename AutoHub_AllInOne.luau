@@ -822,6 +822,7 @@ local state = {
     crestSkipSyncedTier = nil,
     nextUpgradeAt = 0,
     nextWorldBossAt = 0,
+    lastRaidBoss = nil,
     nextAuctionAt = 0,
     nextAuctionMailAt = 0,
     nextWebhookAt = 0,
@@ -1546,9 +1547,22 @@ local function stepFarmMode(cfg, d)
         local diffName = ({ "Normal", "Nightmare", "Abyss" })[diffIdx] or "Normal"
         local bossKey = cfg.RaidBoss or "raid_gun"
         state.nextFarmAt = os.clock() + 8.0
-        -- Only invoke create/start if we're not already inside an active raid (check raidAuto or try create safely)
+        -- If target raid boss changed (e.g. Gun Devil <-> Twin Devils for medals), leave current raid first
+        if state.lastRaidBoss ~= nil and state.lastRaidBoss ~= bossKey then
+            invokeRF("Raid", "leave")
+            task.wait(0.4)
+        end
         local okC, resC = invokeRF("Raid", "create", diffIdx, bossKey)
+        if not (okC and type(resC) == "table" and resC.ok) and state.lastRaidBoss ~= bossKey then
+            local msgLow = (type(resC) == "table" and type(resC.msg) == "string") and resC.msg:lower() or ""
+            if msgLow:find("already", 1, true) or msgLow:find("raid", 1, true) or msgLow:find("active", 1, true) or msgLow:find("party", 1, true) then
+                invokeRF("Raid", "leave")
+                task.wait(0.4)
+                okC, resC = invokeRF("Raid", "create", diffIdx, bossKey)
+            end
+        end
         if okC and type(resC) == "table" and resC.ok then
+            state.lastRaidBoss = bossKey
             task.wait(0.25)
             invokeRF("Raid", "start")
             flashAction(string.format("Started Solo Raid: %s (%s)", bossKey, diffName), "farm", 2.5)
@@ -2757,12 +2771,13 @@ local function resolveKaiTunConfig(baseCfg, d)
         end
 
     elseif (not has3x) or (not hasVip) then
-        -- STAGE 3: Mid-Game Pass Hunt (Gun Devil Raid + Auto-Bid/Snipe 3x Speed & VIP)
+        -- STAGE 3: Mid-Game Pass Hunt (Gun Devil Raid + Auto-Bid/Snipe 3x Speed & VIP + Quick Twin Devils Medals)
         stage = 3
         stageName = "กลางเกม (ล่าพาส 3x Speed + VIP)"
+        local farmTwin = needCloverMedal and power >= 20000
         eff.FarmMode = "Raid"
-        eff.RaidBoss = "raid_gun"
-        eff.RaidDiff = "Auto"
+        eff.RaidBoss = farmTwin and "rb_twin" or "raid_gun"
+        eff.RaidDiff = farmTwin and "Normal" or "Auto"
         eff.AutoWorldBoss = (power >= 50000)
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = false
@@ -2774,20 +2789,26 @@ local function resolveKaiTunConfig(baseCfg, d)
             if not has3x then
                 eff.AuctionQuery = "3x Speed"
                 eff.AuctionMaxPrice = 8000000
-                stageDetail = "ฟาร์ม Raid บอสปืน + ประมูล/สไนป์ 3x Speed (<=8M)"
+                stageDetail = farmTwin
+                    and "ตี Twin Devils (Normal · การันตี 2 เหรียญ) Awaken Asta/Yuno + ประมูล 3x Speed"
+                    or "ฟาร์ม Raid บอสปืน + ประมูล/สไนป์ 3x Speed (<=8M)"
             else
                 eff.AuctionQuery = "VIP"
                 eff.AuctionMaxPrice = 9000000
-                stageDetail = "มี 3x แล้ว! ฟาร์ม Raid บอสปืน + ประมูล/สไนป์ VIP +25% Gems (<=9M)"
+                stageDetail = farmTwin
+                    and "ตี Twin Devils (Normal · การันตี 2 เหรียญ) Awaken Asta/Yuno + ประมูล VIP"
+                    or "มี 3x แล้ว! ฟาร์ม Raid บอสปืน + ประมูล/สไนป์ VIP +25% Gems (<=9M)"
             end
             -- Protect gem bank until passes are bought (only pull Rimuru/Shizu or Asta/Yuno above pass reserve)
             applyKaiTunSummon({ tempest = true, flamemask = true }, 8500000, true)
         else
             eff.AutoAuctionSniper = false
             local pullTarget = applyKaiTunSummon({ tempest = true, flamemask = true }, 100000, true)
-            stageDetail = pullTarget == "clover"
-                and "ฟาร์ม Raid บอสปืน + สุ่มคู่ Asta/Yuno (Clover Rivals)"
-                or "ฟาร์ม Raid บอสปืน + ดัก Rimuru/Shizu & Asta/Yuno"
+            stageDetail = farmTwin
+                and "ตี Twin Devils (Normal · การันตี 2 เหรียญ) Awaken Asta/Yuno"
+                or (pullTarget == "clover"
+                    and "ฟาร์ม Raid บอสปืน + สุ่มคู่ Asta/Yuno (Clover Rivals)"
+                    or "ฟาร์ม Raid บอสปืน + ดัก Rimuru/Shizu & Asta/Yuno")
         end
 
     elseif power < 135000 or not hasGemDuo then
@@ -2796,7 +2817,7 @@ local function resolveKaiTunConfig(baseCfg, d)
         stageName = "กลาง-เลท (ปั้นคู่เมต้า & ดันพลังสู่ Abyss)"
         eff.FarmMode = "Raid"
         eff.RaidBoss = needCloverMedal and "rb_twin" or "raid_gun"
-        eff.RaidDiff = "Auto"
+        eff.RaidDiff = needCloverMedal and "Normal" or "Auto"
         eff.AutoWorldBoss = true
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = true
@@ -2828,7 +2849,7 @@ local function resolveKaiTunConfig(baseCfg, d)
         stageName = "เลทเกม (Abyss Gun Devil + ล่า Secret/Pet)"
         eff.FarmMode = "Raid"
         eff.RaidBoss = needCloverMedal and "rb_twin" or "raid_gun"
-        eff.RaidDiff = needCloverMedal and "Auto" or "Abyss"
+        eff.RaidDiff = needCloverMedal and "Normal" or "Abyss"
         eff.AutoWorldBoss = true
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = true

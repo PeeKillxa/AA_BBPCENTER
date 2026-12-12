@@ -327,6 +327,7 @@ local function loadModules()
         Pets     = safeReq(shared, "Pets"),
         UI       = safeReq(client, "UI"),
         RaidUI   = safeReq(client, "RaidUI"),
+        ReviveUI = safeReq(client, "ReviveUI"),
         BannerUI = safeReq(client, "BannerUI"),
         TavernUI = safeReq(client, "TavernUI"),
     }
@@ -891,24 +892,75 @@ local function isGuiActuallyVisible(inst)
     return false
 end
 
-local function detectRaidFailureUi()
+local function detectFailureModal(m)
     local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
-    if not pg then return nil end
-    for _, sg in ipairs(pg:GetChildren()) do
-        if sg:IsA("ScreenGui") and sg.Enabled then
-            for _, desc in ipairs(sg:GetDescendants()) do
+    local rb = pg and pg:FindFirstChild("RollBrawl")
+    local hud = rb and rb:FindFirstChild("HUD")
+    local reviveFrame = hud and hud:FindFirstChild("Revive")
+    local raidResultFrame = hud and hud:FindFirstChild("RaidResult")
+
+    local isRevive = false
+    if m and m.ReviveUI and type(m.ReviveUI.IsOpen) == "function" then
+        local okO, resO = safeCallGame(m.ReviveUI.IsOpen)
+        if okO and resO == true then
+            isRevive = true
+        end
+    end
+    if not isRevive and reviveFrame and reviveFrame:IsA("GuiObject") and reviveFrame.Visible then
+        isRevive = true
+    end
+
+    local isRaidFailed = false
+    if raidResultFrame and raidResultFrame:IsA("GuiObject") and raidResultFrame.Visible then
+        if raidResultFrame:FindFirstChild("BossHp", true) ~= nil
+            or raidResultFrame:FindFirstChild("RaidRage", true) ~= nil then
+            isRaidFailed = true
+        else
+            for _, desc in ipairs(raidResultFrame:GetDescendants()) do
                 if desc:IsA("TextLabel") and desc.Visible then
-                    local txt = tostring(desc.Text or ""):upper()
-                    if txt:find("THE RAID FAILED", 1, true) or txt:find("YOUR TEAM FELL", 1, true) then
-                        if isGuiActuallyVisible(desc) then
-                            return txt
-                        end
+                    local rawTxt = tostring(desc.Text or "")
+                    local upTxt = rawTxt:upper()
+                    if upTxt:find("RAID FAILED", 1, true) or rawTxt:find("ล้มเหลว", 1, true) then
+                        isRaidFailed = true
+                        break
                     end
                 end
             end
         end
     end
-    return nil
+
+    -- Locale-safe fallback scan if RollBrawl hierarchy changed
+    if not isRevive and not isRaidFailed and pg then
+        for _, sg in ipairs(pg:GetChildren()) do
+            if sg:IsA("ScreenGui") and sg.Enabled then
+                for _, desc in ipairs(sg:GetDescendants()) do
+                    if desc:IsA("TextLabel") and desc.Visible then
+                        local rawTxt = tostring(desc.Text or "")
+                        local upTxt = rawTxt:upper()
+                        if upTxt:find("YOUR TEAM FELL", 1, true) or rawTxt:find("ทีมของคุณล้ม", 1, true) then
+                            if isGuiActuallyVisible(desc) then
+                                isRevive = true
+                                break
+                            end
+                        elseif upTxt:find("THE RAID FAILED", 1, true) or rawTxt:find("การโจมตีล้มเหลว", 1, true) then
+                            if isGuiActuallyVisible(desc) then
+                                isRaidFailed = true
+                                break
+                            end
+                        end
+                    end
+                end
+                if isRevive or isRaidFailed then break end
+            end
+        end
+    end
+
+    return {
+        isRevive = isRevive,
+        isRaidFailed = isRaidFailed,
+        reviveFrame = reviveFrame,
+        raidResultFrame = raidResultFrame,
+    }
 end
 
 local function pickRaidDiffIndex(cfg, power, bossKey)
@@ -982,37 +1034,68 @@ local function stepFarmMode(cfg, d)
     local liveBoss = liveParty and liveParty.boss or nil
     local liveDiff = liveParty and tonumber(liveParty.diff) or nil
 
-    -- Detect "YOUR TEAM FELL!" / "THE RAID FAILED..." popup in Raid mode and auto-downgrade difficulty immediately
-    if effectiveMode == "Raid" and os.clock() >= (state.nextFailScanAt or 0) then
-        state.nextFailScanAt = os.clock() + 2.0
-        if (os.clock() - (state.lastRaidFailAt or 0)) >= 18.0 then
-            local failTxt = detectRaidFailureUi()
-            if failTxt then
-                state.lastRaidFailAt = os.clock()
+    -- Detect "YOUR TEAM FELL!" (ReviveUI) or "THE RAID FAILED..." (RaidResult) in ANY farm mode (locale-independent)
+    if os.clock() >= (state.nextFailScanAt or 0) then
+        state.nextFailScanAt = os.clock() + 1.5
+        local fail = detectFailureModal(m)
+        if fail.isRevive or fail.isRaidFailed then
+            local inRaidContext = (effectiveMode == "Raid") or liveInRaid or (liveParty ~= nil)
+
+            -- 1. Dismiss ReviveUI properly via Revive:InvokeServer("giveup") + ReviveUI.Event({ op = "close" })
+            --    (Calling Raid("back")/Raid("leave") alone leaves ReviveUI stuck open at countdown 0!)
+            if fail.isRevive then
+                invokeRF("Revive", "giveup")
+                if m.ReviveUI and type(m.ReviveUI.Event) == "function" then
+                    safeCallGame(m.ReviveUI.Event, { op = "close" })
+                end
+                if fail.reviveFrame and fail.reviveFrame:IsA("GuiObject") then
+                    pcall(function() fail.reviveFrame.Visible = false end)
+                end
+                task.wait(0.25)
+            end
+
+            -- 2. Dismiss RaidResult modal if open
+            if fail.isRaidFailed then
+                invokeRF("Raid", "back")
+                if fail.raidResultFrame and fail.raidResultFrame:IsA("GuiObject") then
+                    pcall(function() fail.raidResultFrame.Visible = false end)
+                end
+                task.wait(0.2)
+            end
+
+            -- 3. Auto-downgrade Raid difficulty (debounced 18s) & cleanly leave/restart Raid
+            if inRaidContext then
                 local bossKey = liveBoss or cfg.RaidBoss or "raid_gun"
                 local curDiff = liveDiff or state.lastRaidDiff or pickRaidDiffIndex(cfg, power, bossKey)
                 local nextDiff = math.max(1, curDiff - 1)
                 local diffNames = { "Normal", "Nightmare", "Abyss" }
-                if curDiff > 1 and (cfg.RaidDiff == "Auto" or cfg.KaiTunMode) then
-                    state.raidFailDowngrade[bossKey] = {
-                        maxDiff = nextDiff,
-                        untilPower = math.floor(power * 1.15),
-                        untilTime = os.clock() + 900,
-                    }
-                    flashAction(string.format("Raid Failed (%s) -> Dropped to %s!", diffNames[curDiff] or "?", diffNames[nextDiff] or "Normal"), "farm", 4.5)
-                    pushLog(string.format("Raid failed on %s (%s) @ %s Power -> downgraded to %s for 15m or until %s Power",
-                        bossKey, diffNames[curDiff] or "?", formatShort(power), diffNames[nextDiff] or "Normal", formatShort(math.floor(power * 1.15))))
-                else
-                    flashAction("Raid Failed -> Leaving & restarting cleanly...", "farm", 3.5)
+                if (os.clock() - (state.lastRaidFailAt or 0)) >= 18.0 then
+                    state.lastRaidFailAt = os.clock()
+                    if curDiff > 1 and (cfg.RaidDiff == "Auto" or cfg.KaiTunMode) then
+                        state.raidFailDowngrade[bossKey] = {
+                            maxDiff = nextDiff,
+                            untilPower = math.floor(power * 1.15),
+                            untilTime = os.clock() + 900,
+                        }
+                        flashAction(string.format("Raid Failed (%s) -> Dropped to %s!", diffNames[curDiff] or "?", diffNames[nextDiff] or "Normal"), "farm", 4.5)
+                        pushLog(string.format("Raid failed on %s (%s) @ %s Power -> downgraded to %s for 15m or until %s Power",
+                            bossKey, diffNames[curDiff] or "?", formatShort(power), diffNames[nextDiff] or "Normal", formatShort(math.floor(power * 1.15))))
+                    else
+                        flashAction("Team Fell -> Gave Up & restarting Raid cleanly...", "farm", 3.5)
+                    end
                 end
                 invokeRF("Raid", "back")
                 task.wait(0.2)
                 invokeRF("Raid", "leave")
-                task.wait(0.45)
+                task.wait(0.35)
                 state.lastRaidBoss = nil
                 state.lastRaidDiff = nil
                 state.nextFarmAt = 0
+            else
+                flashAction("Team Fell -> Gave Up & resuming " .. tostring(effectiveMode), "farm", 3.0)
+                state.nextFarmAt = 0
             end
+            return true
         end
     end
 

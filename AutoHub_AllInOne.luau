@@ -1350,22 +1350,64 @@ end
 function APL.RedeemGiftPassesNow()
     local d = getData()
     local m = loadModules()
-    if type(d) ~= "table" or type(d.giftTokens) ~= "table" then return 0 end
+    if type(d) ~= "table" then return 0 end
     local redeemed = 0
-    for tokenKey, qty in pairs(d.giftTokens) do
-        if type(tokenKey) == "string" and (tonumber(qty) or 0) > 0 then
-            local gDef = m.Defs and m.Defs.GiftByKey and m.Defs.GiftByKey[tokenKey]
-            local passKey = type(gDef) == "table" and gDef.pass or nil
-            if passKey and not hasOwnedPass(d, passKey) then
-                local okR, resR = invokeRF("Gift", "redeem", tokenKey)
-                if okR and type(resR) == "table" and resR.ok then
-                    redeemed += 1
-                    flashAction("Activated Gamepass Token: " .. tokenKey .. "!", "claim", 3.5)
+    local triedKeys = {}
+
+    -- 1. Inventory vouchers (Auction House / Trade / Shop -> stored as d.vch_<pass>, read via Pets.VoucherOf + Pets.Eggs)
+    if m.Defs and type(m.Defs.Gifts) == "table" then
+        for _, gDef in ipairs(m.Defs.Gifts) do
+            if type(gDef) == "table" and type(gDef.key) == "string" and type(gDef.pass) == "string" and gDef.pass ~= "" then
+                local qty = 0
+                local vchKey = nil
+                if m.Pets and type(m.Pets.VoucherOf) == "function" then
+                    local okV, vObj = safeCallGame(m.Pets.VoucherOf, gDef)
+                    if okV and type(vObj) == "table" and type(vObj.key) == "string" then
+                        vchKey = vObj.key
+                    end
                 end
-                task.wait(0.25)
+                if not vchKey then
+                    vchKey = "vch_" .. gDef.pass
+                end
+                if m.Pets and type(m.Pets.Eggs) == "function" then
+                    local okQ, qVal = safeCallGame(m.Pets.Eggs, d, vchKey)
+                    if okQ and type(qVal) == "number" then qty = qVal end
+                end
+                if qty <= 0 and tonumber(d[vchKey]) then
+                    qty = tonumber(d[vchKey]) or 0
+                end
+                if qty > 0 and not hasOwnedPass(d, gDef.pass) and not triedKeys[gDef.key] then
+                    triedKeys[gDef.key] = true
+                    local okR, resR = invokeRF("Gift", "redeem", gDef.key)
+                    if okR and type(resR) == "table" and resR.ok then
+                        redeemed += 1
+                        flashAction("Activated Gamepass Voucher: " .. gDef.pass:upper() .. "!", "claim", 4.0)
+                    end
+                    task.wait(0.25)
+                end
             end
         end
     end
+
+    -- 2. Legacy giftTokens map fallback (gifted passes stored in d.giftTokens)
+    if type(d.giftTokens) == "table" then
+        for tokenKey, qty in pairs(d.giftTokens) do
+            if type(tokenKey) == "string" and (tonumber(qty) or 0) > 0 and not triedKeys[tokenKey] then
+                local gDef = m.Defs and m.Defs.GiftByKey and m.Defs.GiftByKey[tokenKey]
+                local passKey = type(gDef) == "table" and gDef.pass or nil
+                if passKey and not hasOwnedPass(d, passKey) then
+                    triedKeys[tokenKey] = true
+                    local okR, resR = invokeRF("Gift", "redeem", tokenKey)
+                    if okR and type(resR) == "table" and resR.ok then
+                        redeemed += 1
+                        flashAction("Activated Gamepass Token: " .. tokenKey .. "!", "claim", 3.5)
+                    end
+                    task.wait(0.25)
+                end
+            end
+        end
+    end
+
     return redeemed
 end
 

@@ -941,6 +941,18 @@ local function stepBattleSettings(cfg, d)
     if cfg.AutoBattleOn and d.auto ~= true then
         fireRE("Setting", "auto", true)
     end
+    -- Auto-acknowledge one-time "INFINITE MODE" tutorial popup (tipInf) & close if already on screen
+    if not state.tipInfDismissed and (type(d.opts) ~= "table" or d.opts.tipInf ~= true) then
+        state.tipInfDismissed = true
+        fireRE("Setting", "opt", { "tipInf", true })
+    end
+    local pg = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local rb = pg and pg:FindFirstChild("RollBrawl")
+    local hud = rb and rb:FindFirstChild("HUD")
+    local tipFrame = hud and hud:FindFirstChild("InfiniteTip")
+    if tipFrame then
+        pcall(function() tipFrame:Destroy() end)
+    end
     if cfg.AutoMaxSpeed then
         local m = loadModules()
         local targetSpeed = nil

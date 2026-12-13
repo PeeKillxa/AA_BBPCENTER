@@ -760,6 +760,7 @@ local DEFAULT_CONFIG = {
     AutoUpgradeEquippedGear = false,
     GearUpgradeKeepGems = 100000,
     AutoCrestReroll = false,
+    CrestMatchRole = true,
     CrestTargetMode = "Team", -- "Team" | "MythicPlus" | "Unit"
     CrestTargetUnit = "tempest",
     CrestMinRarity = 3, -- 2=Epic+, 3=Legendary+, 4=Mythic+, 5=Secret
@@ -2407,36 +2408,146 @@ function APL.UnequipAllGearNow()
     return true, "Unequipped " .. tostring(removed) .. " gear"
 end
 
+local SUPPORT_CREST_UNITS = {
+    windspirit = true,
+    scientist = true,
+    hawk = true,
+    silverprincess = true,
+    princess = true,
+    goldengangstar = true,
+    gangstar = true,
+}
+
+local function getCrestRoleGroup(m, cid)
+    if SUPPORT_CREST_UNITS[cid] then return "support" end
+    local cDef = m and m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+    if type(cDef) == "table" then
+        local role = tostring(cDef.role or ""):lower()
+        local cls = tostring(cDef.class or ""):lower()
+        if role == "tank" or cls == "tank" then return "tank" end
+        if role == "support" or role == "healer" or cls == "support" or cls == "healer" then
+            return "support"
+        end
+    end
+    return "dps"
+end
+
+-- Exact role progression chart:
+--   DPS:     Crimson Insight (crest_sharingan) -> Phoenix (crest_phoenix) -> Drums of Liberation (crest_drums) -> Void/Celestial
+--   Support: Frozen Soul (crest_frozen) -> Twin Dragon Sovereign (crest_twin) -> Celestial/Void
+--   Tank:    Eternal Dragon (crest_dragon) -> Moonlight Miracle (crest_moon) -> Celestial/Void
+local CREST_ROLE_SCORES = {
+    dps = {
+        crest_void = 520, crest_celestial = 500,
+        crest_drums = 420, crest_twin = 360, crest_moon = 310,
+        crest_phoenix = 300, crest_susanoo = 290, crest_dragon = 220,
+        crest_sharingan = 200, crest_water = 195, crest_frozen = 150,
+        crest_thunder = 115, crest_wings = 110, crest_fire = 105,
+    },
+    support = {
+        crest_celestial = 520, crest_void = 500,
+        crest_twin = 420, crest_drums = 340, crest_moon = 330,
+        crest_frozen = 270, crest_dragon = 240, crest_phoenix = 220, crest_susanoo = 220,
+        crest_water = 160, crest_sharingan = 150,
+        crest_wings = 115, crest_fire = 110, crest_thunder = 105,
+    },
+    tank = {
+        crest_celestial = 520, crest_void = 500,
+        crest_moon = 420, crest_twin = 330, crest_drums = 310,
+        crest_dragon = 300, crest_susanoo = 250, crest_phoenix = 210,
+        crest_water = 160, crest_sharingan = 150, crest_frozen = 140,
+        crest_fire = 115, crest_wings = 105, crest_thunder = 100,
+    },
+}
+
+local function crestScoreForRole(m, crestId, roleGroup)
+    if type(crestId) ~= "string" or crestId == "" then return 0 end
+    local tbl = CREST_ROLE_SCORES[roleGroup] or CREST_ROLE_SCORES.dps
+    if tbl[crestId] then return tbl[crestId] end
+    local def = m and m.Crests and m.Crests.Defs and m.Crests.Defs[crestId]
+    local r = tonumber(type(def) == "table" and def.r) or 0
+    return r * 100
+end
+
+local function isCrestSatisfiedForRole(m, crestId, roleGroup, minR, matchRole)
+    local def = crestId and m and m.Crests and m.Crests.Defs and m.Crests.Defs[crestId]
+    local r = tonumber(type(def) == "table" and def.r) or 0
+    if r >= 5 then return true end -- Secret (Void Monarch / Celestial Sovereign) always satisfies!
+    if not matchRole then
+        return r >= minR
+    end
+    if minR >= 5 then return false end
+    if minR == 4 then
+        if roleGroup == "dps" then return crestId == "crest_drums" end
+        if roleGroup == "support" then return crestId == "crest_twin" end
+        if roleGroup == "tank" then return crestId == "crest_moon" end
+        return r >= 4
+    elseif minR == 3 then
+        if roleGroup == "dps" then
+            return crestId == "crest_phoenix" or crestId == "crest_susanoo" or crestId == "crest_drums"
+        elseif roleGroup == "support" then
+            return crestId == "crest_frozen" or crestId == "crest_twin"
+        elseif roleGroup == "tank" then
+            return crestId == "crest_dragon" or crestId == "crest_moon"
+        end
+        return r >= 3
+    else
+        if roleGroup == "dps" then
+            return crestId == "crest_sharingan" or crestId == "crest_water"
+                or crestId == "crest_phoenix" or crestId == "crest_susanoo" or crestId == "crest_drums"
+        elseif roleGroup == "support" then
+            return crestId == "crest_frozen" or crestId == "crest_twin"
+        elseif roleGroup == "tank" then
+            return r >= 2
+        end
+        return r >= 2
+    end
+end
+
 local function stepCrestReroll(cfg, d)
     if not cfg.AutoCrestReroll or os.clock() < (state.nextCrestAt or 0) then return false end
     local m = loadModules()
     if not m.Crests or not m.Crests.Defs then return false end
-    state.nextCrestAt = os.clock() + 0.55
+    state.nextCrestAt = os.clock() + 0.45
 
     local crestsMap = type(d.crests) == "table" and d.crests or {}
-    local function crestRarityOf(crestId)
-        local def = crestId and m.Crests.Defs[crestId]
-        return tonumber(type(def) == "table" and def.r) or 0
+    local matchRole = cfg.CrestMatchRole ~= false
+
+    local function shouldReplaceCrest(cid, oldCrestId, newCrestId)
+        if type(newCrestId) ~= "string" or newCrestId == "" then return false end
+        local oldDef = oldCrestId and m.Crests.Defs[oldCrestId]
+        local newDef = m.Crests.Defs[newCrestId]
+        local oldR = tonumber(type(oldDef) == "table" and oldDef.r) or 0
+        local newR = tonumber(type(newDef) == "table" and newDef.r) or 0
+        if oldR >= 5 and newR < 5 then return false end
+        if matchRole then
+            local rg = getCrestRoleGroup(m, cid)
+            return crestScoreForRole(m, newCrestId, rg) > crestScoreForRole(m, oldCrestId, rg)
+        end
+        return newR > oldR or (newR == oldR and oldCrestId == nil)
     end
 
-    -- 1. Resolve any pending replacement left open cleanly
-    if type(d.crestPending) == "table" and d.crestPending.crest then
-        local pendCrestId = d.crestPending.crest
-        local newR = crestRarityOf(pendCrestId)
-        local oldR = crestRarityOf(d.crestPending.old)
-        if newR >= oldR then
-            local okR, resR = invokeRF("Crest", "replace")
-            if okR and type(resR) == "table" and resR.ok then
-                crestsMap[d.crestPending.key or d.crestPending.cid or ""] = pendCrestId
-                d.crestPending = nil
-                flashAction("Replaced with better Crest (" .. tostring(pendCrestId) .. ")!", "upgrade", 2.5)
-                return true
-            end
-        else
-            local okK, resK = invokeRF("Crest", "keep")
-            if okK and type(resK) == "table" and resK.ok then
-                d.crestPending = nil
-                return true
+    -- 1. Resolve any pending replacement left open cleanly (game stores { k = cid, c = crestId })
+    if type(d.crestPending) == "table" then
+        local pendCrestId = d.crestPending.c or d.crestPending.crest
+        local pendCid = d.crestPending.k or d.crestPending.key or d.crestPending.cid or ""
+        if type(pendCrestId) == "string" and pendCrestId ~= "" then
+            local oldCrestId = d.crestPending.old or crestsMap[pendCid]
+            if shouldReplaceCrest(pendCid, oldCrestId, pendCrestId) then
+                local okR, resR = invokeRF("Crest", "replace")
+                if okR and type(resR) == "table" and resR.ok then
+                    if pendCid ~= "" then crestsMap[pendCid] = pendCrestId end
+                    d.crestPending = nil
+                    local def = m.Crests.Defs[pendCrestId]
+                    flashAction(string.format("Crest UPGRADE: %s -> %s!", tostring(pendCid), tostring(def and def.name or pendCrestId)), "snipe", 3.2)
+                    return true
+                end
+            else
+                local okK, resK = invokeRF("Crest", "keep")
+                if okK and type(resK) == "table" and resK.ok then
+                    d.crestPending = nil
+                    return true
+                end
             end
         end
     end
@@ -2449,14 +2560,6 @@ local function stepCrestReroll(cfg, d)
     end
 
     local minR = math.clamp(tonumber(cfg.CrestMinRarity) or 3, 2, 5)
-
-    -- Sync skip settings cleanly for rarities below target so roll UX stays clean
-    if state.crestSkipSyncedTier ~= minR then
-        state.crestSkipSyncedTier = minR
-        for rIdx = 1, 4 do
-            fireRE("Setting", "crestSkip", { rIdx, rIdx < minR })
-        end
-    end
 
     -- 2. Select target unit needing a Crest upgrade
     local targets = {}
@@ -2479,45 +2582,80 @@ local function stepCrestReroll(cfg, d)
     end
 
     local pickCid = nil
+    local pickRole = "dps"
+    local askRarity = minR
     for _, cid in ipairs(targets) do
-        if crestRarityOf(crestsMap[cid]) < minR then
+        local rg = getCrestRoleGroup(m, cid)
+        if not isCrestSatisfiedForRole(m, crestsMap[cid], rg, minR, matchRole) then
             pickCid = cid
+            pickRole = rg
+            if matchRole and rg == "support" and minR == 3 then
+                askRarity = 2 -- Support jumps Epic (Frozen Soul) -> Mythic (Twin Dragon)
+            else
+                askRarity = minR
+            end
             break
         end
     end
+
+    -- Phase 2 in Kai-Tun: once all team units have their Mythic BiS (Drums/Twin/Moon), safely chase Secret (r=5) on #1 carry if surplus tokens (>= 1000)
+    if not pickCid and cfg.KaiTunMode and minR == 4 and tokens >= math.max(1000, keepTokens + 500) then
+        for _, cid in ipairs(targets) do
+            local curId = crestsMap[cid]
+            local curDef = curId and m.Crests.Defs[curId]
+            local curR = tonumber(type(curDef) == "table" and curDef.r) or 0
+            if curR < 5 then
+                pickCid = cid
+                pickRole = getCrestRoleGroup(m, cid)
+                askRarity = 5 -- Secret ONLY: never touches equipped Mythic BiS until Secret hits!
+                break
+            end
+        end
+    end
+
     if not pickCid then
         return false
     end
 
-    state.nextCrestAt = os.clock() + 0.4
-    local okA, resA = invokeRF("Crest", "auto", { pickCid, minR })
+    -- Sync skip settings cleanly for rarities below askRarity so roll UX stays clean
+    if state.crestSkipSyncedTier ~= askRarity then
+        state.crestSkipSyncedTier = askRarity
+        for rIdx = 1, 4 do
+            fireRE("Setting", "crestSkip", { rIdx, rIdx < askRarity })
+        end
+    end
+
+    state.nextCrestAt = os.clock() + 0.35
+    local okA, resA = invokeRF("Crest", "auto", { pickCid, askRarity })
     if not okA or type(resA) ~= "table" or not resA.ok then
         return false
     end
     local payload = type(resA.res) == "table" and resA.res or resA
     local rolledId = payload.crest
     if payload.pending and rolledId then
-        local newR = crestRarityOf(rolledId)
-        local oldR = crestRarityOf(payload.old or crestsMap[pickCid])
-        if newR >= oldR or newR >= minR then
-            local okRep = invokeRF("Crest", "replace")
-            if okRep then
+        local oldCrestId = payload.old or crestsMap[pickCid]
+        if shouldReplaceCrest(pickCid, oldCrestId, rolledId) then
+            local okRep, resRep = invokeRF("Crest", "replace")
+            if okRep and (type(resRep) ~= "table" or resRep.ok ~= false) then
                 crestsMap[pickCid] = rolledId
                 local def = m.Crests.Defs[rolledId]
-                flashAction(string.format("Crest HIT! %s equipped on %s", tostring(def and def.name or rolledId), pickCid), "snipe", 3.5)
+                flashAction(string.format("Crest BiS HIT! %s (%s) -> %s", pickCid, pickRole:upper(), tostring(def and def.name or rolledId)), "snipe", 3.5)
             end
         else
             invokeRF("Crest", "keep")
+            local def = m.Crests.Defs[rolledId]
+            state.thought = string.format("Skipped off-role %s for %s (%s) · hunting BiS", tostring(def and def.name or rolledId), pickCid, pickRole:upper())
+            state.thoughtKind = "upgrade"
         end
         return true
     elseif payload.hit and rolledId then
         crestsMap[pickCid] = rolledId
         local def = m.Crests.Defs[rolledId]
-        flashAction(string.format("Crest HIT! %s on %s", tostring(def and def.name or rolledId), pickCid), "snipe", 3.5)
+        flashAction(string.format("Crest HIT! %s (%s) -> %s", pickCid, pickRole:upper(), tostring(def and def.name or rolledId)), "snipe", 3.5)
         return true
     elseif rolledId and m.Crests.Defs[rolledId] then
         local def = m.Crests.Defs[rolledId]
-        state.thought = string.format("Rolling Crest for %s -> %s (%d tokens left)", pickCid, tostring(def.name or rolledId), tokens - rollCost)
+        state.thought = string.format("Rolling %s Crest (%s) -> %s (%d left)", pickCid, pickRole:upper(), tostring(def.name or rolledId), tokens - rollCost)
         state.thoughtKind = "upgrade"
         return true
     end
@@ -3419,6 +3557,7 @@ local function resolveKaiTunConfig(baseCfg, d)
 
     if stage >= 2 and baseCfg.KaiTunAutoRollCrest ~= false then
         eff.AutoCrestReroll = true
+        eff.CrestMatchRole = true
         eff.CrestTargetMode = "MythicPlus"
         eff.CrestKeepTokens = 50
         eff.CrestMinRarity = (power >= 135000) and 4 or 3
@@ -5397,6 +5536,8 @@ do
     local gCrest = makeGroup(colL, "Auto Crest Reroll", C.pink, "✦")
     makeToggle(gCrest, "Enable Auto Crest Reroll", "สุ่มทีละรอบด้วย Crest:auto (หยุดเมื่อถึงระดับ / Token ครบ)",
         function() return cfg.AutoCrestReroll end, function(v) cfg.AutoCrestReroll = v; commitConfig(v and "Auto Crest ON" or "Auto Crest Stopped") end, C.pink)
+    makeToggle(gCrest, "Match Crest to Unit Role (สุ่มตรงสาย)", "DPS → Drums · Support → Twin Dragon · Tank → Moonlight (ติด Secret หยุดทันที ไม่ทับของดีกว่า)",
+        function() return cfg.CrestMatchRole ~= false end, function(v) cfg.CrestMatchRole = v; commitConfig("Crest Role-Match: " .. tostring(v)) end, C.gold)
     makeSegmented(gCrest, "Target Scope", {
         { value = "Team", label = "Team" },
         { value = "MythicPlus", label = "Mythic+" },

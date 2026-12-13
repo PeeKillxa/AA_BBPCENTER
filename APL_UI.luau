@@ -1797,6 +1797,8 @@ do
     local gCrest = makeGroup(colL, "Auto Crest Reroll", C.pink, "✦")
     makeToggle(gCrest, "Enable Auto Crest Reroll", "สุ่มทีละรอบด้วย Crest:auto (หยุดเมื่อถึงระดับ / Token ครบ)",
         function() return cfg.AutoCrestReroll end, function(v) cfg.AutoCrestReroll = v; commitConfig(v and "Auto Crest ON" or "Auto Crest Stopped") end, C.pink)
+    makeToggle(gCrest, "Match Crest to Unit Role (สุ่มตรงสาย)", "DPS → Drums · Support → Twin Dragon · Tank → Moonlight (ติด Secret หยุดทันที ไม่ทับของดีกว่า)",
+        function() return cfg.CrestMatchRole ~= false end, function(v) cfg.CrestMatchRole = v; commitConfig("Crest Role-Match: " .. tostring(v)) end, C.gold)
     makeSegmented(gCrest, "Target Scope", {
         { value = "Team", label = "Team" },
         { value = "MythicPlus", label = "Mythic+" },

@@ -778,7 +778,10 @@ local DEFAULT_CONFIG = {
     -- 7. Discord Webhook
     WebhookEnabled = false,
     WebhookUrl = "",
+    WebhookPingId = "",
     WebhookIntervalMins = 30,
+    WebhookNotifyRare = true,
+    WebhookNotifyProgress = true,
     WebhookNotifySnipe = true,
     WebhookNotifyCode = true,
 }
@@ -843,6 +846,9 @@ local state = {
     nextAuctionAt = 0,
     nextAuctionMailAt = 0,
     nextWebhookAt = 0,
+    nextWhScanAt = 0,
+    lastWebhookSentAt = 0,
+    whBaseline = nil,
     rateLimitUntil = 0,
     lastAuctionMatches = {},
     snipedListings = {},
@@ -1051,12 +1057,31 @@ local function getHttpRequestFn()
     return nil
 end
 
-function APL.SendWebhook(title, desc, colorHex, fields)
+local function formatWebhookPing(pingId)
+    local raw = tostring(pingId or ""):match("^%s*(.-)%s*$") or ""
+    if raw == "" then return nil end
+    local low = raw:lower()
+    if low == "everyone" or low == "@everyone" then return "@everyone" end
+    if low == "here" or low == "@here" then return "@here" end
+    if raw:match("^<@!?%d+>$") or raw:match("^<@&%d+>$") then return raw end
+    if raw:match("^%d+$") then return "<@" .. raw .. ">" end
+    return raw
+end
+
+function APL.SendWebhook(title, desc, colorHex, fields, pingOpt)
     local cfg = state.cfg or DEFAULT_CONFIG
     local url = tostring(cfg.WebhookUrl or ""):match("^%s*(.-)%s*$") or ""
     if not url:find("^https?://") then return false, "Invalid webhook URL" end
     local req = getHttpRequestFn()
     if not req then return false, "Executor HTTP request unavailable" end
+    -- Gentle anti-429 spacing
+    local now = os.clock()
+    local gap = now - (state.lastWebhookSentAt or 0)
+    if gap < 1.5 then
+        task.wait(1.5 - gap)
+    end
+    state.lastWebhookSentAt = os.clock()
+
     local payload = {
         username = "BBP Center · Anime Pixel Legends",
         embeds = {
@@ -1069,6 +1094,12 @@ function APL.SendWebhook(title, desc, colorHex, fields)
             },
         },
     }
+    if pingOpt then
+        local pingStr = formatWebhookPing(cfg.WebhookPingId)
+        if pingStr then
+            payload.content = pingStr
+        end
+    end
     local ok, res = pcall(req, {
         Url = url,
         Method = "POST",
@@ -3259,28 +3290,449 @@ local function stepAuction(cfg, d)
     return false
 end
 
-local function stepWebhook(cfg)
+local function getGearGradeLabel(m, gObj)
+    local qual = 0
+    if m and m.Equip and type(m.Equip.Quality) == "function" then
+        local okQ, qv = safeCallGame(m.Equip.Quality, gObj)
+        if okQ and type(qv) == "number" then qual = qv end
+    end
+    local pct = math.floor(qual * 100 + 0.5)
+    local gLetter = "D"
+    if qual >= 1.0 then gLetter = "X"
+    elseif qual >= 0.90 then gLetter = "S"
+    elseif qual >= 0.70 then gLetter = "A"
+    elseif qual >= 0.45 then gLetter = "B"
+    elseif qual >= 0.20 then gLetter = "C" end
+    return gLetter, pct
+end
+
+local function collectRareInventory(d, m)
+    local gearIds = {}
+    local gearByName = {}
+    local secretGearTotal = 0
+    local rareGearList = {}
+    if type(d.gear) == "table" then
+        for gid, gObj in pairs(d.gear) do
+            if type(gObj) == "table" then
+                local dropR = tonumber(gObj.r) or 1
+                local gDef = (m.Equip and type(m.Equip.Def) == "function") and select(2, safeCallGame(m.Equip.Def, gObj.t)) or nil
+                local tplR = (type(gDef) == "table" and tonumber(gDef.r)) or dropR
+                local effR = math.max(dropR, tplR)
+                if effR >= 6 then
+                    local nm = (type(gDef) == "table" and gDef.name) or tostring(gObj.t or gid)
+                    local grade, pct = getGearGradeLabel(m, gObj)
+                    gearIds[gid] = { name = nm, r = effR, grade = grade, pct = pct, t = gObj.t }
+                    gearByName[nm] = (gearByName[nm] or 0) + 1
+                    secretGearTotal += 1
+                end
+            end
+        end
+    end
+    for nm, cnt in pairs(gearByName) do
+        table.insert(rareGearList, { name = nm, count = cnt })
+    end
+    table.sort(rareGearList, function(a, b)
+        if a.count ~= b.count then return a.count > b.count end
+        return a.name < b.name
+    end)
+
+    -- Secret / Divine fighter vouchers in bag (sc_*) + unlocked roster
+    local secretBag = {}
+    local secretBagList = {}
+    local ownedSecrets = {}
+    local ownedSecretNames = {}
+    if m.Pets and type(m.Pets.SecretStacks) == "table" then
+        for k, st in pairs(m.Pets.SecretStacks) do
+            if type(st) == "table" then
+                local cid = tostring(st.char or k)
+                local skey = tostring(st.key or st.field or ("sc_" .. cid))
+                local qty = 0
+                if type(m.Pets.Eggs) == "function" then
+                    local okQ, qv = safeCallGame(m.Pets.Eggs, d, skey)
+                    if okQ and type(qv) == "number" then qty = qv end
+                end
+                if qty <= 0 and st.field and tonumber(d[st.field]) then
+                    qty = tonumber(d[st.field]) or 0
+                end
+                secretBag[cid] = { qty = qty, name = tostring(st.name or cid) }
+                if qty > 0 then
+                    table.insert(secretBagList, string.format("%s x%d", tostring(st.name or cid), qty))
+                end
+            end
+        end
+    end
+    if type(d.owned) == "table" and m.Defs and type(m.Defs.Chars) == "table" then
+        for cid, ownVal in pairs(d.owned) do
+            if ownVal ~= nil and ownVal ~= false then
+                local cDef = m.Defs.Chars[cid]
+                if type(cDef) == "table" and (cDef.divine == true or (tonumber(cDef.starRank) or 0) >= 8) then
+                    ownedSecrets[cid] = { name = tostring(cDef.name or cid), divine = cDef.divine == true }
+                    table.insert(ownedSecretNames, tostring(cDef.name or cid))
+                end
+            end
+        end
+    end
+    table.sort(secretBagList)
+    table.sort(ownedSecretNames)
+
+    -- Rare Pets (Mythic=4, Secret=5, Divine=6)
+    local petIds = {}
+    local petByName = {}
+    local rarePetList = {}
+    if type(d.petBag) == "table" then
+        for pid, pObj in pairs(d.petBag) do
+            if type(pObj) == "table" then
+                local pk = tostring(pObj.k or "")
+                local pDef = m.Pets and ((m.Pets.Defs and m.Pets.Defs[pk]) or (m.Pets.ById and m.Pets.ById[pk]))
+                local pr = tonumber(type(pDef) == "table" and (pDef.rarity or pDef.r)) or 1
+                if pr >= 4 then
+                    local nm = (type(pDef) == "table" and pDef.name) or pk
+                    petIds[pid] = { name = nm, r = pr, key = pk }
+                    petByName[nm] = (petByName[nm] or 0) + 1
+                end
+            end
+        end
+    end
+    for nm, cnt in pairs(petByName) do
+        table.insert(rarePetList, string.format("%s x%d", nm, cnt))
+    end
+    table.sort(rarePetList)
+
+    -- Secret Crests (r == 5)
+    local secretCrests = {}
+    if type(d.crests) == "table" and m.Crests and type(m.Crests.Defs) == "table" then
+        for cid, crId in pairs(d.crests) do
+            local crDef = m.Crests.Defs[crId]
+            if type(crDef) == "table" and (tonumber(crDef.r) or 0) >= 5 then
+                secretCrests[cid] = { id = crId, name = tostring(crDef.name or crId) }
+            end
+        end
+    end
+
+    return {
+        gearIds = gearIds,
+        gearByName = gearByName,
+        rareGearList = rareGearList,
+        secretGearTotal = secretGearTotal,
+        secretBag = secretBag,
+        secretBagList = secretBagList,
+        ownedSecrets = ownedSecrets,
+        ownedSecretNames = ownedSecretNames,
+        petIds = petIds,
+        rarePetList = rarePetList,
+        secretCrests = secretCrests,
+    }
+end
+
+local function computeKaiTunChecklist(d, m)
+    local lvl = tonumber(d.level) or 1
+    local power = APL.GetTeamPower(d)
+    local owned = type(d.owned) == "table" and d.owned or {}
+    local team = type(d.team) == "table" and d.team or {}
+    local lvMap = type(d.lv) == "table" and d.lv or {}
+    local evoMap = type(d.evo) == "table" and d.evo or {}
+    local crestsMap = type(d.crests) == "table" and d.crests or {}
+
+    local has3x = hasOwnedPass(d, "speed") or (tonumber(d.speed) or 1) >= 3
+    local hasVip = hasOwnedPass(d, "vip")
+    local hasDrops = hasOwnedPass(d, "drops")
+    local hasSkip = hasOwnedPass(d, "autoskip") or hasOwnedPass(d, "skip")
+    local hasGemDuo = (owned.tempest ~= nil and owned.tempest ~= false) and (owned.flamemask ~= nil and owned.flamemask ~= false)
+    local hasCloverDuo = (owned.antimagic ~= nil and owned.antimagic ~= false) and (owned.windspirit ~= nil and owned.windspirit ~= false)
+
+    -- Check Pet ready: equipped pet + hatched 30 regular & 1 beast (or already has a beast pet)
+    local hasAnyBeast = false
+    local idxMap = type(d.petIndex) == "table" and d.petIndex or {}
+    for k in pairs(idxMap) do
+        if tostring(k):find("pet_bj_", 1, true) then hasAnyBeast = true; break end
+    end
+    local petReady = (tostring(d.petId or "") ~= "") and ((tonumber(d.hatches) or 0) >= 30) and hasAnyBeast
+
+    -- Check Team Lv.80 & Role-BiS Mythic/Secret Crests
+    local teamMaxed = (#team >= 4)
+    local crestsBis = (#team >= 4)
+    for _, cid in ipairs(team) do
+        if type(cid) == "string" and cid ~= "" then
+            local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+            local isEvo = evoMap[cid] == true or (type(cDef) == "table" and cDef.born == true)
+            if (tonumber(lvMap[cid]) or 1) < 80 or not isEvo then
+                teamMaxed = false
+            end
+            local rg = getCrestRoleGroup(m, cid)
+            if not isCrestSatisfiedForRole(m, crestsMap[cid], rg, 4, true) then
+                crestsBis = false
+            end
+        end
+    end
+
+    local items = {
+        { key = "lv55",       label = "Lv.55+ (โค้ดครบ 1.6M)",       done = lvl >= 55 },
+        { key = "has3x",      label = "พาส 3x Speed",                done = has3x },
+        { key = "hasVip",     label = "พาส VIP (+25% Gems)",         done = hasVip },
+        { key = "hasDrops",   label = "พาส 2x Drops (Secret x2)",    done = hasDrops },
+        { key = "hasGemDuo",  label = "คู่เมต้า Rimuru + Shizu",     done = hasGemDuo },
+        { key = "teamMaxed",  label = "ทีมหลัก Lv.80 Awakened ครบ",  done = teamMaxed },
+        { key = "petReady",   label = "Pet (ฟัก 30+1 Beast + สวม)",  done = petReady },
+        { key = "crestsBis",  label = "Crest ทีมตรงสาย Mythic/Sec",  done = crestsBis },
+        { key = "abyssReady", label = "Power 200k+ (Stage 5 วน 3 บอส)", done = power >= 200000 },
+    }
+    local doneCnt = 0
+    local map = {}
+    for _, it in ipairs(items) do
+        map[it.key] = it.done
+        if it.done then doneCnt += 1 end
+    end
+
+    return {
+        items = items,
+        map = map,
+        doneCount = doneCnt,
+        totalCount = #items,
+        allDone = (doneCnt == #items),
+        passes = { speed = has3x, vip = hasVip, drops = hasDrops, autoskip = hasSkip },
+        hasCloverDuo = hasCloverDuo,
+    }
+end
+
+local function formatProgressFields(d, m, snap, rare, chk)
+    local lines = {}
+    for _, it in ipairs(chk.items) do
+        table.insert(lines, (it.done and "✅ " or "⬜ ") .. it.label)
+    end
+
+    -- Rare stock summary
+    local rareLines = {}
+    if #rare.rareGearList > 0 then
+        local gParts = {}
+        for i = 1, math.min(6, #rare.rareGearList) do
+            local g = rare.rareGearList[i]
+            table.insert(gParts, string.format("**%s** x%d", g.name, g.count))
+        end
+        table.insert(rareLines, "⚔️ เกียร์หายาก: " .. table.concat(gParts, " · "))
+    else
+        table.insert(rareLines, "⚔️ เกียร์หายาก: ยังไม่มี")
+    end
+    if #rare.secretBagList > 0 then
+        table.insert(rareLines, "🎒 ใบตัว Secret (ขายได้): " .. table.concat(rare.secretBagList, " · "))
+    end
+    if #rare.ownedSecretNames > 0 then
+        table.insert(rareLines, "🌟 ตัว Secret ในคลัง: " .. table.concat(rare.ownedSecretNames, ", "))
+    end
+    if #rare.rarePetList > 0 then
+        table.insert(rareLines, "🐾 Pet หายาก: " .. table.concat(rare.rarePetList, " · "))
+    end
+
+    -- Active team + crests
+    local teamLines = {}
+    local lvMap = type(d.lv) == "table" and d.lv or {}
+    local crestsMap = type(d.crests) == "table" and d.crests or {}
+    for _, cid in ipairs(type(d.team) == "table" and d.team or {}) do
+        local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+        local crDef = m.Crests and m.Crests.Defs and m.Crests.Defs[crestsMap[cid]]
+        table.insert(teamLines, string.format("%s Lv.%d (%s)",
+            tostring(cDef and cDef.name or cid),
+            tonumber(lvMap[cid]) or 1,
+            tostring(crDef and crDef.name or "No Crest")))
+    end
+
+    return {
+        { name = "💎 เพชร & เรทฟาร์ม", value = string.format("%s (+%s/hr)", formatCommas(snap.gems), formatShort(snap.gemsPerHour)), inline = true },
+        { name = "⚔️ เลเวล & พลังทีม", value = string.format("Lv.%d · Power %s", snap.level, formatShort(snap.power)), inline = true },
+        { name = "🍜 บัฟอาหาร 5 ชม.", value = snap.food.active and string.format("%s (%dh%02dm)", snap.food.name, math.floor(snap.food.leftSec / 3600), math.floor((snap.food.leftSec % 3600) / 60)) or "ไม่มี", inline = true },
+        { name = string.format("📋 ความคืบหน้า (%d/%d)%s", chk.doneCount, chk.totalCount, chk.allDone and " — เสร็จครบหมดแล้ว! 🎉" or ""), value = table.concat(lines, "\n"), inline = false },
+        { name = "🏆 คลังของหายากในไอดี", value = table.concat(rareLines, "\n"), inline = false },
+        { name = "👥 ทีม & Crest ที่ใส่อยู่", value = (#teamLines > 0) and table.concat(teamLines, "\n") or "—", inline = false },
+    }
+end
+
+function APL.SendProgressReportNow(customTitle, customColor, pingOpt)
+    local d = getData()
+    local m = loadModules()
+    if not d then return false, "No game data" end
+    local snap = APL.GetSnapshot()
+    local rare = collectRareInventory(d, m)
+    local chk = computeKaiTunChecklist(d, m)
+    local title = customTitle or (chk.allDone
+        and string.format("🎉 [%s] ไก่ตันเสร็จครบ %d/%d แล้ว!", LocalPlayer.Name, chk.doneCount, chk.totalCount)
+        or string.format("📊 [%s] รายงานความคืบหน้า (%d/%d · Stage %d/5)", LocalPlayer.Name, chk.doneCount, chk.totalCount, tonumber(snap.kaiTunStage) or 0))
+    local desc = string.format("สถานะตอนนี้: **%s**\nงานที่กำลังทำ: `%s`",
+        tostring(snap.kaiTunMode and snap.kaiTunStageName or (state.cfg and state.cfg.FarmMode or "Manual")),
+        tostring(snap.thought))
+    local col = customColor or (chk.allDone and 0x6EE2A8 or 0x9C68FA)
+    local fields = formatProgressFields(d, m, snap, rare, chk)
+    return APL.SendWebhook(title, desc, col, fields, pingOpt)
+end
+
+local function stepWebhook(cfg, d)
     if not cfg.WebhookEnabled then return end
+    local url = tostring(cfg.WebhookUrl or ""):match("^%s*(.-)%s*$") or ""
+    if not url:find("^https?://") then return end
+
+    local m = loadModules()
+    local now = os.clock()
+
+    -- 1. Real-time Rare Drop + Progress + All-Done Watcher (every 5s)
+    if now >= (state.nextWhScanAt or 0) then
+        state.nextWhScanAt = now + 5.0
+        local rare = collectRareInventory(d, m)
+        local chk = computeKaiTunChecklist(d, m)
+        local curStage = tonumber(state.kaiTunStage) or 0
+
+        if not state.whBaseline then
+            -- Silent initial snapshot so existing items/milestones never spam on script start
+            state.whBaseline = {
+                gearIds = rare.gearIds,
+                secretBag = rare.secretBag,
+                ownedSecrets = rare.ownedSecrets,
+                petIds = rare.petIds,
+                secretCrests = rare.secretCrests,
+                passes = chk.passes,
+                checkMap = chk.map,
+                stage = curStage,
+                allDone = chk.allDone,
+            }
+        else
+            local base = state.whBaseline
+
+            -- A. Rare Drop Notifications
+            if cfg.WebhookNotifyRare ~= false then
+                local dropLines = {}
+                local shouldPing = false
+
+                -- New Rare Gear (Limited r=6, Secret r=7, Divine r=8)
+                for gid, gInfo in pairs(rare.gearIds) do
+                    if not base.gearIds[gid] then
+                        local tag = (gInfo.r >= 8 and "🌈 DIVINE GEAR") or (gInfo.r >= 7 and "🔥 SECRET GEAR") or "💎 LIMITED GEAR"
+                        local tot = rare.gearByName[gInfo.name] or 1
+                        table.insert(dropLines, string.format("%s: **%s** [เกรด %s · %d%%] (รวมในไอดี: **%d ชิ้น**)", tag, gInfo.name, gInfo.grade, gInfo.pct, tot))
+                        if gInfo.r >= 7 then shouldPing = true end
+                    end
+                end
+
+                -- New Tradeable Secret/Divine Fighter Item in Bag (sc_*)
+                for cid, sInfo in pairs(rare.secretBag) do
+                    local oldQty = base.secretBag[cid] and base.secretBag[cid].qty or 0
+                    if sInfo.qty > oldQty then
+                        local diff = sInfo.qty - oldQty
+                        local tag = (cid == "soulking") and "🌈 DIVINE FIGHTER (ใบขายได้)" or "🌟 SECRET FIGHTER (ใบขายได้)"
+                        table.insert(dropLines, string.format("%s: **%s** +%d (รวมในกระเป๋า: **%d**)", tag, sInfo.name, diff, sInfo.qty))
+                        shouldPing = true
+                    end
+                end
+
+                -- Newly Unlocked Secret/Divine Fighter in Roster
+                for cid, oInfo in pairs(rare.ownedSecrets) do
+                    if not base.ownedSecrets[cid] then
+                        local tag = oInfo.divine and "🌈 ปลดล็อก DIVINE FIGHTER" or "🌟 ปลดล็อก SECRET FIGHTER"
+                        table.insert(dropLines, string.format("%s: **%s** เข้าทีมแล้ว!", tag, oInfo.name))
+                        shouldPing = true
+                    end
+                end
+
+                -- New Rare Pet (Mythic=4, Secret=5, Divine=6)
+                for pid, pInfo in pairs(rare.petIds) do
+                    if not base.petIds[pid] then
+                        local tag = (pInfo.r >= 6 and "🌈 DIVINE PET") or (pInfo.r >= 5 and "🐉 SECRET PET") or "🐾 MYTHIC PET"
+                        table.insert(dropLines, string.format("%s: **%s**", tag, pInfo.name))
+                        if pInfo.r >= 5 then shouldPing = true end
+                    end
+                end
+
+                -- New Secret Crest (r == 5)
+                for cid, crInfo in pairs(rare.secretCrests) do
+                    local prevCr = base.secretCrests[cid]
+                    if not prevCr or prevCr.id ~= crInfo.id then
+                        local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+                        table.insert(dropLines, string.format("✨ SECRET CREST: **%s** บน **%s**", crInfo.name, tostring(cDef and cDef.name or cid)))
+                        shouldPing = true
+                    end
+                end
+
+                -- Newly Activated Gamepass
+                local passNames = { speed = "3x Speed", vip = "VIP (+25% Gems)", drops = "2x Drops (Secret x2)", autoskip = "Skip Summon" }
+                for pk, hasNow in pairs(chk.passes) do
+                    if hasNow and not base.passes[pk] then
+                        table.insert(dropLines, string.format("🎟️ ได้รับ/เปิดใช้งานพาส: **%s**", passNames[pk] or pk))
+                        shouldPing = true
+                    end
+                end
+
+                if #dropLines > 0 then
+                    local snap = APL.GetSnapshot()
+                    task.spawn(APL.SendWebhook,
+                        string.format("🎁 [%s] ได้ของหายากใหม่!", LocalPlayer.Name),
+                        table.concat(dropLines, "\n"),
+                        0xF266A5,
+                        {
+                            { name = "💎 เพชรตอนนี้", value = formatCommas(snap.gems), inline = true },
+                            { name = "⚔️ เลเวล & Power", value = string.format("Lv.%d · %s", snap.level, formatShort(snap.power)), inline = true },
+                            { name = "📍 โหมดที่กำลังฟาร์ม", value = tostring(snap.thought), inline = false },
+                        },
+                        shouldPing
+                    )
+                end
+            end
+
+            -- B. Milestone / Stage Progress & 100% ALL DONE Notifications
+            if cfg.WebhookNotifyProgress ~= false then
+                local newlyDone = {}
+                for _, it in ipairs(chk.items) do
+                    if it.done and not base.checkMap[it.key] then
+                        table.insert(newlyDone, "✅ " .. it.label)
+                    end
+                end
+                local stageUp = (curStage > (base.stage or 0)) and curStage >= 2
+
+                if chk.allDone and not base.allDone then
+                    -- ALL DONE celebratory report!
+                    task.spawn(APL.SendProgressReportNow,
+                        string.format("🎉 [%s] ไก่ตันเสร็จครบทุกอย่าง 100%% แล้ว (%d/%d)!", LocalPlayer.Name, chk.doneCount, chk.totalCount),
+                        0x6EE2A8,
+                        true
+                    )
+                elseif stageUp or #newlyDone > 0 then
+                    local snap = APL.GetSnapshot()
+                    local headParts = {}
+                    if stageUp then
+                        table.insert(headParts, string.format("🚀 ขึ้น **Stage %d/5**: %s", curStage, tostring(state.kaiTunStageName)))
+                    end
+                    if #newlyDone > 0 then
+                        table.insert(headParts, "**เพิ่งทำเสร็จ:**\n" .. table.concat(newlyDone, "\n"))
+                    end
+                    table.insert(headParts, string.format("\n**กำลังทำต่อ:** `%s`", tostring(snap.thought)))
+                    local fields = formatProgressFields(d, m, snap, rare, chk)
+                    task.spawn(APL.SendWebhook,
+                        string.format("📈 [%s] อัปเดตความคืบหน้า (%d/%d)", LocalPlayer.Name, chk.doneCount, chk.totalCount),
+                        table.concat(headParts, "\n"),
+                        0xFBCD74,
+                        fields,
+                        false
+                    )
+                end
+            end
+
+            -- Update baseline
+            base.gearIds = rare.gearIds
+            base.secretBag = rare.secretBag
+            base.ownedSecrets = rare.ownedSecrets
+            base.petIds = rare.petIds
+            base.secretCrests = rare.secretCrests
+            base.passes = chk.passes
+            base.checkMap = chk.map
+            base.stage = curStage
+            base.allDone = chk.allDone
+        end
+    end
+
+    -- 2. Periodic Progress + Rare Stock Report
     local mins = math.max(5, tonumber(cfg.WebhookIntervalMins) or 30)
     if state.nextWebhookAt == 0 then
-        state.nextWebhookAt = os.clock() + mins * 60
+        state.nextWebhookAt = now + mins * 60
         return
     end
-    if os.clock() < state.nextWebhookAt then return end
-    state.nextWebhookAt = os.clock() + mins * 60
-
-    local snap = APL.GetSnapshot()
-    task.spawn(APL.SendWebhook,
-        "Anime Pixel Legends · Farm Report",
-        string.format("Mode: **%s** · Active Thought: `%s`", tostring(cfg.FarmMode), tostring(snap.thought)),
-        0x9C68FA,
-        {
-            { name = "Gems", value = string.format("💎 %s (+%s/hr)", formatCommas(snap.gems), formatShort(snap.gemsPerHour)), inline = true },
-            { name = "Level & Power", value = string.format("Lv.%d · ⚔️ %s", snap.level, formatShort(snap.power)), inline = true },
-            { name = "Food Buff", value = snap.food.active and string.format("%s (%dm left)", snap.food.name, math.floor(snap.food.leftSec / 60)) or "None", inline = true },
-            { name = "Banner Now", value = string.format("%s (%dm)", snap.featured.name, math.floor(snap.featured.secondsLeft / 60)), inline = true },
-        }
-    )
+    if now < state.nextWebhookAt then return end
+    state.nextWebhookAt = now + mins * 60
+    task.spawn(APL.SendProgressReportNow)
 end
 
 local function hasOwnedPetSubstr(d, sub)
@@ -3819,7 +4271,7 @@ function APL.Step(userCfg)
     stepUpgrades(cfg, d)
     stepAuction(cfg, d)
     stepFarmMode(cfg, d)
-    stepWebhook(cfg)
+    stepWebhook(cfg, d)
     computeBrainSummary(cfg, d)
     restoreCapability()
 end
@@ -3843,6 +4295,8 @@ function APL.Start(userCfg)
     state.running = true
     state.sessionStartAt = os.clock()
     state.sessionStartGems = nil
+    state.whBaseline = nil
+    state.nextWhScanAt = 0
     state.thought = "Initializing BBP APL Engine..."
     state.thoughtKind = "wait"
     pushLog("Engine started")
@@ -5848,19 +6302,31 @@ do
     local colL, colR = makeColumns(p)
 
     local gWh = makeGroup(colL, "Discord Webhook Telemetry", C.purple, "◈")
-    makeToggle(gWh, "Enable Discord Webhook", "ส่งยอด Gems/hr, เลเวล, บัฟอาหาร และแจ้งเตือนสไนป์เข้า Discord",
+    makeToggle(gWh, "Enable Discord Webhook", "เปิดส่งแจ้งเตือนของหายาก + ความคืบหน้า + รายงานเมื่อเสร็จครบเข้า Discord",
         function() return cfg.WebhookEnabled end, function(v) cfg.WebhookEnabled = v; commitConfig("Webhook toggled") end, C.purple)
+    makeToggle(gWh, "Notify Rare Drops (ของหายากทันที)", "แจ้งเตือนทันทีเมื่อได้เกียร์ Limited/Secret/Divine, ตัว Secret/Divine, Pet Mythic+, Secret Crest หรือพาสใหม่",
+        function() return cfg.WebhookNotifyRare ~= false end, function(v) cfg.WebhookNotifyRare = v; commitConfig("Webhook Rare: " .. tostring(v)) end, C.pink)
+    makeToggle(gWh, "Notify Progress & All Done (แจ้งเมื่อเสร็จ)", "แจ้งทุกครั้งที่ผ่านเฟส/ปลดล็อก Milestone และแจ้งเตือนใหญ่ทันทีเมื่อไก่ตันเสร็จครบ 9/9!",
+        function() return cfg.WebhookNotifyProgress ~= false end, function(v) cfg.WebhookNotifyProgress = v; commitConfig("Webhook Progress: " .. tostring(v)) end, C.green)
     makeInputRow(gWh, "Webhook URL", "https://discord.com/api/webhooks/...",
         function() return cfg.WebhookUrl end, function(s) cfg.WebhookUrl = s; commitConfig("Webhook URL saved") end, false)
+    makeInputRow(gWh, "Ping Discord User ID (ว่าง=ไม่แท็ก / everyone)", "",
+        function() return cfg.WebhookPingId or "" end, function(s) cfg.WebhookPingId = s; commitConfig("Webhook Ping saved") end, false)
     makeInputRow(gWh, "Report Interval (mins)", "30", function() return cfg.WebhookIntervalMins end, function(n)
         cfg.WebhookIntervalMins = math.clamp(math.floor(n), 5, 240); commitConfig("Webhook interval updated")
     end, true)
+    makeActionBtn(gWh, "Send Progress & Rare Stock Report Now", C.green, function()
+        task.spawn(function()
+            local ok, code = APL.SendProgressReportNow()
+            showToast(ok and "Progress report sent!" or ("Webhook error: " .. tostring(code)))
+        end)
+    end)
     makeActionBtn(gWh, "Send Test Webhook Now", C.purple, function()
         task.spawn(function()
             local snap = APL.GetSnapshot()
             local ok, code = APL.SendWebhook("BBP Center · Test Connected!",
                 string.format("Player: **%s** · Lv.%d · 💎 %s · ⚔️ %s", LocalPlayer.Name, snap.level, fmtCommas(snap.gems), fmtShort(snap.power)),
-                0xF266A5)
+                0xF266A5, nil, true)
             showToast(ok and "Webhook sent OK!" or ("Webhook error: " .. tostring(code)))
         end)
     end)

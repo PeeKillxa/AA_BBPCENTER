@@ -1955,19 +1955,31 @@ do
     local colL, colR = makeColumns(p)
 
     local gWh = makeGroup(colL, "Discord Webhook Telemetry", C.purple, "◈")
-    makeToggle(gWh, "Enable Discord Webhook", "ส่งยอด Gems/hr, เลเวล, บัฟอาหาร และแจ้งเตือนสไนป์เข้า Discord",
+    makeToggle(gWh, "Enable Discord Webhook", "เปิดส่งแจ้งเตือนของหายาก + ความคืบหน้า + รายงานเมื่อเสร็จครบเข้า Discord",
         function() return cfg.WebhookEnabled end, function(v) cfg.WebhookEnabled = v; commitConfig("Webhook toggled") end, C.purple)
+    makeToggle(gWh, "Notify Rare Drops (ของหายากทันที)", "แจ้งเตือนทันทีเมื่อได้เกียร์ Limited/Secret/Divine, ตัว Secret/Divine, Pet Mythic+, Secret Crest หรือพาสใหม่",
+        function() return cfg.WebhookNotifyRare ~= false end, function(v) cfg.WebhookNotifyRare = v; commitConfig("Webhook Rare: " .. tostring(v)) end, C.pink)
+    makeToggle(gWh, "Notify Progress & All Done (แจ้งเมื่อเสร็จ)", "แจ้งทุกครั้งที่ผ่านเฟส/ปลดล็อก Milestone และแจ้งเตือนใหญ่ทันทีเมื่อไก่ตันเสร็จครบ 9/9!",
+        function() return cfg.WebhookNotifyProgress ~= false end, function(v) cfg.WebhookNotifyProgress = v; commitConfig("Webhook Progress: " .. tostring(v)) end, C.green)
     makeInputRow(gWh, "Webhook URL", "https://discord.com/api/webhooks/...",
         function() return cfg.WebhookUrl end, function(s) cfg.WebhookUrl = s; commitConfig("Webhook URL saved") end, false)
+    makeInputRow(gWh, "Ping Discord User ID (ว่าง=ไม่แท็ก / everyone)", "",
+        function() return cfg.WebhookPingId or "" end, function(s) cfg.WebhookPingId = s; commitConfig("Webhook Ping saved") end, false)
     makeInputRow(gWh, "Report Interval (mins)", "30", function() return cfg.WebhookIntervalMins end, function(n)
         cfg.WebhookIntervalMins = math.clamp(math.floor(n), 5, 240); commitConfig("Webhook interval updated")
     end, true)
+    makeActionBtn(gWh, "Send Progress & Rare Stock Report Now", C.green, function()
+        task.spawn(function()
+            local ok, code = APL.SendProgressReportNow()
+            showToast(ok and "Progress report sent!" or ("Webhook error: " .. tostring(code)))
+        end)
+    end)
     makeActionBtn(gWh, "Send Test Webhook Now", C.purple, function()
         task.spawn(function()
             local snap = APL.GetSnapshot()
             local ok, code = APL.SendWebhook("BBP Center · Test Connected!",
                 string.format("Player: **%s** · Lv.%d · 💎 %s · ⚔️ %s", LocalPlayer.Name, snap.level, fmtCommas(snap.gems), fmtShort(snap.power)),
-                0xF266A5)
+                0xF266A5, nil, true)
             showToast(ok and "Webhook sent OK!" or ("Webhook error: " .. tostring(code)))
         end)
     end)

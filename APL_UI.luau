@@ -123,6 +123,7 @@ local C = {
     green = Color3.fromRGB(110, 226, 168),
     red = Color3.fromRGB(227, 90, 104),
     gold = Color3.fromRGB(251, 205, 116),
+    orange = Color3.fromRGB(255, 166, 94),
 }
 local FONT = Enum.Font.GothamMedium
 local BOLD = Enum.Font.GothamBold
@@ -1499,7 +1500,7 @@ do
     end
 
     local gClaims = makeGroup(colR, "Auto Rewards & Gift Passes", C.cyan, "★")
-    makeToggle(gClaims, "Auto Claim Missions & Milestones", "กดรับเควส + รางวัล Milestone ทุก ~45 วินาที",
+    makeToggle(gClaims, "Auto Claim Missions, Milestones & Index", "กดรับเควส + Milestone + รางวัล Fighter Index (OWN 8/16/32/48/56/ALL) อัตโนมัติ",
         function() return cfg.AutoClaimAll end, function(v) cfg.AutoClaimAll = v; commitConfig("Auto Claim All") end, C.cyan)
     makeToggle(gClaims, "Auto Claim Daily Login", "กดรับรางวัลล็อกอินรายวันอัตโนมัติ",
         function() return cfg.AutoClaimDaily end, function(v) cfg.AutoClaimDaily = v; commitConfig("Auto Claim Daily") end, C.cyan)
@@ -1817,14 +1818,18 @@ do
         function() return cfg.AutoEquipBestTeam end, function(v) cfg.AutoEquipBestTeam = v; commitConfig("Auto Equip Best Team") end, C.gold)
     makeToggle(gTeam, "Auto Equip Best Gear (2 Slots)", "ใส่เกียร์ดีสุดให้ทีมหลัก 2 ช่องตามสาย (ไม่ใส่ซ้ำชิ้น)",
         function() return cfg.AutoEquipBestGear end, function(v) cfg.AutoEquipBestGear = v; commitConfig("Auto Equip Best Gear") end, C.cyan)
+    makeToggle(gTeam, "Auto Salvage Trash Gear (กันกระเป๋าเต็ม)", "ย่อยเกียร์กาก (Common/Epic/Leg < เกรด S ที่ไม่ได้ใส่/ตีบวก) + เปิด Auto-Salvage กันของ Secret หายตอน 100/100",
+        function() return cfg.AutoSalvageTrashGear end, function(v) cfg.AutoSalvageTrashGear = v; commitConfig("Auto Salvage Trash Gear") end, C.orange)
 
-    local quickGrid = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 62) }, gTeam)
+    local quickGrid = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 95) }, gTeam)
     new("UIGridLayout", { CellPadding = UDim2.fromOffset(5, 5), CellSize = UDim2.new(0.5, -3, 0, 28) }, quickGrid)
     local quickDefs = {
-        { text = "จัดทีมเทพทันที",   col = C.green, fn = function() local ok, msg = APL.EquipBestTeamNow(); showToast(ok and ("จัดทีม: " .. tostring(msg)) or tostring(msg)) end },
-        { text = "ถอดทีมทั้งหมด",     col = C.red,   fn = function() local _, msg = APL.UnequipAllNow(); showToast(tostring(msg)) end },
-        { text = "ใส่เกียร์ดีสุดทันที", col = C.cyan,  fn = function() local _, msg = APL.EquipBestGearNow(); showToast(tostring(msg)) end },
-        { text = "ถอดเกียร์ทั้งหมด",    col = C.red,   fn = function() local _, msg = APL.UnequipAllGearNow(); showToast(tostring(msg)) end },
+        { text = "จัดทีมเทพทันที",   col = C.green,  fn = function() local ok, msg = APL.EquipBestTeamNow(); showToast(ok and ("จัดทีม: " .. tostring(msg)) or tostring(msg)) end },
+        { text = "ถอดทีมทั้งหมด",     col = C.red,    fn = function() local _, msg = APL.UnequipAllNow(); showToast(tostring(msg)) end },
+        { text = "ใส่เกียร์ดีสุดทันที", col = C.cyan,   fn = function() local _, msg = APL.EquipBestGearNow(); showToast(tostring(msg)) end },
+        { text = "ถอดเกียร์ทั้งหมด",    col = C.red,    fn = function() local _, msg = APL.UnequipAllGearNow(); showToast(tostring(msg)) end },
+        { text = "ย่อยเกียร์กากทันที",  col = C.orange, fn = function() local _, msg = APL.SalvageTrashGearNow(); showToast(tostring(msg)) end },
+        { text = "รับ Fighter Index",  col = C.gold,   fn = function() local n = APL.ClaimIndexNow(); showToast(n > 0 and ("Claimed " .. n .. " Fighter Index reward(s)!") or "No unclaimed Index rewards") end },
     }
     for _, q in ipairs(quickDefs) do
         local qb = new("TextButton", {

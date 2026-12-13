@@ -696,8 +696,10 @@ APL.AUCTION_PRESETS = {
     { query = "Final Moon Fang",  label = "Final Moon Fang (S)",   defaultMax = 4500000 },
     { query = "Number One Hero",  label = "Number One Hero (S)",   defaultMax = 5500000 },
     { query = "Crimson Lioness",  label = "Crimson Lioness (A)",   defaultMax = 3500000 },
-    { query = "Gun Devil's Maw",  label = "Gun Devil's Maw (S)",   defaultMax = 4000000 },
-    { query = "Ten-Tails",        label = "Ten-Tails Pet (S)",     defaultMax = 4500000 },
+    { query = "Gun Devil's Maw",     label = "Gun Devil's Maw (Gun · 15฿)",  defaultMax = 4000000 },
+    { query = "Fused Devil Scythe",  label = "Fused Devil Scythe (25฿)",     defaultMax = 5500000 },
+    { query = "Staff of Seven Jewels", label = "Staff of Seven Jewels (25฿)", defaultMax = 5500000 },
+    { query = "Ten-Tails",           label = "Ten-Tails Pet (S)",            defaultMax = 4500000 },
     { query = "Wish Dragon",      label = "Wish Dragon Pet (S)",   defaultMax = 6000000 },
 }
 
@@ -748,6 +750,7 @@ local DEFAULT_CONFIG = {
     -- 5. Upgrades, Gear & Crests
     AutoEquipBestTeam = false,
     AutoEquipBestGear = false,
+    AutoSalvageTrashGear = false,
     AutoLevelTeam = false,
     AutoAwakenTeam = false,
     AutoCraftAwakenMedals = false,
@@ -818,6 +821,8 @@ local state = {
     nextRollAt = 0,
     nextTeamAt = 0,
     nextGearEquipAt = 0,
+    nextSalvageAt = 0,
+    autoKeepSynced = false,
     nextCrestAt = 0,
     crestSkipSyncedTier = nil,
     nextUpgradeAt = 0,
@@ -1411,6 +1416,32 @@ function APL.RedeemGiftPassesNow()
     return redeemed
 end
 
+function APL.ClaimIndexNow()
+    local d = getData()
+    local m = loadModules()
+    if type(d) ~= "table" or not m.Meta or type(m.Meta.IndexRewards) ~= "table" then return 0 end
+    local msMap = type(d.ms) == "table" and d.ms or {}
+    local claimed = 0
+    for _, entry in ipairs(m.Meta.IndexRewards) do
+        if type(entry) == "table" and type(entry.id) == "string" and not msMap[entry.id] then
+            local prog = 0
+            if type(m.Meta.MilestoneProgress) == "function" then
+                local okP, pVal = safeCallGame(m.Meta.MilestoneProgress, d, entry)
+                if okP and type(pVal) == "number" then prog = pVal end
+            end
+            if prog >= (tonumber(entry.goal) or 1e9) then
+                local okC, resC = invokeRF("Claim", "milestone", entry.id)
+                if okC and type(resC) == "table" and resC.ok then
+                    claimed += 1
+                    flashAction("Claimed Fighter Index: " .. tostring(entry.text or entry.id) .. "!", "claim", 3.0)
+                end
+                task.wait(0.25)
+            end
+        end
+    end
+    return claimed
+end
+
 function APL.ClaimAllNow()
     local claimed = 0
     for _, kind in ipairs({ "all", "daily", "group", "bonus", "offline" }) do
@@ -1420,6 +1451,7 @@ function APL.ClaimAllNow()
         end
         task.wait(0.25)
     end
+    claimed += APL.ClaimIndexNow()
     if claimed > 0 then
         flashAction("Claimed " .. tostring(claimed) .. " reward categories", "claim", 2.4)
     end
@@ -1439,6 +1471,9 @@ local function stepClaims(cfg)
         task.wait(0.2)
         local okB, resB = invokeRF("Claim", "bonus")
         if okB and type(resB) == "table" and resB.ok then did = true end
+        if APL.ClaimIndexNow() > 0 then
+            did = true
+        end
     end
     if cfg.AutoClaimDaily then
         local ok, res = invokeRF("Claim", "daily")
@@ -1634,6 +1669,7 @@ local function detectFailureModal(m)
 end
 
 local function pickRaidDiffIndex(cfg, power, bossKey)
+    local bKey = bossKey or cfg.RaidBoss or "raid_gun"
     local diffIdx
     if cfg.RaidDiff == "Normal" then
         diffIdx = 1
@@ -1642,14 +1678,26 @@ local function pickRaidDiffIndex(cfg, power, bossKey)
     elseif cfg.RaidDiff == "Abyss" then
         diffIdx = 3
     else
-        -- Solo-safe Auto thresholds (Abyss Gun Devil Rage requires ~200k+ solo)
-        if power >= 200000 then diffIdx = 3
-        elseif power >= 75000 then diffIdx = 2
+        -- Solo-safe Auto thresholds scaled dynamically per raid boss (Gun 76k/200k, Golem 95k/249k, Twin 145k/382k)
+        local m = loadModules()
+        local nmNeed = 75000
+        local abNeed = 200000
+        if m.Raid and type(m.Raid.Rec) == "function" then
+            local ok2, r2 = safeCallGame(m.Raid.Rec, bKey, 2)
+            local ok3, r3 = safeCallGame(m.Raid.Rec, bKey, 3)
+            if ok2 and type(r2) == "number" and r2 > 0 then
+                nmNeed = math.max(75000, math.floor(r2 * 1.10))
+            end
+            if ok3 and type(r3) == "number" and r3 > 0 then
+                abNeed = math.max(200000, math.floor(r3 * 1.48))
+            end
+        end
+        if power >= abNeed then diffIdx = 3
+        elseif power >= nmNeed then diffIdx = 2
         else diffIdx = 1 end
     end
 
     -- Apply automatic downgrade cap if this boss recently failed (until +15% power or 15 min)
-    local bKey = bossKey or cfg.RaidBoss or "raid_gun"
     local cap = state.raidFailDowngrade and state.raidFailDowngrade[bKey]
     if type(cap) == "table" and (cfg.RaidDiff == "Auto" or cfg.KaiTunMode) then
         if power >= (cap.untilPower or 1e12) or os.clock() >= (cap.untilTime or 0) then
@@ -2392,6 +2440,108 @@ local function stepCrestReroll(cfg, d)
     return false
 end
 
+function APL.SalvageTrashGearNow()
+    local d = getData()
+    local m = loadModules()
+    if type(d) ~= "table" or type(d.gear) ~= "table" then return 0, "No gear data" end
+
+    local trash = {}
+    for gid, gObj in pairs(d.gear) do
+        if type(gid) == "string" and type(gObj) == "table" then
+            local isLocked = gObj.lk == true
+            local isUpgraded = (tonumber(gObj.l or gObj.lv or gObj.plus or gObj.u) or 0) > 0
+            local worn = false
+            if m.Meta and type(m.Meta.Wearer) == "function" then
+                local okW, wCid = safeCallGame(m.Meta.Wearer, d, gid)
+                if okW and type(wCid) == "string" and wCid ~= "" then worn = true end
+            end
+            if not worn and type(d.equip) == "table" then
+                for _, slots in pairs(d.equip) do
+                    if type(slots) == "table" then
+                        for _, eqGid in pairs(slots) do
+                            if eqGid == gid then worn = true; break end
+                        end
+                    end
+                    if worn then break end
+                end
+            end
+
+            local dropR = tonumber(gObj.r) or 1
+            local tplR = dropR
+            if m.Equip and type(m.Equip.Def) == "function" then
+                local okD, gDef = safeCallGame(m.Equip.Def, gObj.t)
+                if okD and type(gDef) == "table" and tonumber(gDef.r) then
+                    tplR = tonumber(gDef.r)
+                end
+            end
+
+            local qual = 0
+            if m.Equip and type(m.Equip.Quality) == "function" then
+                local okQ, qVal = safeCallGame(m.Equip.Quality, gObj)
+                if okQ and type(qVal) == "number" then qual = qVal end
+            end
+
+            -- Strictly protect: Equipped, Locked, Upgraded (+1+), Mythic/Limited/Secret/Divine (r>=5), and Grade S/X (>=0.90)
+            if not worn and not isLocked and not isUpgraded and dropR <= 4 and tplR <= 4 and qual < 0.90 then
+                table.insert(trash, gid)
+            end
+        end
+    end
+
+    if #trash == 0 then
+        return 0, "No trash gear to salvage"
+    end
+
+    local totalSalvaged = 0
+    local totalGems = 0
+    local totalOre = 0
+    local idx = 1
+    while idx <= #trash do
+        local chunk = {}
+        for j = idx, math.min(#trash, idx + 39) do
+            table.insert(chunk, trash[j])
+        end
+        local okS, resS = invokeRF("Gear", "salvagemany", chunk)
+        if okS and type(resS) == "table" and resS.ok then
+            totalSalvaged += #chunk
+            totalGems += tonumber(resS.gems) or 0
+            totalOre += tonumber(resS.ore) or 0
+        else
+            break
+        end
+        idx += 40
+        task.wait(0.25)
+    end
+
+    if totalSalvaged > 0 then
+        local msg = string.format("Salvaged %d trash gear (+%s Gems, +%s Ore)", totalSalvaged, formatShort(totalGems), formatShort(totalOre))
+        flashAction(msg, "claim", 3.5)
+        return totalSalvaged, msg
+    end
+    return 0, "Salvage request failed"
+end
+
+local function syncNativeAutoKeep(d)
+    if state.autoKeepSynced then return end
+    local cur = type(d.autoKeep) == "table" and d.autoKeep or {}
+    -- Keep Mythics (all tiers) + Grade S Legendary; auto-salvage Common, Epic, and sub-S Legendary on drop.
+    -- Game guarantees Limited, Secret, Crafted, and X-grade pieces are NEVER auto-salvaged.
+    local want = { common = "", epic = "", legendary = "S", mythic = "SABCD" }
+    local same = (cur.common == want.common)
+        and (cur.epic == want.epic)
+        and (cur.legendary == want.legendary)
+        and (cur.mythic == want.mythic)
+    if same then
+        state.autoKeepSynced = true
+        return
+    end
+    local okK, resK = invokeRF("Gear", "autokeep", want)
+    if okK and type(resK) == "table" and resK.ok then
+        state.autoKeepSynced = true
+        pushLog("Synced native Auto-Salvage (Common/Epic/sub-S Legendary -> Gems+Ore)")
+    end
+end
+
 local function stepUpgrades(cfg, d)
     if cfg.AutoEquipBestTeam and os.clock() >= (state.nextTeamAt or 0) then
         state.nextTeamAt = os.clock() + 14.0
@@ -2423,6 +2573,22 @@ local function stepUpgrades(cfg, d)
         local okG, msgG = APL.EquipBestGearNow()
         if okG and msgG ~= "Best gear already equipped" then
             return true
+        end
+    end
+
+    if cfg.AutoSalvageTrashGear then
+        local gearCount = 0
+        if type(d.gear) == "table" then
+            for _ in pairs(d.gear) do gearCount += 1 end
+        end
+        local urgentBag = gearCount >= 85
+        if urgentBag or os.clock() >= (state.nextSalvageAt or 0) then
+            state.nextSalvageAt = os.clock() + 25.0
+            syncNativeAutoKeep(d)
+            local nSalv = APL.SalvageTrashGearNow()
+            if nSalv > 0 then
+                return true
+            end
         end
     end
 
@@ -2913,6 +3079,7 @@ local function resolveKaiTunConfig(baseCfg, d)
     eff.FoodRefillBelowMins = 240
     eff.AutoEquipBestTeam = true
     eff.AutoEquipBestGear = true
+    eff.AutoSalvageTrashGear = true
     eff.AutoLevelTeam = true
     eff.AutoCraftAwakenMedals = true
 
@@ -3433,6 +3600,7 @@ local C = {
     green = Color3.fromRGB(110, 226, 168),
     red = Color3.fromRGB(227, 90, 104),
     gold = Color3.fromRGB(251, 205, 116),
+    orange = Color3.fromRGB(255, 166, 94),
 }
 local FONT = Enum.Font.GothamMedium
 local BOLD = Enum.Font.GothamBold
@@ -4809,7 +4977,7 @@ do
     end
 
     local gClaims = makeGroup(colR, "Auto Rewards & Gift Passes", C.cyan, "★")
-    makeToggle(gClaims, "Auto Claim Missions & Milestones", "กดรับเควส + รางวัล Milestone ทุก ~45 วินาที",
+    makeToggle(gClaims, "Auto Claim Missions, Milestones & Index", "กดรับเควส + Milestone + รางวัล Fighter Index (OWN 8/16/32/48/56/ALL) อัตโนมัติ",
         function() return cfg.AutoClaimAll end, function(v) cfg.AutoClaimAll = v; commitConfig("Auto Claim All") end, C.cyan)
     makeToggle(gClaims, "Auto Claim Daily Login", "กดรับรางวัลล็อกอินรายวันอัตโนมัติ",
         function() return cfg.AutoClaimDaily end, function(v) cfg.AutoClaimDaily = v; commitConfig("Auto Claim Daily") end, C.cyan)
@@ -5127,14 +5295,18 @@ do
         function() return cfg.AutoEquipBestTeam end, function(v) cfg.AutoEquipBestTeam = v; commitConfig("Auto Equip Best Team") end, C.gold)
     makeToggle(gTeam, "Auto Equip Best Gear (2 Slots)", "ใส่เกียร์ดีสุดให้ทีมหลัก 2 ช่องตามสาย (ไม่ใส่ซ้ำชิ้น)",
         function() return cfg.AutoEquipBestGear end, function(v) cfg.AutoEquipBestGear = v; commitConfig("Auto Equip Best Gear") end, C.cyan)
+    makeToggle(gTeam, "Auto Salvage Trash Gear (กันกระเป๋าเต็ม)", "ย่อยเกียร์กาก (Common/Epic/Leg < เกรด S ที่ไม่ได้ใส่/ตีบวก) + เปิด Auto-Salvage กันของ Secret หายตอน 100/100",
+        function() return cfg.AutoSalvageTrashGear end, function(v) cfg.AutoSalvageTrashGear = v; commitConfig("Auto Salvage Trash Gear") end, C.orange)
 
-    local quickGrid = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 62) }, gTeam)
+    local quickGrid = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 95) }, gTeam)
     new("UIGridLayout", { CellPadding = UDim2.fromOffset(5, 5), CellSize = UDim2.new(0.5, -3, 0, 28) }, quickGrid)
     local quickDefs = {
-        { text = "จัดทีมเทพทันที",   col = C.green, fn = function() local ok, msg = APL.EquipBestTeamNow(); showToast(ok and ("จัดทีม: " .. tostring(msg)) or tostring(msg)) end },
-        { text = "ถอดทีมทั้งหมด",     col = C.red,   fn = function() local _, msg = APL.UnequipAllNow(); showToast(tostring(msg)) end },
-        { text = "ใส่เกียร์ดีสุดทันที", col = C.cyan,  fn = function() local _, msg = APL.EquipBestGearNow(); showToast(tostring(msg)) end },
-        { text = "ถอดเกียร์ทั้งหมด",    col = C.red,   fn = function() local _, msg = APL.UnequipAllGearNow(); showToast(tostring(msg)) end },
+        { text = "จัดทีมเทพทันที",   col = C.green,  fn = function() local ok, msg = APL.EquipBestTeamNow(); showToast(ok and ("จัดทีม: " .. tostring(msg)) or tostring(msg)) end },
+        { text = "ถอดทีมทั้งหมด",     col = C.red,    fn = function() local _, msg = APL.UnequipAllNow(); showToast(tostring(msg)) end },
+        { text = "ใส่เกียร์ดีสุดทันที", col = C.cyan,   fn = function() local _, msg = APL.EquipBestGearNow(); showToast(tostring(msg)) end },
+        { text = "ถอดเกียร์ทั้งหมด",    col = C.red,    fn = function() local _, msg = APL.UnequipAllGearNow(); showToast(tostring(msg)) end },
+        { text = "ย่อยเกียร์กากทันที",  col = C.orange, fn = function() local _, msg = APL.SalvageTrashGearNow(); showToast(tostring(msg)) end },
+        { text = "รับ Fighter Index",  col = C.gold,   fn = function() local n = APL.ClaimIndexNow(); showToast(n > 0 and ("Claimed " .. n .. " Fighter Index reward(s)!") or "No unclaimed Index rewards") end },
     }
     for _, q in ipairs(quickDefs) do
         local qb = new("TextButton", {

@@ -1232,34 +1232,40 @@ local function stepFarmMode(cfg, d)
                 task.wait(0.2)
             end
 
-            -- 3. Auto-downgrade Raid difficulty (debounced 18s) & cleanly leave/restart Raid
+            -- 3. Auto-downgrade Raid difficulty / skip Normal boss (debounced 18s) & cleanly leave/restart Raid
+            --    Only attribute failure if we actually know which boss failed (liveBoss or lastRaidBoss);
+            --    leftover modals from before script reload are dismissed cleanly without blaming the new boss.
             if inRaidContext then
-                local bossKey = liveBoss or cfg.RaidBoss or "raid_gun"
-                local curDiff = liveDiff or state.lastRaidDiff or pickRaidDiffIndex(cfg, power, bossKey)
-                local nextDiff = math.max(1, curDiff - 1)
-                local diffNames = { "Normal", "Nightmare", "Abyss" }
-                if (os.clock() - (state.lastRaidFailAt or 0)) >= 18.0 then
-                    state.lastRaidFailAt = os.clock()
-                    if curDiff > 1 and (cfg.RaidDiff == "Auto" or cfg.KaiTunMode) then
-                        state.raidFailDowngrade[bossKey] = {
-                            maxDiff = nextDiff,
-                            untilPower = math.floor(power * 1.15),
-                            untilTime = os.clock() + 900,
-                        }
-                        flashAction(string.format("Raid Failed (%s) -> Dropped to %s!", diffNames[curDiff] or "?", diffNames[nextDiff] or "Normal"), "farm", 4.5)
-                        pushLog(string.format("Raid failed on %s (%s) @ %s Power -> downgraded to %s for 15m or until %s Power",
-                            bossKey, diffNames[curDiff] or "?", formatShort(power), diffNames[nextDiff] or "Normal", formatShort(math.floor(power * 1.15))))
-                    elseif curDiff <= 1 and cfg.KaiTunMode then
-                        state.raidBossSkip[bossKey] = {
-                            untilPower = math.floor(power * 1.20),
-                            untilTime = os.clock() + 1200,
-                        }
-                        flashAction(string.format("Normal %s too strong -> Skipping 20m & falling back!", bossKey), "farm", 4.5)
-                        pushLog(string.format("Raid failed on %s (Normal) @ %s Power -> skipping boss for 20m or until %s Power",
-                            bossKey, formatShort(power), formatShort(math.floor(power * 1.20))))
-                    else
-                        flashAction("Team Fell -> Gave Up & restarting Raid cleanly...", "farm", 3.5)
+                local bossKey = liveBoss or state.lastRaidBoss
+                if bossKey then
+                    local curDiff = liveDiff or state.lastRaidDiff or pickRaidDiffIndex(cfg, power, bossKey)
+                    local nextDiff = math.max(1, curDiff - 1)
+                    local diffNames = { "Normal", "Nightmare", "Abyss" }
+                    if (os.clock() - (state.lastRaidFailAt or 0)) >= 18.0 then
+                        state.lastRaidFailAt = os.clock()
+                        if curDiff > 1 and (cfg.RaidDiff == "Auto" or cfg.KaiTunMode) then
+                            state.raidFailDowngrade[bossKey] = {
+                                maxDiff = nextDiff,
+                                untilPower = math.floor(power * 1.15),
+                                untilTime = os.clock() + 900,
+                            }
+                            flashAction(string.format("Raid Failed (%s) -> Dropped to %s!", diffNames[curDiff] or "?", diffNames[nextDiff] or "Normal"), "farm", 4.5)
+                            pushLog(string.format("Raid failed on %s (%s) @ %s Power -> downgraded to %s for 15m or until %s Power",
+                                bossKey, diffNames[curDiff] or "?", formatShort(power), diffNames[nextDiff] or "Normal", formatShort(math.floor(power * 1.15))))
+                        elseif curDiff <= 1 and cfg.KaiTunMode then
+                            state.raidBossSkip[bossKey] = {
+                                untilPower = math.floor(power * 1.20),
+                                untilTime = os.clock() + 1200,
+                            }
+                            flashAction(string.format("Normal %s too strong -> Skipping 20m & falling back!", bossKey), "farm", 4.5)
+                            pushLog(string.format("Raid failed on %s (Normal) @ %s Power -> skipping boss for 20m or until %s Power",
+                                bossKey, formatShort(power), formatShort(math.floor(power * 1.20))))
+                        else
+                            flashAction("Team Fell -> Gave Up & restarting Raid cleanly...", "farm", 3.5)
+                        end
                     end
+                else
+                    flashAction("Dismissed leftover Raid failure modal", "farm", 2.5)
                 end
                 invokeRF("Raid", "back")
                 task.wait(0.2)
@@ -2267,7 +2273,8 @@ local function stepUpgrades(cfg, d)
         end
     end
 
-    if stepCrestReroll(cfg, d) then return true end
+    -- Run crest reroll without starving AutoLevelTeam / AutoAwakenTeam / AutoUpgradeEquippedGear below!
+    stepCrestReroll(cfg, d)
 
     if os.clock() < state.nextUpgradeAt then return false end
     if not (cfg.AutoLevelTeam or cfg.AutoAwakenTeam or cfg.AutoUpgradeEquippedGear) then return false end

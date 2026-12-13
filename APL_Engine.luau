@@ -199,6 +199,7 @@ local state = {
     nextRollAt = 0,
     nextTeamAt = 0,
     nextGearEquipAt = 0,
+    nextPetEquipAt = 0,
     nextSalvageAt = 0,
     autoKeepSynced = false,
     nextCrestAt = 0,
@@ -210,6 +211,7 @@ local state = {
     lastRaidFailAt = 0,
     nextFailScanAt = 0,
     raidFailDowngrade = {},
+    raidBossSkip = {},
     nextAuctionAt = 0,
     nextAuctionMailAt = 0,
     nextWebhookAt = 0,
@@ -1106,6 +1108,16 @@ local function detectFailureModal(m)
     }
 end
 
+local function isBossSkipped(bossKey, power)
+    local sk = state.raidBossSkip and state.raidBossSkip[bossKey]
+    if type(sk) ~= "table" then return false end
+    if (tonumber(power) or 0) >= (sk.untilPower or 1e12) or os.clock() >= (sk.untilTime or 0) then
+        state.raidBossSkip[bossKey] = nil
+        return false
+    end
+    return true
+end
+
 local function pickRaidDiffIndex(cfg, power, bossKey)
     local bKey = bossKey or cfg.RaidBoss or "raid_gun"
     local diffIdx
@@ -1127,7 +1139,8 @@ local function pickRaidDiffIndex(cfg, power, bossKey)
                 nmNeed = math.max(75000, math.floor(r2 * 1.10))
             end
             if ok3 and type(r3) == "number" and r3 > 0 then
-                abNeed = math.max(200000, math.floor(r3 * 1.48))
+                local mult = (bKey == "raid_gun") and 1.48 or 1.60
+                abNeed = math.max(200000, math.floor(r3 * mult))
             end
         end
         if power >= abNeed then diffIdx = 3
@@ -1236,6 +1249,14 @@ local function stepFarmMode(cfg, d)
                         flashAction(string.format("Raid Failed (%s) -> Dropped to %s!", diffNames[curDiff] or "?", diffNames[nextDiff] or "Normal"), "farm", 4.5)
                         pushLog(string.format("Raid failed on %s (%s) @ %s Power -> downgraded to %s for 15m or until %s Power",
                             bossKey, diffNames[curDiff] or "?", formatShort(power), diffNames[nextDiff] or "Normal", formatShort(math.floor(power * 1.15))))
+                    elseif curDiff <= 1 and cfg.KaiTunMode then
+                        state.raidBossSkip[bossKey] = {
+                            untilPower = math.floor(power * 1.20),
+                            untilTime = os.clock() + 1200,
+                        }
+                        flashAction(string.format("Normal %s too strong -> Skipping 20m & falling back!", bossKey), "farm", 4.5)
+                        pushLog(string.format("Raid failed on %s (Normal) @ %s Power -> skipping boss for 20m or until %s Power",
+                            bossKey, formatShort(power), formatShort(math.floor(power * 1.20))))
                     else
                         flashAction("Team Fell -> Gave Up & restarting Raid cleanly...", "farm", 3.5)
                     end
@@ -2136,6 +2157,64 @@ local function syncNativeAutoKeep(d)
     end
 end
 
+local function stepAutoBestPet(cfg, d)
+    if not cfg.KaiTunMode or os.clock() < (state.nextPetEquipAt or 0) then return false end
+    state.nextPetEquipAt = os.clock() + 25.0
+    local m = loadModules()
+    if not m.Pets then return false end
+
+    local bag = type(d.petBag) == "table" and d.petBag or {}
+    local curPid = tostring(d.petId or "")
+
+    -- If pet bag is completely empty, hatch 1 starter batch of regular Pet Eggs (never touches Beast Eggs!)
+    if next(bag) == nil and (tonumber(d.petEggs) or 0) >= 1 then
+        local hatchQty = math.min(10, math.floor(tonumber(d.petEggs) or 1))
+        local okH, resH = invokeRF("Pet", "hatch", hatchQty)
+        if okH and type(resH) == "table" and resH.ok then
+            flashAction(string.format("Hatched %dx starter Pet Eggs!", hatchQty), "upgrade", 3.0)
+            state.nextPetEquipAt = os.clock() + 2.0
+            return true
+        end
+        return false
+    end
+
+    local function scorePet(pObj)
+        if type(pObj) ~= "table" then return -1 end
+        local key = tostring(pObj.k or "")
+        local pDef = (m.Pets.Defs and m.Pets.Defs[key]) or (m.Pets.ById and m.Pets.ById[key])
+        local rar = tonumber(type(pDef) == "table" and (pDef.rarity or pDef.r)) or 1
+        local stars = tonumber(pObj.st or pObj.stars) or 0
+        local shiny = (pObj.sh == true or pObj.shiny == true) and 180 or 0
+        local statSum = 0
+        if type(pObj.s) == "table" then
+            for _, v in pairs(pObj.s) do
+                if type(v) == "number" then statSum += v end
+            end
+        end
+        return rar * 1000 + stars * 150 + shiny + statSum * 60
+    end
+
+    local curScore = (curPid ~= "" and bag[curPid]) and scorePet(bag[curPid]) or -1
+    local bestPid, bestScore = nil, curScore
+    for pid, pObj in pairs(bag) do
+        local sc = scorePet(pObj)
+        if sc > bestScore then
+            bestScore = sc
+            bestPid = pid
+        end
+    end
+
+    if bestPid and bestPid ~= curPid and (curScore < 0 or bestScore > curScore * 1.15) then
+        local okE, resE = invokeRF("Pet", "equip", bestPid)
+        if okE and type(resE) == "table" and resE.ok then
+            d.petId = bestPid
+            flashAction("Equipped Best Pet (" .. tostring(bag[bestPid] and bag[bestPid].k or bestPid) .. ")!", "upgrade", 3.0)
+            return true
+        end
+    end
+    return false
+end
+
 local function stepUpgrades(cfg, d)
     if cfg.AutoEquipBestTeam and os.clock() >= (state.nextTeamAt or 0) then
         state.nextTeamAt = os.clock() + 14.0
@@ -2169,6 +2248,8 @@ local function stepUpgrades(cfg, d)
             return true
         end
     end
+
+    if stepAutoBestPet(cfg, d) then return true end
 
     if cfg.AutoSalvageTrashGear then
         local gearCount = 0
@@ -2726,11 +2807,11 @@ local function resolveKaiTunConfig(baseCfg, d)
         return pool[math.clamp(state.kaiTunRotateIdx or 1, 1, #pool)]
     end
 
-    -- Diversified Stage 5 multi-boss rotation (Staff 25฿ + Scythe 25฿ + Gun 15฿ every 20 mins)
+    -- Diversified Stage 5 multi-boss rotation (Staff 25฿ + Scythe 25฿ + Gun 15฿ every 20 mins), skipping any boss on fail-cooldown
     local STAGE5_RAIDS = {
-        { key = "rb_golem", label = "Siege Golem (คฑา 25฿)" },
-        { key = "rb_twin",  label = "Twin Devils (เคียว 25฿)" },
-        { key = "raid_gun", label = "Gun Devil (ปืน 15฿)" },
+        { key = "rb_golem", label = "Siege Golem (คฑา 25฿)",  minPow = 55000 },
+        { key = "rb_twin",  label = "Twin Devils (เคียว 25฿)", minPow = 85000 },
+        { key = "raid_gun", label = "Gun Devil (ปืน 15฿)",    minPow = 30000 },
     }
     local function pickStage5Raid()
         if (state.nextKaiTunBossAt or 0) == 0 then
@@ -2740,8 +2821,20 @@ local function resolveKaiTunConfig(baseCfg, d)
             state.nextKaiTunBossAt = os.clock() + 1200.0
             state.kaiTunBossIdx = ((state.kaiTunBossIdx or 1) % #STAGE5_RAIDS) + 1
         end
-        return STAGE5_RAIDS[math.clamp(state.kaiTunBossIdx or 1, 1, #STAGE5_RAIDS)]
+        local startIdx = math.clamp(state.kaiTunBossIdx or 1, 1, #STAGE5_RAIDS)
+        for off = 0, #STAGE5_RAIDS - 1 do
+            local idx = ((startIdx - 1 + off) % #STAGE5_RAIDS) + 1
+            local cand = STAGE5_RAIDS[idx]
+            if power >= cand.minPow and not isBossSkipped(cand.key, power) then
+                state.kaiTunBossIdx = idx
+                return cand
+            end
+        end
+        return STAGE5_RAIDS[3]
     end
+
+    -- Twin Devils Normal requires ~85k+ Power solo (Rec 57k + heavy Rage/Burn/Freeze); skip if recently failed on Normal
+    local canFarmTwin = needCloverMedal and power >= 85000 and not isBossSkipped("rb_twin", power)
 
     local stage = 1
     local stageName, stageDetail = "", ""
@@ -2817,16 +2910,19 @@ local function resolveKaiTunConfig(baseCfg, d)
         end
 
     elseif (not has3x) or (not hasVip) then
-        -- STAGE 3: Mid-Game Pass Hunt (Gun Devil Raid + Auto-Bid/Snipe 3x Speed & VIP + Quick Twin Devils Medals)
+        -- STAGE 3: Mid-Game Pass Hunt (Gun Devil Raid + Auto-Bid/Snipe 3x Speed & VIP + Safe Twin Devils Medals >= 85k Power)
         stage = 3
         stageName = "กลางเกม (ล่าพาส 3x Speed + VIP)"
-        local farmTwin = needCloverMedal and power >= 20000
-        eff.FarmMode = "Raid"
+        local farmTwin = canFarmTwin
+        local gunTooStrong = (not farmTwin) and (power < 35000 or isBossSkipped("raid_gun", power))
+        eff.FarmMode = gunTooStrong and "Infinite" or "Raid"
         eff.RaidBoss = farmTwin and "rb_twin" or "raid_gun"
         eff.RaidDiff = farmTwin and "Normal" or "Auto"
         eff.AutoWorldBoss = (power >= 50000)
         eff.AutoAwakenTeam = true
-        eff.AutoUpgradeEquippedGear = false
+        -- Gear +0->+5 costs only ~15-20k gems total & doubles power fast (protects 200k reserve)
+        eff.AutoUpgradeEquippedGear = true
+        eff.GearUpgradeKeepGems = 200000
 
         if baseCfg.KaiTunAutoBuyAuction ~= false then
             eff.AutoAuctionSniper = true
@@ -2837,13 +2933,15 @@ local function resolveKaiTunConfig(baseCfg, d)
                 eff.AuctionMaxPrice = 8000000
                 stageDetail = farmTwin
                     and "ตี Twin Devils (Normal · การันตี 2 เหรียญ) Awaken Asta/Yuno + ประมูล 3x Speed"
-                    or "ฟาร์ม Raid บอสปืน + ประมูล/สไนป์ 3x Speed (<=8M)"
+                    or (gunTooStrong
+                        and "ปั้นพลังใน Infinite (รอ >=35k ลงบอสปืน) + ประมูล 3x Speed"
+                        or "ฟาร์ม Raid บอสปืน + ตีบวกเกียร์ + ประมูล/สไนป์ 3x Speed (<=8M)")
             else
                 eff.AuctionQuery = "VIP"
                 eff.AuctionMaxPrice = 9000000
                 stageDetail = farmTwin
                     and "ตี Twin Devils (Normal · การันตี 2 เหรียญ) Awaken Asta/Yuno + ประมูล VIP"
-                    or "มี 3x แล้ว! ฟาร์ม Raid บอสปืน + ประมูล/สไนป์ VIP +25% Gems (<=9M)"
+                    or "มี 3x แล้ว! ฟาร์ม Raid บอสปืน + ตีบวกเกียร์ + ประมูล/สไนป์ VIP (<=9M)"
             end
             -- Protect gem bank until passes are bought (only pull Rimuru/Shizu or Asta/Yuno above pass reserve)
             applyKaiTunSummon({ tempest = true, flamemask = true }, 8500000, true)
@@ -2862,8 +2960,8 @@ local function resolveKaiTunConfig(baseCfg, d)
         stage = 4
         stageName = "กลาง-เลท (ปั้นคู่เมต้า & ดันพลังสู่ Abyss)"
         eff.FarmMode = "Raid"
-        eff.RaidBoss = needCloverMedal and "rb_twin" or "raid_gun"
-        eff.RaidDiff = needCloverMedal and "Normal" or "Auto"
+        eff.RaidBoss = canFarmTwin and "rb_twin" or "raid_gun"
+        eff.RaidDiff = canFarmTwin and "Normal" or "Auto"
         eff.AutoWorldBoss = true
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = true
@@ -2877,12 +2975,12 @@ local function resolveKaiTunConfig(baseCfg, d)
             eff.AuctionQuery = "2x Drops"
             eff.AuctionMaxPrice = 24000000
             eff.AuctionKeepGems = 300000
-            stageDetail = needCloverMedal
+            stageDetail = canFarmTwin
                 and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno + ประมูล 2x Drops"
                 or string.format("Raid บอสปืน (%s/200k Power) + ตีบวกเกียร์ + ออม/ประมูล 2x Drops", formatShort(power))
         else
             eff.AutoAuctionSniper = false
-            stageDetail = needCloverMedal
+            stageDetail = canFarmTwin
                 and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno"
                 or (pullTarget == "clover"
                     and string.format("Raid บอสปืน (%s/200k Power) + สุ่มคู่ Asta/Yuno", formatShort(power))
@@ -2898,8 +2996,8 @@ local function resolveKaiTunConfig(baseCfg, d)
             and "เลทเกม (ล่าพาส 2x Drops + วน 3 บอส)"
             or "เลทเกม (2x Drops ✓ · วน 3 บอส + ล่า Secret)"
         eff.FarmMode = "Raid"
-        eff.RaidBoss = needCloverMedal and "rb_twin" or rotRaid.key
-        eff.RaidDiff = needCloverMedal and "Normal" or "Auto"
+        eff.RaidBoss = canFarmTwin and "rb_twin" or rotRaid.key
+        eff.RaidDiff = canFarmTwin and "Normal" or "Auto"
         eff.AutoWorldBoss = true
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = true
@@ -2915,11 +3013,11 @@ local function resolveKaiTunConfig(baseCfg, d)
             eff.AuctionQuery = target.query
             eff.AuctionMaxPrice = target.max
             eff.AuctionKeepGems = target.priorityDrops and 100000 or 500000
-            local bossLabel = needCloverMedal and "Twin Devils (เหรียญ Awaken)" or rotRaid.label
+            local bossLabel = canFarmTwin and "Twin Devils (เหรียญ Awaken)" or rotRaid.label
             stageDetail = string.format("วนตี %s · ประมูล %s (<=%s)", bossLabel, target.query, formatShort(target.max))
         else
             eff.AutoAuctionSniper = false
-            stageDetail = needCloverMedal
+            stageDetail = canFarmTwin
                 and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno"
                 or (pullTarget == "clover"
                     and ("วนตี " .. rotRaid.label .. " + สุ่มคู่ Asta/Yuno")
@@ -2932,7 +3030,8 @@ local function resolveKaiTunConfig(baseCfg, d)
         eff.CrestMatchRole = true
         eff.CrestTargetMode = "MythicPlus"
         eff.CrestKeepTokens = 50
-        eff.CrestMinRarity = (power >= 135000) and 4 or 3
+        -- Roll Mythic BiS (Drums/Twin/Moon) as soon as Power >= 135k OR surplus Crest Tokens >= 1,500!
+        eff.CrestMinRarity = (power >= 135000 or (tonumber(d.crestTokens) or 0) >= 1500) and 4 or 3
     end
 
     state.kaiTunStage = stage

@@ -104,6 +104,7 @@ local DEFAULT_CONFIG = {
     AutoClaimOffline = false,
     AutoClaimAuctionMail = false,
     AutoRedeemGiftPasses = false,
+    AutoUseUnownedSecrets = false,
 
     -- 3. Food / Cooking (Ramen)
     AutoFoodBuff = false,
@@ -792,6 +793,49 @@ function APL.RedeemGiftPassesNow()
     return redeemed
 end
 
+function APL.UseUnownedSecretFightersNow()
+    local d = getData()
+    local m = loadModules()
+    if type(d) ~= "table" or not m.Pets then return 0 end
+    local owned = type(d.owned) == "table" and d.owned or {}
+    local used = 0
+
+    local pools = {}
+    if type(m.Pets.SecretStacks) == "table" then table.insert(pools, m.Pets.SecretStacks) end
+    if type(m.Pets.LimitedStacks) == "table" then table.insert(pools, m.Pets.LimitedStacks) end
+
+    for _, pool in ipairs(pools) do
+        for k, st in pairs(pool) do
+            if type(st) == "table" then
+                local charId = tostring(st.char or k)
+                local stackKey = tostring(st.key or st.field or ("sc_" .. charId))
+                local qty = 0
+                if type(m.Pets.Eggs) == "function" then
+                    local okQ, qVal = safeCallGame(m.Pets.Eggs, d, stackKey)
+                    if okQ and type(qVal) == "number" then qty = qVal end
+                end
+                if qty <= 0 and st.field and tonumber(d[st.field]) then
+                    qty = tonumber(d[st.field]) or 0
+                end
+                -- Strictly ONLY redeem when NOT yet owned (keeps extra copies 100% tradeable for selling!)
+                if qty > 0 and (owned[charId] == nil or owned[charId] == false) then
+                    local okU, resU = invokeRF("Level", "secret", charId)
+                    if okU and type(resU) == "table" and resU.ok then
+                        used += 1
+                        owned[charId] = 0
+                        state.nextTeamAt = 0
+                        state.nextGearEquipAt = 0
+                        state.nextUpgradeAt = 0
+                        flashAction("Unlocked Secret Fighter: " .. tostring(st.name or charId) .. "!", "snipe", 4.5)
+                    end
+                    task.wait(0.3)
+                end
+            end
+        end
+    end
+    return used
+end
+
 function APL.ClaimIndexNow()
     local d = getData()
     local m = loadModules()
@@ -867,6 +911,11 @@ local function stepClaims(cfg)
     end
     if cfg.AutoRedeemGiftPasses ~= false then
         if APL.RedeemGiftPassesNow() > 0 then
+            did = true
+        end
+    end
+    if cfg.AutoUseUnownedSecrets then
+        if APL.UseUnownedSecretFightersNow() > 0 then
             did = true
         end
     end
@@ -2016,7 +2065,8 @@ local function stepUpgrades(cfg, d)
         for _, cid in pairs(team) do
             if type(cid) == "string" and cid ~= "" then
                 local curLv = tonumber(lvMap[cid]) or 1
-                local cap = (evoMap[cid] and 80) or 60
+                local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
+                local cap = ((evoMap[cid] or (type(cDef) == "table" and cDef.born == true)) and 80) or 60
                 if curLv < cap then
                     for _, scrollId in ipairs({ "l", "m", "s" }) do
                         local have = tonumber(scrolls[scrollId]) or 0
@@ -2040,9 +2090,9 @@ local function stepUpgrades(cfg, d)
     if cfg.AutoAwakenTeam then
         local craftOreCost = (m.Defs and m.Defs.MedalCraft and tonumber(m.Defs.MedalCraft.ore)) or 650
         for _, cid in pairs(team) do
-            if type(cid) == "string" and cid ~= "" and not evoMap[cid] then
+            local cDef = (type(cid) == "string" and cid ~= "") and (m.Defs and m.Defs.Chars and m.Defs.Chars[cid]) or nil
+            if type(cid) == "string" and cid ~= "" and not evoMap[cid] and not (type(cDef) == "table" and cDef.born == true) then
                 local curLv = tonumber(lvMap[cid]) or 1
-                local cDef = m.Defs and m.Defs.Chars and m.Defs.Chars[cid]
                 local rarity = tonumber(type(cDef) == "table" and (cDef.rarity or cDef.r)) or 1
                 local awReq = m.Defs and m.Defs.Awaken and m.Defs.Awaken[rarity]
                 local reqLv = tonumber(type(awReq) == "table" and awReq.level) or 60
@@ -2133,6 +2183,10 @@ local function stepAuction(cfg, d)
             if cfg.AutoRedeemGiftPasses ~= false then
                 task.wait(0.25)
                 APL.RedeemGiftPassesNow()
+            end
+            if cfg.AutoUseUnownedSecrets then
+                task.wait(0.25)
+                APL.UseUnownedSecretFightersNow()
             end
         end
     end
@@ -2482,6 +2536,7 @@ local function resolveKaiTunConfig(baseCfg, d)
     eff.AutoClaimOffline = true
     eff.AutoClaimAuctionMail = true
     eff.AutoRedeemGiftPasses = true
+    eff.AutoUseUnownedSecrets = true
     eff.AutoFreeSummon = true
     eff.AutoFoodBuff = true
     eff.FoodTarget = "AutoGem"

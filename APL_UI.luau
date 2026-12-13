@@ -1508,8 +1508,10 @@ do
         function() return cfg.AutoClaimOffline end, function(v) cfg.AutoClaimOffline = v; commitConfig("Auto Claim Offline") end, C.cyan)
     makeToggle(gClaims, "Auto Claim Auction Mail", "ดูดเพชรคืน/รับของที่ประมูลได้จาก Mail (Lv.50+)",
         function() return cfg.AutoClaimAuctionMail end, function(v) cfg.AutoClaimAuctionMail = v; commitConfig("Auto Auction Mail") end, C.purple)
-    makeToggle(gClaims, "Auto Redeem Gamepass Tokens", "ประมูลได้พาส (เช่น 3x Speed / VIP) กดเปิดใช้ทันทีเฉพาะที่ยังไม่มี",
+    makeToggle(gClaims, "Auto Redeem Gamepass Tokens", "ประมูลได้พาส (เช่น 3x Speed / VIP / 2x Drops) กดเปิดใช้ทันทีเฉพาะที่ยังไม่มี",
         function() return cfg.AutoRedeemGiftPasses end, function(v) cfg.AutoRedeemGiftPasses = v; commitConfig("Auto Redeem Passes") end, C.gold)
+    makeToggle(gClaims, "Auto Use Unowned Secret Fighters", "กดใช้ตัว Secret ในกระเป๋า (เช่น Crimson Lioness / นัม / อิจิ / SK) เฉพาะตัวที่ยังไม่มี (ตัวซ้ำไม่แตะ เก็บไว้ขายได้!)",
+        function() return cfg.AutoUseUnownedSecrets end, function(v) cfg.AutoUseUnownedSecrets = v; commitConfig("Auto Use Unowned Secrets") end, C.pink)
 
     local btnGrid = new("Frame", { BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 32) }, gClaims)
     local b1 = new("TextButton", {

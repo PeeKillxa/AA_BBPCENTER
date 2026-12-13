@@ -2793,25 +2793,71 @@ end
 
 local function stepAutoBestPet(cfg, d)
     if not cfg.KaiTunMode or os.clock() < (state.nextPetEquipAt or 0) then return false end
-    state.nextPetEquipAt = os.clock() + 25.0
+    state.nextPetEquipAt = os.clock() + 18.0
     local m = loadModules()
     if not m.Pets then return false end
 
     local bag = type(d.petBag) == "table" and d.petBag or {}
+    local idxMap = type(d.petIndex) == "table" and d.petIndex or {}
     local curPid = tostring(d.petId or "")
 
-    -- If pet bag is completely empty, hatch 1 starter batch of regular Pet Eggs (never touches Beast Eggs!)
-    if next(bag) == nil and (tonumber(d.petEggs) or 0) >= 1 then
-        local hatchQty = math.min(10, math.floor(tonumber(d.petEggs) or 1))
-        local okH, resH = invokeRF("Pet", "hatch", hatchQty)
-        if okH and type(resH) == "table" and resH.ok then
-            flashAction(string.format("Hatched %dx starter Pet Eggs!", hatchQty), "upgrade", 3.0)
-            state.nextPetEquipAt = os.clock() + 2.0
-            return true
+    local bagCnt = 0
+    for _ in pairs(bag) do bagCnt += 1 end
+    local bagCap = (type(m.Pets.Cap) == "function" and select(2, safeCallGame(m.Pets.Cap, d)))
+        or tonumber(m.Pets.BagCap)
+        or 100
+    local freeRoom = math.max(0, (tonumber(bagCap) or 100) - bagCnt)
+
+    -- Check permanently via server-saved petIndex & petBag whether this account already hatched a Beast Egg
+    local hasAnyBeast = false
+    if type(m.Pets.BeastKeys) == "table" then
+        for _, bk in ipairs(m.Pets.BeastKeys) do
+            if idxMap[bk] then hasAnyBeast = true; break end
         end
-        return false
+    end
+    if not hasAnyBeast then
+        for k in pairs(idxMap) do
+            if tostring(k):find("pet_bj_", 1, true) then hasAnyBeast = true; break end
+        end
+    end
+    if not hasAnyBeast then
+        for _, pObj in pairs(bag) do
+            if type(pObj) == "table" and tostring(pObj.k or ""):find("pet_bj_", 1, true) then
+                hasAnyBeast = true
+                break
+            end
+        end
     end
 
+    -- 1. Hatch 1 Beast Egg per account (if not yet hatched any Tailed Beast pet)
+    if not hasAnyBeast and freeRoom >= 1 and (tonumber(d.beastEggs) or 0) >= 1 then
+        local okB, resB = invokeRF("Pet", "beast", 1)
+        if okB and type(resB) == "table" and resB.ok then
+            flashAction("Hatched 1x Beast Egg (Tailed Beast Pet)!", "snipe", 4.0)
+            state.nextPetEquipAt = os.clock() + 1.5
+            return true
+        end
+    end
+
+    -- 2. Hatch up to 30 regular Pet Eggs per account (tracked permanently via server d.hatches)
+    local totalHatches = tonumber(d.hatches) or 0
+    local targetTotal = 30 + (hasAnyBeast and 1 or 0)
+    local needRegular = math.max(0, targetTotal - totalHatches)
+    local haveEggs = math.floor(tonumber(d.petEggs) or 0)
+    if needRegular > 0 and haveEggs >= 1 and freeRoom >= 1 then
+        local maxBatch = tonumber(m.Pets.HatchMany) or 10
+        local hatchQty = math.min(maxBatch, needRegular, haveEggs, freeRoom)
+        if hatchQty >= 1 then
+            local okH, resH = invokeRF("Pet", "hatch", hatchQty)
+            if okH and type(resH) == "table" and resH.ok then
+                flashAction(string.format("Hatched %dx Pet Eggs (%d/%d)!", hatchQty, math.min(30, totalHatches + hatchQty - (hasAnyBeast and 1 or 0)), 30), "upgrade", 3.0)
+                state.nextPetEquipAt = os.clock() + 1.5
+                return true
+            end
+        end
+    end
+
+    -- 3. Auto-equip the highest-scoring Pet (Wish Dragon > Ten-Tails > Mythic Tailed Beast > highest rarity/stats)
     local function scorePet(pObj)
         if type(pObj) ~= "table" then return -1 end
         local key = tostring(pObj.k or "")
@@ -2838,11 +2884,13 @@ local function stepAutoBestPet(cfg, d)
         end
     end
 
-    if bestPid and bestPid ~= curPid and (curScore < 0 or bestScore > curScore * 1.15) then
+    if bestPid and bestPid ~= curPid and (curScore < 0 or bestScore > curScore * 1.05) then
         local okE, resE = invokeRF("Pet", "equip", bestPid)
         if okE and type(resE) == "table" and resE.ok then
             d.petId = bestPid
-            flashAction("Equipped Best Pet (" .. tostring(bag[bestPid] and bag[bestPid].k or bestPid) .. ")!", "upgrade", 3.0)
+            local pk = tostring(bag[bestPid] and bag[bestPid].k or bestPid)
+            local pDef = m.Pets.Defs and m.Pets.Defs[pk]
+            flashAction("Equipped Best Pet: " .. tostring(pDef and pDef.name or pk) .. "!", "upgrade", 3.5)
             return true
         end
     end

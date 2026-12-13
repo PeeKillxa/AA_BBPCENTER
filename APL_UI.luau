@@ -1961,6 +1961,8 @@ do
         function() return cfg.WebhookNotifyRare ~= false end, function(v) cfg.WebhookNotifyRare = v; commitConfig("Webhook Rare: " .. tostring(v)) end, C.pink)
     makeToggle(gWh, "Notify Progress & All Done (แจ้งเมื่อเสร็จ)", "แจ้งทุกครั้งที่ผ่านเฟส/ปลดล็อก Milestone และแจ้งเตือนใหญ่ทันทีเมื่อไก่ตันเสร็จครบ 9/9!",
         function() return cfg.WebhookNotifyProgress ~= false end, function(v) cfg.WebhookNotifyProgress = v; commitConfig("Webhook Progress: " .. tostring(v)) end, C.green)
+    makeToggle(gWh, "Notify Auction Won (เฉพาะตอนประมูลชนะ)", "แจ้งเตือนเฉพาะตอนบิดชนะหรือซื้อ Buy-Now สำเร็จเท่านั้น (ไม่ส่งสแปมตอนบิดสู้)",
+        function() return cfg.WebhookNotifySnipe ~= false end, function(v) cfg.WebhookNotifySnipe = v; commitConfig("Webhook Auction Won: " .. tostring(v)) end, C.gold)
     makeInputRow(gWh, "Webhook URL", "https://discord.com/api/webhooks/...",
         function() return cfg.WebhookUrl end, function(s) cfg.WebhookUrl = s; commitConfig("Webhook URL saved") end, false)
     makeInputRow(gWh, "Ping Discord User ID (ว่าง=ไม่แท็ก / everyone)", "",

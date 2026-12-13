@@ -852,6 +852,9 @@ local state = {
     rateLimitUntil = 0,
     lastAuctionMatches = {},
     snipedListings = {},
+    trackedBids = {},
+    notifiedMailIds = {},
+    recentBuyNow = {},
     lastSettingSyncAt = 0,
 }
 
@@ -3110,9 +3113,134 @@ local function stepAuction(cfg, d)
     -- 1. Auto Claim Auction Mail (refunded gems & won items)
     if cfg.AutoClaimAuctionMail and os.clock() >= state.nextAuctionMailAt then
         state.nextAuctionMailAt = os.clock() + (cfg.AutoAuctionSniper and 12.0 or 30.0)
+        local mMail = loadModules()
+        -- Snapshot mail box BEFORE claiming so we only notify on ACTUAL won items (never outbid gem refunds or expired returns)
+        local mailBoxBefore = nil
+        if type(d.mail) == "table" and type(d.mail.box) == "table" then
+            mailBoxBefore = d.mail.box
+        elseif type(d.ah) == "table" and type(d.ah.mail) == "table" then
+            mailBoxBefore = d.ah.mail
+        end
+        local wonCandidates = {}
+        if mailBoxBefore then
+            for k, entry in pairs(mailBoxBefore) do
+                if type(entry) == "table" then
+                    local mailId = entry.id or k
+                    local gemsAmt = tonumber(entry.gems) or 0
+                    -- In APL AuctionUI, gemsAmt > 0 is an outbid gem refund or seller gem payout.
+                    -- Won item deliveries have gemsAmt == 0 and item payload table in `entry.g`.
+                    if gemsAmt <= 0 and type(entry.g) == "table" and not state.notifiedMailIds[mailId] then
+                        local skipReason = false
+                        for _, fk in ipairs({ "k", "kind", "why", "tag", "title", "msg", "status", "reason", "t" }) do
+                            local fv = entry[fk]
+                            if type(fv) == "string" then
+                                local low = string.lower(fv)
+                                if low == "ret"
+                                    or low:find("outbid", 1, true)
+                                    or low:find("refund", 1, true)
+                                    or low:find("expir", 1, true)
+                                    or low:find("cancel", 1, true)
+                                    or low:find("return", 1, true)
+                                    or low:find("unsold", 1, true)
+                                    or low:find("sold", 1, true)
+                                    or low:find("payout", 1, true) then
+                                    skipReason = true
+                                    break
+                                end
+                            end
+                        end
+                        if not skipReason then
+                            local nm = nil
+                            if mMail.Auction and type(mMail.Auction.Name) == "function" then
+                                local okNm, resNm = safeCallGame(mMail.Auction.Name, entry.g)
+                                if okNm and resNm ~= nil and tostring(resNm) ~= "" then
+                                    nm = tostring(resNm)
+                                end
+                            end
+                            nm = nm or tostring(entry.g.name or entry.g.t or "Auction Item")
+                            local qty = tonumber(entry.g.q or entry.g.qty or entry.qty) or 1
+                            local paid = tonumber(entry.p or entry.price or entry.paid or entry.bid or entry.cost or 0) or 0
+                            local lid = entry.lid or entry.aid or entry.listing
+                            if paid <= 0 and lid and state.trackedBids[lid] then
+                                paid = tonumber(state.trackedBids[lid].price) or 0
+                            end
+                            if paid <= 0 then
+                                local lowNm = string.lower(nm)
+                                local bestAt = 0
+                                for _, tb in pairs(state.trackedBids) do
+                                    if type(tb) == "table" and string.lower(tostring(tb.name or "")) == lowNm and (tb.at or 0) > bestAt then
+                                        bestAt = tb.at or 0
+                                        paid = tonumber(tb.price) or 0
+                                    end
+                                end
+                            end
+                            table.insert(wonCandidates, {
+                                id = mailId,
+                                lid = lid,
+                                name = nm,
+                                qty = qty,
+                                paid = paid,
+                            })
+                        end
+                    end
+                end
+            end
+        end
+
         local okM, resM = invokeRF("Auction", "claim", "all")
         if okM and type(resM) == "table" and resM.ok and ((tonumber(resM.n) or 0) > 0 or (tonumber(resM.gems) or 0) > 0) then
             flashAction(string.format("Claimed Auction Mail (+%s Gems)", formatShort(resM.gems or 0)), "claim", 2.8)
+            if #wonCandidates > 0 and (tonumber(resM.n) or 0) > 0 then
+                local remainingIds = {}
+                if (tonumber(resM.full) or 0) > 0 then
+                    task.wait(0.25)
+                    local dAfter = getData()
+                    local boxAfter = (type(dAfter) == "table" and type(dAfter.mail) == "table" and type(dAfter.mail.box) == "table") and dAfter.mail.box
+                        or (type(dAfter) == "table" and type(dAfter.ah) == "table" and type(dAfter.ah.mail) == "table" and dAfter.ah.mail or nil)
+                    if boxAfter then
+                        for rk, rv in pairs(boxAfter) do
+                            if type(rv) == "table" then
+                                remainingIds[rv.id or rk] = true
+                            end
+                        end
+                    end
+                end
+                local claimedWins = {}
+                local nowClk = os.clock()
+                for _, wc in ipairs(wonCandidates) do
+                    if not remainingIds[wc.id] then
+                        state.notifiedMailIds[wc.id] = true
+                        if wc.lid then state.trackedBids[wc.lid] = nil end
+                        -- Deduplicate if Buy-Now already sent the win alert seconds ago
+                        local lowNm = string.lower(wc.name)
+                        local bnExp = state.recentBuyNow[lowNm]
+                        if bnExp and nowClk <= bnExp then
+                            state.recentBuyNow[lowNm] = nil
+                        else
+                            table.insert(claimedWins, wc)
+                        end
+                    end
+                end
+                if #claimedWins > 0 and cfg.WebhookEnabled and cfg.WebhookNotifySnipe ~= false then
+                    local winLines = {}
+                    for _, cw in ipairs(claimedWins) do
+                        local qtyTag = (cw.qty > 1) and (" x" .. tostring(cw.qty)) or ""
+                        local priceTag = (cw.paid > 0) and string.format(" · ราคาชนะบิด **%s Gems**", formatCommas(cw.paid)) or ""
+                        table.insert(winLines, string.format("🏆 **%s**%s%s", cw.name, qtyTag, priceTag))
+                    end
+                    local snap = APL.GetSnapshot()
+                    task.spawn(APL.SendWebhook,
+                        string.format("🏆 [%s] ประมูลชนะแล้ว!", LocalPlayer.Name),
+                        table.concat(winLines, "\n"),
+                        0x6EE2A8,
+                        {
+                            { name = "💎 เพชรคงเหลือ", value = formatCommas(snap.gems), inline = true },
+                            { name = "⚔️ เลเวล & Power", value = string.format("Lv.%d · %s", snap.level, formatShort(snap.power)), inline = true },
+                        },
+                        true
+                    )
+                end
+            end
             if cfg.AutoRedeemGiftPasses ~= false then
                 task.wait(0.25)
                 APL.RedeemGiftPassesNow()
@@ -3208,6 +3336,13 @@ local function stepAuction(cfg, d)
         })
 
         local heldOnThis = type(holdMap[item.id]) == "table" and (tonumber(holdMap[item.id].p) or 0) or 0
+        if heldOnThis > 0 then
+            state.trackedBids[item.id] = {
+                name = itemName,
+                price = heldOnThis,
+                at = os.clock(),
+            }
+        end
         local canBuyNow = bo > 0 and bo <= maxPrice and not item.mine and leftSec > 0
         if canBuyNow and m.Auction and type(m.Auction.CanBuyNow) == "function" then
             local okC, resC = safeCallGame(m.Auction.CanBuyNow, item)
@@ -3225,14 +3360,21 @@ local function stepAuction(cfg, d)
                     local okBuy, resBuy = invokeRF("Auction", "buynow", item.id, bo)
                     if okBuy and type(resBuy) == "table" and resBuy.ok then
                         flashAction(string.format("SNIPED %s for %s Gems!", itemName, formatShort(bo)), "snipe", 4.5)
+                        state.recentBuyNow[string.lower(itemName)] = os.clock() + 30.0
                         if cfg.KaiTunMode then
                             state.nextKaiTunRotateAt = os.clock() + 1.0
                         end
-                        if cfg.WebhookEnabled and cfg.WebhookNotifySnipe then
+                        if cfg.WebhookEnabled and cfg.WebhookNotifySnipe ~= false then
+                            local snap = APL.GetSnapshot()
                             task.spawn(APL.SendWebhook,
-                                "Auction Sniped: " .. itemName,
-                                string.format("Bought **%s** for **%s Gems** (Seller: %s)", itemName, formatCommas(bo), tostring(item.n or "?")),
-                                0x6EE2A8
+                                string.format("🏆 [%s] ประมูลชนะแล้ว! (Buy-Now)", LocalPlayer.Name),
+                                string.format("🛒 ซื้อ **%s** สำเร็จในราคา **%s Gems** (ผู้ขาย: %s)", itemName, formatCommas(bo), tostring(item.n or "?")),
+                                0x6EE2A8,
+                                {
+                                    { name = "💎 เพชรคงเหลือ", value = formatCommas(math.max(0, gems - extraCost)), inline = true },
+                                    { name = "⚔️ เลเวล & Power", value = string.format("Lv.%d · %s", snap.level, formatShort(snap.power)), inline = true },
+                                },
+                                true
                             )
                         end
                         state.nextAuctionMailAt = os.clock() + 1.5
@@ -3274,13 +3416,12 @@ local function stepAuction(cfg, d)
             local okBid, resBid = invokeRF("Auction", "bid", bestBid.id, bestBid.nextBid)
             if okBid and type(resBid) == "table" and resBid.ok then
                 flashAction(string.format("BID %s @ %s Gems (%dm left)!", bestBid.name, formatShort(bestBid.nextBid), math.floor(bestBid.leftSec / 60)), "snipe", 4.0)
-                if cfg.WebhookEnabled and cfg.WebhookNotifySnipe then
-                    task.spawn(APL.SendWebhook,
-                        "Auction Bid Placed: " .. bestBid.name,
-                        string.format("Placed top bid on **%s** for **%s Gems** (Ends in %dm)", bestBid.name, formatCommas(bestBid.nextBid), math.floor(bestBid.leftSec / 60)),
-                        0xFBCD74
-                    )
-                end
+                -- Track bid locally without spamming Discord; webhook fires ONLY when actually WON (claimed in Auction Mail)
+                state.trackedBids[bestBid.id] = {
+                    name = bestBid.name,
+                    price = bestBid.nextBid,
+                    at = os.clock(),
+                }
                 state.nextAuctionMailAt = os.clock() + 10.0
                 return true
             end
@@ -6308,6 +6449,8 @@ do
         function() return cfg.WebhookNotifyRare ~= false end, function(v) cfg.WebhookNotifyRare = v; commitConfig("Webhook Rare: " .. tostring(v)) end, C.pink)
     makeToggle(gWh, "Notify Progress & All Done (แจ้งเมื่อเสร็จ)", "แจ้งทุกครั้งที่ผ่านเฟส/ปลดล็อก Milestone และแจ้งเตือนใหญ่ทันทีเมื่อไก่ตันเสร็จครบ 9/9!",
         function() return cfg.WebhookNotifyProgress ~= false end, function(v) cfg.WebhookNotifyProgress = v; commitConfig("Webhook Progress: " .. tostring(v)) end, C.green)
+    makeToggle(gWh, "Notify Auction Won (เฉพาะตอนประมูลชนะ)", "แจ้งเตือนเฉพาะตอนบิดชนะหรือซื้อ Buy-Now สำเร็จเท่านั้น (ไม่ส่งสแปมตอนบิดสู้)",
+        function() return cfg.WebhookNotifySnipe ~= false end, function(v) cfg.WebhookNotifySnipe = v; commitConfig("Webhook Auction Won: " .. tostring(v)) end, C.gold)
     makeInputRow(gWh, "Webhook URL", "https://discord.com/api/webhooks/...",
         function() return cfg.WebhookUrl end, function(s) cfg.WebhookUrl = s; commitConfig("Webhook URL saved") end, false)
     makeInputRow(gWh, "Ping Discord User ID (ว่าง=ไม่แท็ก / everyone)", "",

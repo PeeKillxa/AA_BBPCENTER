@@ -2426,6 +2426,7 @@ end
 local function shouldEventsEngineRun()
     return eventsCfg.AutoJoinMistyVillage == true
         or eventsCfg.AutoJoinEventTower == true
+        or eventsCfg.AutoNextEventFloor == true
         or eventsCfg.AutoBuyDefenses == true
         or eventsCfg.AutoPlaceDefenses == true
         or eventsCfg.AutoRepairDefenses == true

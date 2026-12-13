@@ -187,6 +187,8 @@ local function getRemotes()
         VillageUpgrade = r("request_village_upgrade"),
         EventTowerNext = r("request_start_infinite_tower_from_game"),
         EventTowerOpen = r("open_infinite_tower_portal"),
+        OpenPortalLevel = r("open_portal_level_new"),
+        VoteFinished = r("set_game_finished_vote"),
         DungeonStart = r("dungeon_start"),
         DungeonEnter = r("dungeon_enter_room"),
         DungeonOpenChest = r("dungeon_open_chest"),
@@ -208,6 +210,8 @@ local function loadGameData()
         SwordsmithServiceClient = nil,
         DungeonServiceClient = nil,
         DungeonServiceCore = nil,
+        EventTowerServiceCore = nil,
+        LobbyServiceClient = nil,
         TravellingMerchantServiceClient = nil,
         GUIService = nil,
     }
@@ -240,12 +244,16 @@ local function loadGameData()
         if type(out.Loader.load_core_service) == "function" then
             local okD, dsc = pcall(out.Loader.load_core_service, nil, "DungeonServiceCore")
             if okD and type(dsc) == "table" then out.DungeonServiceCore = dsc end
+            local okET, etc = pcall(out.Loader.load_core_service, nil, "EventTowerServiceCore")
+            if okET and type(etc) == "table" then out.EventTowerServiceCore = etc end
         end
         if type(out.Loader.load_client_service) == "function" then
             local okSw, sw = pcall(out.Loader.load_client_service, nil, "SwordsmithServiceClient")
             if okSw and type(sw) == "table" then out.SwordsmithServiceClient = sw end
             local okDs, ds = pcall(out.Loader.load_client_service, nil, "DungeonServiceClient")
             if okDs and type(ds) == "table" then out.DungeonServiceClient = ds end
+            local okLb, lb = pcall(out.Loader.load_client_service, nil, "LobbyServiceClient")
+            if okLb and type(lb) == "table" then out.LobbyServiceClient = lb end
             local okT, tm = pcall(out.Loader.load_client_service, nil, "TravellingMerchantServiceClient")
             if okT and type(tm) == "table" then out.TravellingMerchantServiceClient = tm end
             local okG, gs = pcall(out.Loader.load_client_service, nil, "GUIService")
@@ -261,7 +269,7 @@ local function getSession()
         return state.cachedSession
     end
     local data = loadGameData()
-    for _, svc in ipairs({ data.SwordsmithServiceClient, data.DungeonServiceClient, data.TravellingMerchantServiceClient, data.GUIService }) do
+    for _, svc in ipairs({ data.SwordsmithServiceClient, data.DungeonServiceClient, data.LobbyServiceClient, data.TravellingMerchantServiceClient, data.GUIService }) do
         if type(svc) == "table" and type(svc.session) == "table" and svc.session.profile_data then
             state.cachedSession = svc.session
             return state.cachedSession
@@ -385,8 +393,74 @@ local function isHigherPriorityActive(myLabel)
     return false, nil
 end
 
+local function resolveActiveEventTower(data, sess)
+    local etc = data and data.EventTowerServiceCore
+    if type(etc) ~= "table" or type(etc.get_current) ~= "function" then
+        return nil, nil, nil, nil
+    end
+    local okC, worldId, worldDef = pcall(etc.get_current, workspace:GetServerTimeNow())
+    if not okC or type(worldId) ~= "string" or worldId == "" then
+        return nil, nil, nil, nil
+    end
+    local cleared = 0
+    if type(etc.get_floors_cleared) == "function" then
+        local okF, fl = pcall(etc.get_floors_cleared, sess, worldId)
+        if okF and type(fl) == "number" then cleared = math.max(0, math.floor(fl)) end
+    end
+    local targetFloor = cleared + 1
+    local levelId = nil
+    if type(etc.get_floor_level_id) == "function" then
+        local okL, lid = pcall(etc.get_floor_level_id, worldId, targetFloor)
+        if okL and type(lid) == "string" and lid ~= "" then
+            levelId = lid
+        elseif cleared >= 1 then
+            targetFloor = cleared
+            local okL2, lid2 = pcall(etc.get_floor_level_id, worldId, targetFloor)
+            if okL2 and type(lid2) == "string" and lid2 ~= "" then
+                levelId = lid2
+            end
+        end
+    end
+    if not levelId then
+        levelId = worldId .. "_" .. tostring(targetFloor)
+    end
+    local towerName = (type(worldDef) == "table" and (worldDef.name or (type(worldDef._event_tower) == "table" and worldDef._event_tower.name))) or worldId
+    return worldId, targetFloor, levelId, tostring(towerName)
+end
+
+local function findOwnedPortalLobbyName(data)
+    local lsc = data and data.LobbyServiceClient
+    if type(lsc) == "table" and type(lsc.current_lobby) == "string" and lsc.current_lobby ~= "" then
+        local mdl = lsc.current_lobby_model
+        if mdl == nil or (typeof(mdl) == "Instance" and mdl.Parent ~= nil and readValue(mdl, "Teleporting", false) ~= true) then
+            return lsc.current_lobby
+        end
+    end
+    local portals = workspace:FindFirstChild("_PORTALS")
+    local lobbies = portals and portals:FindFirstChild("Lobbies")
+    if lobbies then
+        for _, lob in ipairs(lobbies:GetChildren()) do
+            if lob:IsA("Model") then
+                local owner = readValue(lob, "Owner", nil)
+                local active = readValue(lob, "Active", false)
+                local tp = readValue(lob, "Teleporting", false)
+                if owner == LocalPlayer and active and not tp then
+                    return lob.Name
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function stepMistyLobby(cfg, remotes)
-    setEventReady("Event Tower", cfg.AutoJoinEventTower == true)
+    local data = loadGameData()
+    local sess = getSession()
+    local etWorldId, etFloor, etLevelId, etName = nil, nil, nil, nil
+    if cfg.AutoJoinEventTower then
+        etWorldId, etFloor, etLevelId, etName = resolveActiveEventTower(data, sess)
+    end
+    setEventReady("Event Tower", cfg.AutoJoinEventTower == true and etLevelId ~= nil)
     setEventReady("Misty Village", cfg.AutoJoinMistyVillage == true)
     if not (cfg.AutoJoinMistyVillage or cfg.AutoJoinEventTower or cfg.AutoPutScarletOre or cfg.AutoCollectSwords or cfg.AutoUpgradeForge or cfg.AutoUpgradeSwordsmith) then
         return
@@ -394,8 +468,6 @@ local function stepMistyLobby(cfg, remotes)
     if os.clock() < state.nextVillageAt then return end
     state.nextVillageAt = os.clock() + 4.0
 
-    local data = loadGameData()
-    local sess = getSession()
     local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
 
     if cfg.AutoPutScarletOre and (tonumber(norm.swordsmith_scarlet_ore) or 0) > 0 and not cfg.DryRun then
@@ -415,14 +487,38 @@ local function stepMistyLobby(cfg, remotes)
         task.wait(0.2)
     end
 
-    if cfg.AutoJoinEventTower and not cfg.DryRun then
-        local blocked, higher = isHigherPriorityActive("Event Tower")
-        if blocked then
-            state.status = "Yielded to " .. tostring(higher)
+    if cfg.AutoJoinEventTower then
+        if not etLevelId then
+            state.status = "No active Event Tower"
         else
-            state.status = "Join Event Tower"
-            invokeRemote(remotes.Matchmaking, "__EVENT_TOWER")
-            return
+            local blocked, higher = isHigherPriorityActive("Event Tower")
+            if blocked then
+                state.status = "Yielded to " .. tostring(higher)
+            else
+                state.status = string.format("Event Tower F%d (%s)", tonumber(etFloor) or 1, tostring(etName))
+                if not cfg.DryRun then
+                    if cfg.MistyJoinWith == "Find Match" then
+                        invokeRemote(remotes.Matchmaking, etLevelId)
+                    else
+                        -- Exact EventTowerUI flow: open_portal_level_new(levelId, { difficulty="Hard", friends_only=true }) -> request_start_game(portalLobbyName)
+                        local ownedLobby = findOwnedPortalLobbyName(data)
+                        if ownedLobby then
+                            invokeRemote(remotes.StartGame, ownedLobby)
+                        else
+                            invokeRemote(remotes.OpenPortalLevel, etLevelId, { difficulty = "Hard", friends_only = true })
+                            for _ = 1, 10 do
+                                task.wait(0.25)
+                                ownedLobby = findOwnedPortalLobbyName(data)
+                                if ownedLobby then break end
+                            end
+                            if ownedLobby then
+                                invokeRemote(remotes.StartGame, ownedLobby)
+                            end
+                        end
+                    end
+                end
+                return
+            end
         end
     end
 
@@ -889,6 +985,19 @@ function AutoEvents.Step(userCfg)
             setEventReady(lbl, false)
         end
         stepDungeon(cfg, remotes)
+        if cfg.AutoNextEventFloor and not cfg.DryRun and os.clock() >= (state.nextActionAt or 0) then
+            local data = loadGameData()
+            local etc = data and data.EventTowerServiceCore
+            local ld = data and data.Loader and data.Loader.LevelData
+            if etc and type(etc.get_floor_of_level) == "function" and type(ld) == "table" then
+                local okET, etWid, etFl = pcall(etc.get_floor_of_level, ld)
+                if okET and type(etWid) == "string" and isMatchFinishedForDungeon() then
+                    state.nextActionAt = os.clock() + 3.0
+                    state.status = string.format("Event Tower Next Floor (F%d -> F%d)", tonumber(etFl) or 1, (tonumber(etFl) or 1) + 1)
+                    invokeRemote(remotes.VoteFinished, "replay")
+                end
+            end
+        end
         if cfg.AutoRepairDefenses and not cfg.DryRun then
             invokeRemote(remotes.RepairDefenses)
         end

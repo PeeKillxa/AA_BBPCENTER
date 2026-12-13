@@ -62,17 +62,19 @@ APL.RAID_BOSS_LIST = {
 }
 
 APL.AUCTION_PRESETS = {
-    { query = "3x Speed",         label = "3x Battle Speed Pass",  defaultMax = 8000000 },
-    { query = "VIP",              label = "VIP (+25% Gems) Pass",  defaultMax = 9000000 },
-    { query = "Skip Summon",      label = "Skip Summon Pass",      defaultMax = 5000000 },
-    { query = "Final Moon Fang",  label = "Final Moon Fang (S)",   defaultMax = 4500000 },
-    { query = "Number One Hero",  label = "Number One Hero (S)",   defaultMax = 5500000 },
-    { query = "Crimson Lioness",  label = "Crimson Lioness (A)",   defaultMax = 3500000 },
-    { query = "Gun Devil's Maw",     label = "Gun Devil's Maw (Gun · 15฿)",  defaultMax = 4000000 },
-    { query = "Fused Devil Scythe",  label = "Fused Devil Scythe (25฿)",     defaultMax = 5500000 },
-    { query = "Staff of Seven Jewels", label = "Staff of Seven Jewels (25฿)", defaultMax = 5500000 },
-    { query = "Ten-Tails",           label = "Ten-Tails Pet (S)",            defaultMax = 4500000 },
-    { query = "Wish Dragon",      label = "Wish Dragon Pet (S)",   defaultMax = 6000000 },
+    { query = "3x Speed",              label = "3x Battle Speed Pass",         defaultMax = 8000000 },
+    { query = "VIP",                   label = "VIP (+25% Gems) Pass",         defaultMax = 9000000 },
+    { query = "2x Drops",              label = "2x Drops Pass (Secret x2)",    defaultMax = 24000000 },
+    { query = "Skip Summon",           label = "Skip Summon Pass",             defaultMax = 8500000 },
+    { query = "Number One Hero",       label = "Number One Hero (นัม · S)",    defaultMax = 5500000 },
+    { query = "Final Moon Fang",       label = "Final Moon Fang (อิจิ · S)",   defaultMax = 4800000 },
+    { query = "Crimson Lioness",       label = "Crimson Lioness (ไฟ · S)",     defaultMax = 4200000 },
+    { query = "Soul King",             label = "Soul King (sk · Divine)",      defaultMax = 45000000 },
+    { query = "Staff of Seven Jewels", label = "Staff of Seven Jewels (25฿)",  defaultMax = 5500000 },
+    { query = "Fused Devil Scythe",    label = "Fused Devil Scythe (25฿)",     defaultMax = 5500000 },
+    { query = "Gun Devil's Maw",       label = "Gun Devil's Maw (ปืน · 15฿)",  defaultMax = 4000000 },
+    { query = "Ten-Tails",             label = "Ten-Tails Pet (S)",            defaultMax = 4500000 },
+    { query = "Wish Dragon",           label = "Wish Dragon Pet (Divine)",     defaultMax = 6500000 },
 }
 
 local DEFAULT_CONFIG = {
@@ -175,6 +177,8 @@ local state = {
     kaiTunMilestones = nil,
     kaiTunRotateIdx = 1,
     nextKaiTunRotateAt = 0,
+    kaiTunBossIdx = 1,
+    nextKaiTunBossAt = 0,
     actionFlashText = nil,
     actionFlashKind = nil,
     actionFlashUntil = 0,
@@ -1418,11 +1422,11 @@ function APL.BuildBestTeam(d)
 
     -- Priority meta scores from verified tier lists + Rimuru/Shizu & Asta/Yuno synergy cores
     local META_BONUS = {
-        soulking = 9500, herox = 9200, moonfang = 9000, lioness = 8400, despair = 8000,
-        tempest = 8800, flamemask = 8750, windspirit = 8650, antimagic = 8600,
-        knight = 7600, overseer = 7500,
-        sorcerer = 7000, pride = 6900, herohunter = 6800,
-        gemmaster = 5200, reaper = 4800, scientist = 4600,
+        soulking = 16000, herox = 12500, moonfang = 11500, lioness = 11000, despair = 10000,
+        windspirit = 8900, tempest = 8850, flamemask = 8750, antimagic = 8400,
+        overseer = 7800, knight = 7700,
+        sorcerer = 7200, pride = 6900, herohunter = 6800,
+        scientist = 6200, gemmaster = 5200, reaper = 4800,
     }
 
     local candidates = {}
@@ -1437,6 +1441,11 @@ function APL.BuildBestTeam(d)
                 end
                 if not blocked then
                     local rarity = tonumber(cDef.rarity or cDef.r) or 1
+                    local isDivine = (cDef.divine == true) or ((tonumber(cDef.starRank) or 0) >= 9)
+                    local isSecret = (not isDivine) and (
+                        (tonumber(cDef.starRank) or 0) >= 8
+                        or (type(m.Defs.IsSecret) == "function" and select(2, safeCallGame(m.Defs.IsSecret, cid)) == true)
+                    )
                     local curLv = tonumber(lvMap[cid]) or 1
                     local isEvo = evoMap[cid] == true
                     local stars = tonumber(ownVal) or 0
@@ -1449,7 +1458,8 @@ function APL.BuildBestTeam(d)
                             statScore = (tonumber(fs.atk) or 0) * 1.4 + (tonumber(fs.hp) or 0) * 0.15
                         end
                     end
-                    local score = rarity * 25000
+                    local tierBonus = isDivine and 220000 or (isSecret and 160000 or (rarity * 25000))
+                    local score = tierBonus
                         + (META_BONUS[cid] or 0)
                         + (isEvo and 2200 or 0)
                         + curLv * 45
@@ -1460,6 +1470,8 @@ function APL.BuildBestTeam(d)
                     table.insert(candidates, {
                         id = cid,
                         rarity = rarity,
+                        isDivine = isDivine,
+                        isSecret = isSecret,
                         role = role,
                         elem = elem,
                         score = score,
@@ -1483,19 +1495,30 @@ function APL.BuildBestTeam(d)
         return true
     end
 
-    -- Lock in Rimuru + Shizu (Inherited Mask) and Asta + Yuno (Promise of the Wizard King) synergy duos
     local byId = {}
     for _, c in ipairs(candidates) do byId[c.id] = c end
-    if byId.tempest and byId.flamemask then
+
+    -- 1. Always slot Divine (9★) & Secret (8★) carries first so they are NEVER benched by Mythic pairs
+    for _, c in ipairs(candidates) do
+        if #chosen >= maxSlots then break end
+        if c.isDivine or c.isSecret then
+            pick(c.id)
+        end
+    end
+
+    -- 2. Fill remaining slots with Rimuru + Shizu (Wave-start Armor Break) first, then Asta + Yuno if 2+ slots remain
+    --    (With 1 Secret: Secret + Rimuru + Shizu + Wind Spirit Mage -> replaces Asta first!)
+    --    (With 2 Secrets: 2 Secrets + Rimuru + Shizu!)
+    if (#chosen + 2) <= maxSlots and byId.tempest and byId.flamemask then
         pick("tempest")
         pick("flamemask")
     end
-    if byId.antimagic and byId.windspirit then
+    if (#chosen + 2) <= maxSlots and byId.antimagic and byId.windspirit then
         pick("antimagic")
         pick("windspirit")
     end
 
-    -- Fill remaining slots with highest-scoring candidates
+    -- 3. Fill any remaining slots with highest-scoring candidates (e.g. Wind Spirit Mage / Tank / Buffer)
     for _, c in ipairs(candidates) do
         if #chosen >= maxSlots then break end
         pick(c.id)
@@ -2355,6 +2378,7 @@ local function resolveKaiTunConfig(baseCfg, d)
 
     local has3x = hasOwnedPass(d, "speed") or (tonumber(d.speed) or 1) >= 3
     local hasVip = hasOwnedPass(d, "vip")
+    local hasDrops = hasOwnedPass(d, "drops")
     local hasSkip = hasOwnedPass(d, "autoskip") or hasOwnedPass(d, "skip")
     local hasRimuru = owned.tempest ~= nil and owned.tempest ~= false
     local hasShizu = owned.flamemask ~= nil and owned.flamemask ~= false
@@ -2430,6 +2454,7 @@ local function resolveKaiTunConfig(baseCfg, d)
         lv55 = lvl >= 55,
         has3x = has3x,
         hasVip = hasVip,
+        hasDrops = hasDrops,
         hasGemDuo = hasGemDuo,
         hasCloverDuo = hasCloverDuo,
         abyssReady = power >= 200000,
@@ -2455,35 +2480,62 @@ local function resolveKaiTunConfig(baseCfg, d)
     eff.AutoLevelTeam = true
     eff.AutoCraftAwakenMedals = true
 
-    -- Helper for rotating Auction targets cleanly in late stages
+    -- Helper for rotating Auction targets cleanly in late stages (Priority #1: 2x Drops!)
     local function pickAuctionEndgameTarget()
+        if not hasDrops then
+            return { query = "2x Drops", max = 24000000, priorityDrops = true }
+        end
         local pool = {}
-        if not hasSkip then
-            table.insert(pool, { query = "Skip Summon", max = 1500000 })
-        end
-        if not owned.moonfang then
-            table.insert(pool, { query = "Final Moon Fang", max = 3300000 })
-        end
         if not owned.herox then
-            table.insert(pool, { query = "Number One Hero", max = 4200000 })
+            table.insert(pool, { query = "Number One Hero", max = 5500000 })
         end
         if not owned.lioness then
-            table.insert(pool, { query = "Crimson Lioness", max = 2800000 })
+            table.insert(pool, { query = "Crimson Lioness", max = 4200000 })
+        end
+        if not owned.moonfang then
+            table.insert(pool, { query = "Final Moon Fang", max = 4800000 })
+        end
+        if not hasSkip then
+            table.insert(pool, { query = "Skip Summon", max = 8500000 })
         end
         if not hasOwnedPetSubstr(d, "ten") then
-            table.insert(pool, { query = "Ten-Tails", max = 3500000 })
+            table.insert(pool, { query = "Ten-Tails", max = 4500000 })
         end
         if not hasOwnedPetSubstr(d, "wish") then
-            table.insert(pool, { query = "Wish Dragon", max = 4500000 })
+            table.insert(pool, { query = "Wish Dragon", max = 6500000 })
+        end
+        if not owned.soulking then
+            table.insert(pool, { query = "Soul King", max = 45000000 })
         end
         if #pool == 0 then
-            return { query = "Gun Devil's Maw", max = 3000000 }
+            pool = {
+                { query = "Staff of Seven Jewels", max = 5000000 },
+                { query = "Fused Devil Scythe", max = 5000000 },
+                { query = "Gun Devil's Maw", max = 3500000 },
+            }
         end
         if os.clock() >= (state.nextKaiTunRotateAt or 0) then
             state.nextKaiTunRotateAt = os.clock() + 45.0
             state.kaiTunRotateIdx = ((state.kaiTunRotateIdx or 0) % #pool) + 1
         end
         return pool[math.clamp(state.kaiTunRotateIdx or 1, 1, #pool)]
+    end
+
+    -- Diversified Stage 5 multi-boss rotation (Staff 25฿ + Scythe 25฿ + Gun 15฿ every 20 mins)
+    local STAGE5_RAIDS = {
+        { key = "rb_golem", label = "Siege Golem (คฑา 25฿)" },
+        { key = "rb_twin",  label = "Twin Devils (เคียว 25฿)" },
+        { key = "raid_gun", label = "Gun Devil (ปืน 15฿)" },
+    }
+    local function pickStage5Raid()
+        if (state.nextKaiTunBossAt or 0) == 0 then
+            state.nextKaiTunBossAt = os.clock() + 1200.0
+            state.kaiTunBossIdx = 1
+        elseif os.clock() >= state.nextKaiTunBossAt then
+            state.nextKaiTunBossAt = os.clock() + 1200.0
+            state.kaiTunBossIdx = ((state.kaiTunBossIdx or 1) % #STAGE5_RAIDS) + 1
+        end
+        return STAGE5_RAIDS[math.clamp(state.kaiTunBossIdx or 1, 1, #STAGE5_RAIDS)]
     end
 
     local stage = 1
@@ -2614,15 +2666,15 @@ local function resolveKaiTunConfig(baseCfg, d)
 
         local pullTarget = applyKaiTunSummon({ tempest = true, flamemask = true, knight = true, overseer = true }, 150000, true)
 
-        if baseCfg.KaiTunAutoBuyAuction ~= false and not hasSkip then
+        if baseCfg.KaiTunAutoBuyAuction ~= false and not hasDrops then
             eff.AutoAuctionSniper = true
             eff.AuctionAllowBid = true
-            eff.AuctionQuery = "Skip Summon"
-            eff.AuctionMaxPrice = 5000000
+            eff.AuctionQuery = "2x Drops"
+            eff.AuctionMaxPrice = 24000000
             eff.AuctionKeepGems = 300000
             stageDetail = needCloverMedal
-                and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno + ประมูล Skip Summon"
-                or string.format("Raid บอสปืน (%s/200k Power) + ตีบวกเกียร์ + ประมูล Skip Summon", formatShort(power))
+                and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno + ประมูล 2x Drops"
+                or string.format("Raid บอสปืน (%s/200k Power) + ตีบวกเกียร์ + ออม/ประมูล 2x Drops", formatShort(power))
         else
             eff.AutoAuctionSniper = false
             stageDetail = needCloverMedal
@@ -2633,18 +2685,23 @@ local function resolveKaiTunConfig(baseCfg, d)
         end
 
     else
-        -- STAGE 5: Endgame Scaling (Abyss/Auto Gun Devil + Endgame Secrets, Asta/Yuno & Tier-S Pets)
+        -- STAGE 5: Endgame Multi-Boss Profit Farm (2x Drops FIRST -> Rotate Golem/Twin/Gun + Hunt Secrets & Pets)
         stage = 5
-        stageName = "เลทเกม (Abyss Gun Devil + ล่า Secret/Pet)"
+        local rotRaid = pickStage5Raid()
+        local huntDropsFirst = (baseCfg.KaiTunAutoBuyAuction ~= false) and (not hasDrops)
+        stageName = huntDropsFirst
+            and "เลทเกม (ล่าพาส 2x Drops + วน 3 บอส)"
+            or "เลทเกม (2x Drops ✓ · วน 3 บอส + ล่า Secret)"
         eff.FarmMode = "Raid"
-        eff.RaidBoss = needCloverMedal and "rb_twin" or "raid_gun"
+        eff.RaidBoss = needCloverMedal and "rb_twin" or rotRaid.key
         eff.RaidDiff = needCloverMedal and "Normal" or "Auto"
         eff.AutoWorldBoss = true
         eff.AutoAwakenTeam = true
         eff.AutoUpgradeEquippedGear = true
-        eff.GearUpgradeKeepGems = 400000
+        eff.GearUpgradeKeepGems = huntDropsFirst and 24000000 or 400000
 
-        local pullTarget = applyKaiTunSummon({ tempest = true, flamemask = true, knight = true, overseer = true, sorcerer = true, pride = true }, 500000, true)
+        local summonReserve = huntDropsFirst and 24000000 or 500000
+        local pullTarget = applyKaiTunSummon({ tempest = true, flamemask = true, knight = true, overseer = true, sorcerer = true, pride = true }, summonReserve, true)
 
         if baseCfg.KaiTunAutoBuyAuction ~= false then
             local target = pickAuctionEndgameTarget()
@@ -2652,17 +2709,16 @@ local function resolveKaiTunConfig(baseCfg, d)
             eff.AuctionAllowBid = true
             eff.AuctionQuery = target.query
             eff.AuctionMaxPrice = target.max
-            eff.AuctionKeepGems = 500000
-            stageDetail = needCloverMedal
-                and ("ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno · สไนป์ " .. target.query)
-                or ("ฟาร์ม Abyss บอสปืน + อาหาร 5h · สไนป์ " .. target.query .. " (<=" .. formatShort(target.max) .. ")")
+            eff.AuctionKeepGems = target.priorityDrops and 100000 or 500000
+            local bossLabel = needCloverMedal and "Twin Devils (เหรียญ Awaken)" or rotRaid.label
+            stageDetail = string.format("วนตี %s · ประมูล %s (<=%s)", bossLabel, target.query, formatShort(target.max))
         else
             eff.AutoAuctionSniper = false
             stageDetail = needCloverMedal
                 and "ฟาร์ม Twin Devils หาเหรียญ Awaken Asta/Yuno"
                 or (pullTarget == "clover"
-                    and "ฟาร์ม Abyss บอสปืน + สุ่มคู่ Asta/Yuno (Clover Rivals)"
-                    or "ฟาร์ม Abyss บอสปืนเต็มสูบ + อาหาร 5h + ดันทีม S-Tier")
+                    and ("วนตี " .. rotRaid.label .. " + สุ่มคู่ Asta/Yuno")
+                    or ("วนตี " .. rotRaid.label .. " + อาหาร 5h + World Boss"))
         end
     end
 

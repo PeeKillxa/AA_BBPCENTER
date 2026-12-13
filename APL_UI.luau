@@ -2110,16 +2110,17 @@ refreshUI = function()
                 return done and ("<font color=\"#6EE2A8\">✓ " .. txt .. "</font>") or ("<font color=\"#9A9EB2\">○ " .. txt .. "</font>")
             end
             kaiTunStatusLbl.Text = string.format(
-                "<b><font color=\"#FBCD74\">[Stage %d/5] %s</font></b>\n<font color=\"#F4F6FC\">กำลังทำ:</font> %s\n%s  ·  %s  ·  %s  ·  %s  ·  %s  ·  %s",
+                "<b><font color=\"#FBCD74\">[Stage %d/5] %s</font></b>\n<font color=\"#F4F6FC\">กำลังทำ:</font> %s\n%s  ·  %s  ·  %s  ·  %s  ·  %s  ·  %s  ·  %s",
                 tonumber(snap.kaiTunStage) or 1,
                 escRich(snap.kaiTunStageName),
                 escRich(snap.kaiTunDetail),
                 chk(ms.lv15, "Lv.15"),
-                chk(ms.lv55, "Lv.55 โค้ดครบ"),
+                chk(ms.lv55, "Lv.55 โค้ด"),
                 chk(ms.has3x, "3x Speed"),
-                chk(ms.hasVip, "VIP +25%"),
+                chk(ms.hasVip, "VIP"),
+                chk(ms.hasDrops, "2x Drops"),
                 chk(ms.hasGemDuo, "Rimuru+Shizu"),
-                chk(ms.abyssReady, "Abyss 135k+")
+                chk(ms.abyssReady, "Abyss 200k+")
             )
         else
             kaiTunStatusLbl.Text = "<font color=\"#9A9EB2\">สถานะ: ปิดอยู่ — เปิดสวิตช์ <b>โหมดไก่ตัน</b> (หรือปุ่ม <b>ไก่ตัน</b> มุมขวาบน) เพื่อให้สคริปต์เดินระบบให้ทั้งหมด</font>"

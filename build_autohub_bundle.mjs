@@ -40,8 +40,9 @@ local StarterGui = game:GetService("StarterGui")
 
 local AA_UNIVERSE_ID = 3183403065
 local AA_KNOWN_PLACES = {
-    [8304191830] = true, -- AA Lobby
-    [8349889591] = true, -- AA Match
+    [8304191830] = true,  -- AA Lobby & Heaven's Stadium Lobby
+    [8349889591] = true,  -- AA Match (Game-0)
+    [14229762361] = true, -- AA Match (Game-2 / Heaven's Stadium)
 }
 
 local APL_UNIVERSE_ID = 10774764208

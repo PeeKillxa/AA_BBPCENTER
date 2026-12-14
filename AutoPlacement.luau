@@ -310,6 +310,7 @@ local function resolveCore()
         PriorityRF = endpoints and endpoints:FindFirstChild("change_priority") or nil,
         VoteStartRF = endpoints and endpoints:FindFirstChild("vote_start") or nil,
         VoteSkipRF = endpoints and endpoints:FindFirstChild("vote_wave_skip") or nil,
+        VoteSkipHordeRF = endpoints and endpoints:FindFirstChild("vote_skip_horde") or nil,
     }
     return state.core
 end
@@ -418,9 +419,185 @@ local function isValidHit(core, inst, def, placeAnywhere)
     return true, onHill and "hill" or "ground"
 end
 
+local function parseArenaVec3(raw)
+    if typeof(raw) == "Vector3" then return raw end
+    if type(raw) ~= "string" then return nil end
+    local x, y, z = raw:match("([%-%d%.]+)%s*,%s*([%-%d%.]+)%s*,%s*([%-%d%.]+)")
+    if x and y and z then
+        return Vector3.new(tonumber(x) or 0, tonumber(y) or 0, tonumber(z) or 0)
+    end
+    return nil
+end
+
+local function collectArenaWaypoints()
+    local arena = workspace:FindFirstChild("_arena")
+    if not arena then return nil, nil, 0 end
+
+    local basePos = parseArenaVec3(arena:GetAttribute("_base_centre"))
+    if not basePos then
+        local basesSub = arena:FindFirstChild("bases")
+        local b1 = basesSub and basesSub:FindFirstChild("1")
+        if b1 and b1:IsA("BasePart") then basePos = b1.Position end
+    end
+    if not basePos then return nil, nil, 0 end
+
+    local floorY = tonumber(arena:GetAttribute("_floor_y")) or basePos.Y
+    local keepOut = tonumber(arena:GetAttribute("_base_keep_out")) or 9.0
+    basePos = Vector3.new(basePos.X, floorY, basePos.Z)
+
+    local lanes = {}
+    local routesRaw = arena:GetAttribute("_routes")
+    if type(routesRaw) == "string" and #routesRaw > 0 then
+        local byDoor = {}
+        for entry in routesRaw:gmatch("[^;]+") do
+            local x0, z0, x1, z1, dId = entry:match("([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),?(%d*)")
+            local nx0, nz0, nx1, nz1 = tonumber(x0), tonumber(z0), tonumber(x1), tonumber(z1)
+            if nx0 and nz0 and nx1 and nz1 then
+                local idx = tonumber(dId) or 1
+                byDoor[idx] = byDoor[idx] or {}
+                table.insert(byDoor[idx], { x0 = nx0, z0 = nz0, x1 = nx1, z1 = nz1 })
+            end
+        end
+
+        for dIdx, segs in pairs(byDoor) do
+            -- Chain directed segments from spawn door -> base, subsampled every ~6 studs
+            local adj = {}
+            local inDeg = {}
+            local nodes = {}
+            local function nKey(x, z)
+                return tostring(math.floor(x * 10 + 0.5)) .. "," .. tostring(math.floor(z * 10 + 0.5))
+            end
+            for _, s in ipairs(segs) do
+                local k0 = nKey(s.x0, s.z0)
+                local k1 = nKey(s.x1, s.z1)
+                nodes[k0] = Vector3.new(s.x0, floorY, s.z0)
+                nodes[k1] = Vector3.new(s.x1, floorY, s.z1)
+                adj[k0] = adj[k0] or {}
+                table.insert(adj[k0], k1)
+                inDeg[k1] = (inDeg[k1] or 0) + 1
+            end
+
+            -- Pick start node with inDeg == 0 farthest from basePos
+            local startKey, bestD2 = nil, -1
+            for k, p in pairs(nodes) do
+                if (inDeg[k] or 0) == 0 then
+                    local d2 = (p.X - basePos.X) ^ 2 + (p.Z - basePos.Z) ^ 2
+                    if d2 > bestD2 then bestD2 = d2; startKey = k end
+                end
+            end
+            if not startKey then
+                for k, p in pairs(nodes) do
+                    local d2 = (p.X - basePos.X) ^ 2 + (p.Z - basePos.Z) ^ 2
+                    if d2 > bestD2 then bestD2 = d2; startKey = k end
+                end
+            end
+
+            local pts = {}
+            local visited = {}
+            local cur = startKey
+            local lastAdded = nil
+            local steps = 0
+            while cur and not visited[cur] and steps < 2000 do
+                visited[cur] = true
+                steps += 1
+                local p = nodes[cur]
+                if p and (not lastAdded or (p - lastAdded).Magnitude >= 6.0) then
+                    table.insert(pts, p)
+                    lastAdded = p
+                end
+                local nextList = adj[cur]
+                if not nextList or #nextList == 0 then break end
+                -- Choose unvisited neighbor closest to basePos
+                local bestNext, bestDist = nil, math.huge
+                for _, nk in ipairs(nextList) do
+                    if not visited[nk] and nodes[nk] then
+                        local np = nodes[nk]
+                        local d2 = (np.X - basePos.X) ^ 2 + (np.Z - basePos.Z) ^ 2
+                        if d2 < bestDist then bestDist = d2; bestNext = nk end
+                    end
+                end
+                cur = bestNext
+            end
+
+            -- If chain only covered a small fraction, fall back to distance-sorted midpoints
+            if #pts < 3 and #segs >= 3 then
+                local mids = {}
+                for _, s in ipairs(segs) do
+                    local mx, mz = (s.x0 + s.x1) * 0.5, (s.z0 + s.z1) * 0.5
+                    local d2 = (mx - basePos.X) ^ 2 + (mz - basePos.Z) ^ 2
+                    table.insert(mids, { p = Vector3.new(mx, floorY, mz), d2 = d2 })
+                end
+                table.sort(mids, function(a, b) return a.d2 > b.d2 end)
+                pts = {}
+                lastAdded = nil
+                for _, m in ipairs(mids) do
+                    if not lastAdded or (m.p - lastAdded).Magnitude >= 7.0 then
+                        table.insert(pts, m.p)
+                        lastAdded = m.p
+                    end
+                end
+            end
+
+            if #pts >= 1 then
+                if (pts[#pts] - basePos).Magnitude > 4.0 then
+                    table.insert(pts, basePos)
+                end
+                if #pts >= 2 then
+                    lanes[dIdx] = pts
+                end
+            end
+        end
+    end
+
+    -- Fallback to open doors / horde spawns if _routes is not populated yet
+    if next(lanes) == nil then
+        local doorsRaw = arena:GetAttribute("_open_doors") or arena:GetAttribute("_horde_spawns")
+        if type(doorsRaw) == "string" and #doorsRaw > 0 then
+            local idx = 0
+            for pairStr in doorsRaw:gmatch("[^;]+") do
+                local dx, dz = pairStr:match("([%-%d%.]+)%s*,%s*([%-%d%.]+)")
+                local ndx, ndz = tonumber(dx), tonumber(dz)
+                if ndx and ndz then
+                    idx += 1
+                    local sp = Vector3.new(ndx, floorY, ndz)
+                    local dir = basePos - sp
+                    local dist = dir.Magnitude
+                    if dist > 4 then
+                        local u = dir / dist
+                        -- Clamp outer point inside arena floor radius (~125 studs)
+                        local startPt = (dist > 125) and (basePos - u * 115) or sp
+                        local midPt = startPt:Lerp(basePos, 0.5)
+                        lanes[idx] = { startPt, midPt, basePos }
+                    end
+                end
+            end
+        end
+    end
+
+    -- Final fallback: 4 cardinal rays into basePos
+    if next(lanes) == nil then
+        local dirs = {
+            Vector3.new(0, 0, -65),
+            Vector3.new(0, 0, 65),
+            Vector3.new(-65, 0, 0),
+            Vector3.new(65, 0, 0),
+        }
+        for i, off in ipairs(dirs) do
+            lanes[i] = { basePos + off, basePos + off * 0.5, basePos }
+        end
+    end
+
+    return lanes, basePos, keepOut
+end
+
 local function collectLaneWaypoints()
+    local arenaLanes, arenaBase, arenaKeepOut = collectArenaWaypoints()
+    if arenaLanes and next(arenaLanes) ~= nil then
+        return arenaLanes, true, arenaBase, arenaKeepOut
+    end
+
     local bases = workspace:FindFirstChild("_BASES")
-    if not bases then return {} end
+    if not bases then return {}, false, nil, 0 end
     local group = bases:FindFirstChild("pve") or bases:FindFirstChild("player")
     if not group then
         for _, child in ipairs(bases:GetChildren()) do
@@ -470,7 +647,7 @@ local function collectLaneWaypoints()
             lanes[laneIdx] = pts
         end
     end
-    return lanes
+    return lanes, false, nil, 0
 end
 
 local function buildRoadModel(lanes, cellSize, maxWidth)
@@ -577,13 +754,13 @@ end
 function AutoPlace.ScanMap(cfg)
     cfg = cfg or state.cfg or DEFAULT_CONFIG
     local core = resolveCore()
-    local lanes = collectLaneWaypoints()
+    local lanes, isArena, arenaBase, arenaKeepOut = collectLaneWaypoints()
     if next(lanes) == nil then return nil end
 
     local road = buildRoadModel(lanes, cfg.CellSize, cfg.SpotMaxWidth)
     local ground, hill = getTerrainFolders(core)
     local step = math.max(0.5, tonumber(cfg.SpotStep) or 2)
-    local maxOff = cfg.SpotMaxWidth
+    local maxOff = isArena and math.max(cfg.SpotMaxWidth or 24, 34) or cfg.SpotMaxWidth
 
     local minX, maxX, minZ, maxZ = math.huge, -math.huge, math.huge, -math.huge
     for _, seg in ipairs(road.allSegs) do
@@ -601,11 +778,19 @@ function AutoPlace.ScanMap(cfg)
     local list, groundCount, hillCount = {}, 0, 0
     local budgetStart = os.clock()
     local placeAnywhere = cfg.PlaceAnywhere == true
-    local minOff = placeAnywhere and 0 or (tonumber(cfg.MinRoadOffset) or 3)
+    local minOff = placeAnywhere and 0 or (isArena and math.min(tonumber(cfg.MinRoadOffset) or 2, 1.5) or (tonumber(cfg.MinRoadOffset) or 3))
+    local baseKeepOutSq = (isArena and arenaBase and arenaKeepOut > 0) and ((arenaKeepOut + 1.5) ^ 2) or 0
 
     for x = gxStart, gxEnd, step do
         for z = gzStart, gzEnd, step do
-            local proj = projectPoint(road, x, z)
+            local skipBaseRing = false
+            if baseKeepOutSq > 0 and arenaBase then
+                local bdx, bdz = x - arenaBase.X, z - arenaBase.Z
+                if (bdx * bdx + bdz * bdz) < baseKeepOutSq then
+                    skipBaseRing = true
+                end
+            end
+            local proj = (not skipBaseRing) and projectPoint(road, x, z) or nil
             if proj and proj.off <= maxOff and proj.off >= minOff then
                 local hit = raycastPlacement(core, Vector3.new(x, proj.roadY + 60, z), Vector3.new(0, -180, 0), placeAnywhere)
                 if hit and hit.Instance and hit.Instance.Name ~= "_donotplace" then
@@ -1041,6 +1226,13 @@ local function handleMatchVotes(core, cfg)
         if skipGui and skipGui.Enabled then
             state.lastVoteSkip = now
             invokeRemote(core.VoteSkipRF)
+        end
+    end
+    if cfg.AutoSkip and core.VoteSkipHordeRF and (now - (state.lastVoteHorde or 0)) >= 2.0 then
+        local hordeGui = pgui:FindFirstChild("_HordeVote")
+        if hordeGui and hordeGui.Enabled then
+            state.lastVoteHorde = now
+            invokeRemote(core.VoteSkipHordeRF)
         end
     end
 end
@@ -2325,11 +2517,17 @@ end
 function AutoPlace.Step(cfg)
     cfg = cfg or state.cfg or DEFAULT_CONFIG
     local core = resolveCore()
+    if (core.Loader and (core.Loader.IsLobby == true or core.Loader.IsArenaLobby == true)) or game.PlaceId == 8304191830 then
+        return nil
+    end
     local bases = workspace:FindFirstChild("_BASES")
     if not bases then return nil end
 
     local terrain = workspace:FindFirstChild("_terrain")
     local ground, hill = getTerrainFolders(core)
+    local arena = workspace:FindFirstChild("_arena")
+    local arenaRouteSig = arena and (tostring(arena:GetAttribute("_open_doors") or "") .. "|" .. tostring(#tostring(arena:GetAttribute("_routes") or ""))) or nil
+    local arenaRouteChanged = (arena ~= nil) and (state.arenaRouteSig ~= arenaRouteSig)
     local dataFolder = workspace:FindFirstChild("_DATA")
     local gameFinished = dataFolder and dataFolder:FindFirstChild("GameFinished")
     local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
@@ -2361,7 +2559,7 @@ function AutoPlace.Step(cfg)
         return nil
     end
 
-    if staleSpots then
+    if staleSpots or arenaRouteChanged then
         state.spots = nil
     end
     if mapChanged or replayTriggered or not state.spots then
@@ -2374,6 +2572,7 @@ function AutoPlace.Step(cfg)
             state.mapTerrain = terrain
             state.mapGround = ground
             state.mapHill = hill
+            state.arenaRouteSig = arenaRouteSig
             local ss = AutoPlace.ScanMap(cfg)
             if ss then
                 print(("[AutoPlace] Ready: %d spots (%d ground, %d hill)"):format(#ss.list, ss.groundCount, ss.hillCount))

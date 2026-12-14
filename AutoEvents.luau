@@ -74,6 +74,32 @@ local DEFAULT_CONFIG = {
     AutoFarmKeys = false,
     AutoCursedWomb = false,
     KeysBeforeCursedWomb = 1,
+
+    -- Heaven's Stadium (UPD 21.6.0)
+    AutoStadium = false,
+    StadiumMode = "Smart", -- Smart | Climb | Fight | Training | Survival
+    StadiumTargetFloor = 40, -- In Smart mode: Climb until this floor (40 unlocks Survival), then Survival -> Fight/Climb
+    StadiumClimbAfterSurvival = false, -- In Smart mode: keep climbing toward Floor 200 when out of Survival keys
+    StadiumFarmFloor = 0, -- 0 = highest unlocked Fight/Training floor, or explicit floor 1..200
+    StadiumSurvivalFallback = "Fight", -- Fight | Climb | Wait (when Survival keys == 0)
+    AutoStadiumElevator = true, -- Auto enter Heaven's Stadium Lobby from Main Lobby
+    AutoStadiumNextFloor = true, -- Auto vote replay/next floor after Stadium matches
+    AutoStadiumSkipHorde = true, -- Auto vote_skip_horde on "Send Next Horde?"
+    AutoStadiumHeal = true, -- Auto use Texture Gum (use_arena_heal) when HP% <= threshold
+    StadiumHealBelowPct = 70,
+    AutoStadiumUseBuckets = true, -- Auto apply Candy Buckets post-match & saved boosts
+    AutoStadiumUseTeacups = true, -- Auto apply Fortune Teacups post-match & saved boosts
+    StadiumMaxBuckets = 12,
+    StadiumMaxTeacups = 12,
+    AutoStadiumDefenses = true, -- Auto place unlocked Stadium Defenses along active zombie route
+    AutoStadiumCharms = true, -- Auto trigger active Stadium Charms (e.g. Clockwork Round freeze)
+    AutoStadiumShop = true, -- Auto spend Stadium Tickets in Stadium Shop
+    AutoStadiumBuyUpgrades = true, -- Buy Defense Lv.2-5 & Max Health upgrades automatically
+    AutoStadiumBuyGums = true, -- Restock Texture Gum up to StadiumKeepGums
+    StadiumKeepGums = 5,
+    AutoStadiumBuyBuckets = false, -- Spend leftover Tickets on Candy Buckets
+    AutoStadiumBuyTeacups = false, -- Spend leftover Tickets on Fortune Teacups
+    AutoStadiumSurvivalRewards = true, -- Auto claim weekly Survival leaderboard rewards
 }
 
 local state = {
@@ -95,6 +121,19 @@ local state = {
     shopContinueTries = 0,
     deadTries = 0,
     enterTries = 0,
+    -- Heaven's Stadium state
+    nextStadiumAt = 0,
+    nextStadiumShopAt = 0,
+    nextStadiumDefenseAt = 0,
+    nextStadiumCharmAt = 0,
+    nextStadiumHordeAt = 0,
+    stadiumSavedChecked = false,
+    stadiumBoardChecked = false,
+    stadiumMatchFinAt = nil,
+    stadiumMatchBoostSent = false,
+    stadiumLastMatchKey = nil,
+    stadiumDefAttempts = {},
+    stadiumStatus = "Idle",
 }
 
 local function deepCopy(v)
@@ -197,6 +236,23 @@ local function getRemotes()
         DungeonContinueDeath = r("dungeon_continue_death"),
         DungeonShrine = r("dungeon_shrine_accept"),
         DungeonQuit = r("dungeon_quit"),
+        -- Heaven's Stadium
+        ArenaLobbyEnter = r("arena_lobby_enter"),
+        ArenaLobbySwitch = r("arena_lobby_switch"),
+        ArenaLobbyLeave = r("arena_lobby_leave"),
+        OpenArenaPortal = r("open_arena_portal"),
+        ArenaShopCurrent = r("request_current_arena_shop"),
+        ArenaShopBuy = r("buy_arena_shop_item"),
+        ArenaHeal = r("use_arena_heal"),
+        ArenaClaimBoosts = r("claim_arena_boosts"),
+        ArenaKeepBoosts = r("keep_arena_boosts"),
+        ArenaSavedBoost = r("get_arena_saved_boost"),
+        ArenaClaimSavedBoosts = r("claim_arena_saved_boosts"),
+        ArenaSurvivalBoard = r("request_arena_survival_board"),
+        ArenaSurvivalClaim = r("claim_arena_survival_rewards"),
+        ArenaCharmActive = r("use_arena_charm_active"),
+        VoteSkipHorde = r("vote_skip_horde"),
+        SpawnUnit = r("spawn_unit"),
     }
 end
 
@@ -207,10 +263,13 @@ local function loadGameData()
         Maps = {},
         Levels = {},
         Defenses = {},
+        GameplaySettings = {},
         SwordsmithServiceClient = nil,
         DungeonServiceClient = nil,
         DungeonServiceCore = nil,
         EventTowerServiceCore = nil,
+        HeavensArenaCore = nil,
+        ArenaShopServiceClient = nil,
         LobbyServiceClient = nil,
         TravellingMerchantServiceClient = nil,
         GUIService = nil,
@@ -239,6 +298,7 @@ local function loadGameData()
     out.Maps = fetchData("Maps") or {}
     out.Levels = fetchData("Levels") or {}
     out.Defenses = fetchData("Defenses") or {}
+    out.GameplaySettings = fetchData("GameplaySettings") or {}
 
     if out.Loader then
         if type(out.Loader.load_core_service) == "function" then
@@ -246,6 +306,8 @@ local function loadGameData()
             if okD and type(dsc) == "table" then out.DungeonServiceCore = dsc end
             local okET, etc = pcall(out.Loader.load_core_service, nil, "EventTowerServiceCore")
             if okET and type(etc) == "table" then out.EventTowerServiceCore = etc end
+            local okHA, hac = pcall(out.Loader.load_core_service, nil, "HeavensArenaCore")
+            if okHA and type(hac) == "table" then out.HeavensArenaCore = hac end
         end
         if type(out.Loader.load_client_service) == "function" then
             local okSw, sw = pcall(out.Loader.load_client_service, nil, "SwordsmithServiceClient")
@@ -256,6 +318,8 @@ local function loadGameData()
             if okLb and type(lb) == "table" then out.LobbyServiceClient = lb end
             local okT, tm = pcall(out.Loader.load_client_service, nil, "TravellingMerchantServiceClient")
             if okT and type(tm) == "table" then out.TravellingMerchantServiceClient = tm end
+            local okAS, asc = pcall(out.Loader.load_client_service, nil, "ArenaShopServiceClient")
+            if okAS and type(asc) == "table" then out.ArenaShopServiceClient = asc end
             local okG, gs = pcall(out.Loader.load_client_service, nil, "GUIService")
             if okG and type(gs) == "table" then out.GUIService = gs end
         end
@@ -278,7 +342,16 @@ local function getSession()
     return state.cachedSession
 end
 
+function AutoEvents.IsArenaLobby()
+    local data = loadGameData()
+    return data and data.Loader and data.Loader.IsArenaLobby == true or false
+end
+
 function AutoEvents.IsLobby()
+    local data = loadGameData()
+    if data and data.Loader and data.Loader.IsLobby ~= nil then
+        return data.Loader.IsLobby == true
+    end
     return game.PlaceId == LOBBY_PLACE_ID or workspace:FindFirstChild("_LOBBIES") ~= nil
 end
 
@@ -352,6 +425,36 @@ function AutoEvents.GetLiveState()
             or 20
         dRun = "Room " .. tostring(depth) .. "/20"
     end
+    local hac = data and data.HeavensArenaCore
+    local pd = sess and sess.profile_data
+    local ha = pd and pd._heavens_arena
+    local haFloor, haHp, haMaxHp = 1, 100, 100
+    local haBest, haSurvKeys, haDailyRem, haSurvUnlocked = 0, 0, 0, false
+    if hac and type(hac.read) == "function" then
+        local okR, fl, hp, _, mhp = pcall(hac.read, ha)
+        if okR then
+            haFloor = tonumber(fl) or 1
+            haHp = math.ceil(tonumber(hp) or 100)
+            haMaxHp = math.ceil(tonumber(mhp) or 100)
+        end
+        if type(hac.best_cleared) == "function" then
+            local okB, b = pcall(hac.best_cleared, ha)
+            if okB and type(b) == "number" then haBest = b end
+        end
+        if type(hac.survival_unlocked) == "function" then
+            local okU, u = pcall(hac.survival_unlocked, ha)
+            if okU then haSurvUnlocked = (u == true) end
+        end
+        local srvNow = workspace:GetServerTimeNow()
+        if type(hac.survival_keys_left) == "function" then
+            local okK, k = pcall(hac.survival_keys_left, ha, srvNow)
+            if okK and type(k) == "number" then haSurvKeys = k end
+        end
+        if type(hac.daily_remnants_left) == "function" then
+            local okRem, rem = pcall(hac.daily_remnants_left, ha, srvNow)
+            if okRem and type(rem) == "number" then haDailyRem = rem end
+        end
+    end
     return {
         status = state.status,
         mistyTime = timeStr,
@@ -359,11 +462,25 @@ function AutoEvents.GetLiveState()
         dungeonKeys = tonumber(norm.dungeon_key) or 0,
         cursedWombKeys = tonumber(norm.key_jjk_map) or 0,
         dungeonRun = dRun,
+        inArenaLobby = AutoEvents.IsArenaLobby(),
+        stadiumStatus = state.stadiumStatus,
+        stadiumFloor = haFloor,
+        stadiumBestCleared = haBest,
+        stadiumHp = string.format("%d/%d", haHp, haMaxHp),
+        stadiumTickets = tonumber(norm.arena_ticket) or 0,
+        stadiumCandies = tonumber(pd and pd.HalloweenCandies) or 0,
+        stadiumBuckets = tonumber(norm.arena_candy_bucket) or 0,
+        stadiumTeacups = tonumber(norm.arena_fortune_teacup) or 0,
+        stadiumGums = tonumber(norm.arena_stretchy_band) or 0,
+        stadiumPages = tonumber(norm.arena_secret_shard) or 0,
+        stadiumSurvivalUnlocked = haSurvUnlocked,
+        stadiumSurvivalKeys = haSurvKeys,
+        stadiumDailyRemnants = haDailyRem,
     }
 end
 
 local DEFAULT_PRIORITY_LIST = {
-    "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+    "Daily Challenge", "Challenge", "Heaven's Stadium", "Summer Hunt", "Dungeon",
     "Misty Village", "Event Tower", "Raid", "Artifact Stage",
     "Legend Stages", "Portals", "Infinity Mansion", "Relics",
     "Evolve", "Worthiness", "Cursed Womb", "Story",
@@ -969,21 +1086,654 @@ local function stepCursedWomb(cfg, remotes)
     end
 end
 
+-- ============================================================================
+-- HEAVEN'S STADIUM ENGINE (UPD 21.6.0)
+-- ============================================================================
+local STADIUM_UPGRADE_ORDER = {
+    "arena_wall",
+    "arena_barricade",
+    "arena_mine",
+    "arena_air_cannon",
+    "arena_gum_cannon",
+    "arena_lighthouse",
+    "arena_max_health",
+}
+
+local function getStadiumContext()
+    local data = loadGameData()
+    local sess = getSession()
+    local pd = sess and sess.profile_data
+    local ha = pd and pd._heavens_arena
+    local norm = pd and pd.inventory and pd.inventory.normal_items or {}
+    local hac = data and data.HeavensArenaCore
+    local haCfg = (data and data.GameplaySettings and data.GameplaySettings.HEAVENS_ARENA) or {}
+    return data, sess, pd, ha, norm, hac, haCfg
+end
+
+local function computeStadiumPlan(cfg, ha, hac, haCfg)
+    local maxFloor = tonumber(haCfg.max_floor) or 200
+    local bestCleared = (hac and type(hac.best_cleared) == "function") and (select(2, pcall(hac.best_cleared, ha)) or 0) or 0
+    if type(bestCleared) ~= "number" then bestCleared = 0 end
+    local fightTop = (hac and type(hac.fight_top) == "function") and (select(2, pcall(hac.fight_top, ha)) or math.max(1, bestCleared)) or math.max(1, bestCleared)
+    if type(fightTop) ~= "number" or fightTop < 1 then fightTop = math.max(1, bestCleared) end
+    local trainTop = (hac and type(hac.training_top) == "function") and (select(2, pcall(hac.training_top, ha)) or math.max(1, bestCleared)) or math.max(1, bestCleared)
+    if type(trainTop) ~= "number" or trainTop < 1 then trainTop = math.max(1, bestCleared) end
+    local survUnlocked = (hac and type(hac.survival_unlocked) == "function") and (select(2, pcall(hac.survival_unlocked, ha)) == true) or (bestCleared >= 40)
+    local srvNow = workspace:GetServerTimeNow()
+    local survKeys = (hac and type(hac.survival_keys_left) == "function") and (select(2, pcall(hac.survival_keys_left, ha, srvNow)) or 0) or 0
+    if type(survKeys) ~= "number" then survKeys = 0 end
+
+    local modeCfg = tostring(cfg.StadiumMode or "Smart")
+    local targetGoal = math.clamp(tonumber(cfg.StadiumTargetFloor) or 40, 1, maxFloor)
+    local farmFl = tonumber(cfg.StadiumFarmFloor) or 0
+    local nextClimb = math.min(maxFloor, bestCleared + 1)
+    local farmFightFloor = (farmFl > 0) and math.clamp(farmFl, 1, fightTop) or fightTop
+    local farmTrainFloor = (farmFl > 0) and math.clamp(farmFl, 1, trainTop) or trainTop
+
+    if modeCfg == "Smart" then
+        if bestCleared < targetGoal then
+            return "climb", nextClimb, string.format("Climb F%d (Goal F%d)", nextClimb, targetGoal), bestCleared, survUnlocked, survKeys
+        elseif survUnlocked and survKeys > 0 then
+            return "survival", nil, string.format("Survival (%d Keys)", survKeys), bestCleared, survUnlocked, survKeys
+        elseif cfg.StadiumClimbAfterSurvival == true and bestCleared < maxFloor then
+            return "climb", nextClimb, string.format("Climb F%d/200", nextClimb), bestCleared, survUnlocked, survKeys
+        else
+            return "fight", farmFightFloor, string.format("Fight F%d", farmFightFloor), bestCleared, survUnlocked, survKeys
+        end
+    elseif modeCfg == "Climb" then
+        if bestCleared >= maxFloor then
+            return "fight", farmFightFloor, string.format("F200 Cleared -> Fight F%d", farmFightFloor), bestCleared, survUnlocked, survKeys
+        end
+        return "climb", nextClimb, string.format("Climb F%d/%d", nextClimb, maxFloor), bestCleared, survUnlocked, survKeys
+    elseif modeCfg == "Fight" then
+        return "fight", farmFightFloor, string.format("Fight F%d", farmFightFloor), bestCleared, survUnlocked, survKeys
+    elseif modeCfg == "Training" then
+        return "training", farmTrainFloor, string.format("Training F%d", farmTrainFloor), bestCleared, survUnlocked, survKeys
+    elseif modeCfg == "Survival" then
+        if survUnlocked and survKeys > 0 then
+            return "survival", nil, string.format("Survival (%d Keys)", survKeys), bestCleared, survUnlocked, survKeys
+        elseif not survUnlocked then
+            return "climb", nextClimb, string.format("Unlock Survival -> Climb F%d/40", nextClimb), bestCleared, survUnlocked, survKeys
+        else
+            local fb = tostring(cfg.StadiumSurvivalFallback or "Fight")
+            if fb == "Climb" and bestCleared < maxFloor then
+                return "climb", nextClimb, string.format("0 Keys -> Climb F%d", nextClimb), bestCleared, survUnlocked, survKeys
+            elseif fb == "Wait" then
+                return nil, nil, "Survival: 0 Keys (Waiting)", bestCleared, survUnlocked, survKeys
+            end
+            return "fight", farmFightFloor, string.format("0 Keys -> Fight F%d", farmFightFloor), bestCleared, survUnlocked, survKeys
+        end
+    end
+    return "climb", nextClimb, string.format("Climb F%d", nextClimb), bestCleared, survUnlocked, survKeys
+end
+
+local function tryBuyOneStadiumShopItem(cfg, remotes)
+    if not cfg.AutoStadiumShop or cfg.DryRun then return false, nil end
+    if not remotes.ArenaShopBuy then return false, nil end
+    local _, _, _, ha, norm, hac = getStadiumContext()
+    local tickets = tonumber(norm.arena_ticket) or 0
+    if tickets < 500 then return false, nil end
+
+    -- 1. Permanent Defense Upgrades (Lv.2..5) & Max Health (+10 HP)
+    if cfg.AutoStadiumBuyUpgrades ~= false and hac and type(hac.available_shop_upgrades) == "function" then
+        local okA, avail = pcall(hac.available_shop_upgrades, ha, tickets)
+        if okA and type(avail) == "table" and (tonumber(avail.total) or 0) > 0 and type(avail.by_item) == "table" then
+            for _, itemId in ipairs(STADIUM_UPGRADE_ORDER) do
+                if avail.by_item[itemId] == true then
+                    local okB = invokeRemote(remotes.ArenaShopBuy, itemId, "1")
+                    if okB then
+                        return true, "Stadium Shop: Upgrade " .. itemId
+                    end
+                end
+            end
+        end
+    end
+
+    -- 2. Restock Texture Gum (500 Tickets, cap 15)
+    local ownedGums = tonumber(norm.arena_stretchy_band) or 0
+    local wantGums = math.clamp(tonumber(cfg.StadiumKeepGums) or 5, 0, 15)
+    if cfg.AutoStadiumBuyGums ~= false and ownedGums < wantGums and tickets >= 500 then
+        local okB = invokeRemote(remotes.ArenaShopBuy, "arena_stretchy_band", "1")
+        if okB then
+            return true, string.format("Stadium Shop: Texture Gum (%d/%d)", ownedGums + 1, wantGums)
+        end
+    end
+
+    -- 3. Optional Boosts (Fortune Teacup 2500 / Candy Bucket 500)
+    local bestCleared = (hac and type(hac.best_cleared) == "function") and (select(2, pcall(hac.best_cleared, ha)) or 0) or 0
+    if cfg.AutoStadiumBuyTeacups == true and bestCleared >= 10 and tickets >= 2500 then
+        local okB = invokeRemote(remotes.ArenaShopBuy, "arena_fortune_teacup", "1")
+        if okB then
+            return true, "Stadium Shop: Fortune Teacup"
+        end
+    end
+    if cfg.AutoStadiumBuyBuckets == true and tickets >= 500 then
+        local okB = invokeRemote(remotes.ArenaShopBuy, "arena_candy_bucket", "1")
+        if okB then
+            return true, "Stadium Shop: Candy Bucket"
+        end
+    end
+
+    return false, nil
+end
+
+local function tryHealStadiumHP(cfg, remotes)
+    if not cfg.AutoStadiumHeal or cfg.DryRun or not remotes.ArenaHeal then return false end
+    local _, _, _, ha, norm, hac = getStadiumContext()
+    if not hac or type(hac.read) ~= "function" then return false end
+    local ownedGums = tonumber(norm.arena_stretchy_band) or 0
+    if ownedGums <= 0 then return false end
+    local okR, _, hp, _, maxHp = pcall(hac.read, ha)
+    if not okR then return false end
+    hp = tonumber(hp) or 0
+    maxHp = tonumber(maxHp) or 100
+    if maxHp <= 0 or math.ceil(hp) >= maxHp then return false end
+    local pct = (hp / maxHp) * 100
+    local thresh = math.clamp(tonumber(cfg.StadiumHealBelowPct) or 70, 5, 99)
+    if pct <= thresh then
+        local okH = invokeRemote(remotes.ArenaHeal)
+        if okH then
+            state.stadiumStatus = string.format("Healed HP (%d/%d)", math.ceil(hp), math.ceil(maxHp))
+            state.status = "Stadium: " .. state.stadiumStatus
+            return true
+        end
+    end
+    return false
+end
+
+local function parseStadiumRoutePoints()
+    local arena = workspace:FindFirstChild("_arena")
+    if not arena then return nil, nil end
+    local rawBase = arena:GetAttribute("_base_centre")
+    local bx, by, bz = tostring(rawBase or ""):match("([%-%d%.]+)%s*,%s*([%-%d%.]+)%s*,%s*([%-%d%.]+)")
+    if not (bx and by and bz) then return nil, nil end
+    local floorY = tonumber(arena:GetAttribute("_floor_y")) or tonumber(by) or 0
+    local basePos = Vector3.new(tonumber(bx), floorY, tonumber(bz))
+
+    local pts = {}
+    local routesRaw = arena:GetAttribute("_routes")
+    if type(routesRaw) == "string" and #routesRaw > 0 then
+        local seen = {}
+        for entry in routesRaw:gmatch("[^;]+") do
+            local x0, z0, x1, z1 = entry:match("([%-%d%.]+),([%-%d%.]+),([%-%d%.]+),([%-%d%.]+)")
+            local nx0, nz0, nx1, nz1 = tonumber(x0), tonumber(z0), tonumber(x1), tonumber(z1)
+            if nx0 and nz0 and nx1 and nz1 then
+                local mx, mz = (nx0 + nx1) * 0.5, (nz0 + nz1) * 0.5
+                local p = Vector3.new(mx, floorY, mz)
+                local dBase = (p - basePos).Magnitude
+                local k = tostring(math.floor(mx / 8)) .. "," .. tostring(math.floor(mz / 8))
+                if not seen[k] then
+                    seen[k] = true
+                    table.insert(pts, { pos = p, dist = dBase, dir = Vector3.new(nx0 - nx1, 0, nz0 - nz1) })
+                end
+            end
+        end
+        table.sort(pts, function(a, b) return a.dist < b.dist end)
+    end
+    if #pts == 0 then
+        local doorsRaw = arena:GetAttribute("_open_doors") or arena:GetAttribute("_horde_spawns")
+        for pairStr in tostring(doorsRaw or ""):gmatch("[^;]+") do
+            local dx, dz = pairStr:match("([%-%d%.]+)%s*,%s*([%-%d%.]+)")
+            if dx and dz then
+                local sp = Vector3.new(tonumber(dx), floorY, tonumber(dz))
+                local u = (sp - basePos)
+                if u.Magnitude > 1 then
+                    u = u.Unit
+                    for _, d in ipairs({ 24, 38, 54, 70 }) do
+                        table.insert(pts, { pos = basePos + u * d, dist = d, dir = u })
+                    end
+                end
+            end
+        end
+    end
+    return basePos, pts, arena
+end
+
+local function stepStadiumMainLobby(cfg, remotes)
+    local active = (cfg.AutoStadium == true)
+    if type(ENV) == "table" then
+        ENV._AEV_AUTO_STADIUM = active
+    end
+    setEventReady("Heaven's Stadium", active)
+    if not active then return end
+    if cfg.AutoStadiumElevator == false then
+        state.stadiumStatus = "In Main Lobby (Elevator OFF)"
+        return
+    end
+    local blocked, higher = isHigherPriorityActive("Heaven's Stadium")
+    if blocked then
+        state.stadiumStatus = "Yielded to " .. tostring(higher)
+        return
+    end
+    if os.clock() < state.nextStadiumAt then return end
+    state.nextStadiumAt = os.clock() + 5.0
+
+    local _, _, _, ha, _, hac, haCfg = getStadiumContext()
+    local mode, floor, desc = computeStadiumPlan(cfg, ha, hac, haCfg)
+    if not mode then
+        state.stadiumStatus = desc
+        state.status = "Stadium: " .. desc
+        return
+    end
+    local enterFloor = floor or (tonumber(haCfg.survival_floor) or 40)
+    state.stadiumStatus = "Entering Stadium Elevator (F" .. tostring(enterFloor) .. ")..."
+    state.status = "Stadium: " .. state.stadiumStatus
+    if not cfg.DryRun and remotes.ArenaLobbyEnter then
+        invokeRemote(remotes.ArenaLobbyEnter, enterFloor)
+    end
+end
+
+local function stepStadiumLobby(cfg, remotes)
+    local active = (cfg.AutoStadium == true)
+    if type(ENV) == "table" then
+        ENV._AEV_AUTO_STADIUM = active
+    end
+    setEventReady("Heaven's Stadium", active)
+    if not active then return end
+
+    -- Yield back to Main Lobby if a higher-priority mode (e.g. Daily Challenge reset at 07:00) became ready
+    local blocked, higher = isHigherPriorityActive("Heaven's Stadium")
+    if blocked then
+        state.stadiumStatus = "Yielded to " .. tostring(higher) .. " -> Main Lobby"
+        state.status = state.stadiumStatus
+        if not cfg.DryRun and remotes.ArenaLobbyLeave and os.clock() >= state.nextStadiumAt then
+            state.nextStadiumAt = os.clock() + 5.0
+            invokeRemote(remotes.ArenaLobbyLeave, "public")
+        end
+        return
+    end
+
+    local data, _, _, ha, norm, hac, haCfg = getStadiumContext()
+
+    -- 1. Check Saved Survival Boosts once per lobby visit
+    if not state.stadiumSavedChecked and remotes.ArenaSavedBoost and remotes.ArenaClaimSavedBoosts and not cfg.DryRun then
+        state.stadiumSavedChecked = true
+        local okS, resS = invokeRemote(remotes.ArenaSavedBoost)
+        if okS and type(resS) == "table" and (tonumber(resS.pay) or 0) > 0 and (tonumber(resS.cap) or 0) >= 1 then
+            local cap = math.floor(tonumber(resS.cap) or 1)
+            local ownedB = tonumber(norm.arena_candy_bucket) or 0
+            local ownedT = tonumber(norm.arena_fortune_teacup) or 0
+            local useB = cfg.AutoStadiumUseBuckets and math.min(ownedB, cap, math.max(0, tonumber(cfg.StadiumMaxBuckets) or 12)) or 0
+            local useT = cfg.AutoStadiumUseTeacups and math.min(ownedT, cap, math.max(0, tonumber(cfg.StadiumMaxTeacups) or 12)) or 0
+            invokeRemote(remotes.ArenaClaimSavedBoosts, useB, useT)
+            state.stadiumStatus = string.format("Claimed Saved Boosts (%dB/%dT)", useB, useT)
+            state.status = "Stadium: " .. state.stadiumStatus
+            return
+        end
+    end
+
+    -- 2. Check Weekly Survival Leaderboard Rewards once per lobby visit
+    if cfg.AutoStadiumSurvivalRewards ~= false and not state.stadiumBoardChecked and remotes.ArenaSurvivalBoard and remotes.ArenaSurvivalClaim and not cfg.DryRun then
+        state.stadiumBoardChecked = true
+        local okB, resB = invokeRemote(remotes.ArenaSurvivalBoard)
+        if okB and type(resB) == "table" then
+            local settleLeft = (hac and type(hac.seconds_to_settle) == "function")
+                and (select(2, pcall(hac.seconds_to_settle, workspace:GetServerTimeNow())) or 1) or 1
+            local hasFinal = (type(resB.final) == "table" and #resB.final > 0) or resB.can_claim == true or resB.claimable == true
+            if hasFinal and (tonumber(settleLeft) or 0) <= 0 and resB.claimed ~= true then
+                invokeRemote(remotes.ArenaSurvivalClaim)
+                state.stadiumStatus = "Claimed Weekly Survival Reward"
+                state.status = "Stadium: " .. state.stadiumStatus
+                return
+            end
+        end
+    end
+
+    -- 3. Auto Stadium Shop (Upgrades -> Texture Gum -> Optional Boosts)
+    if os.clock() >= state.nextStadiumShopAt then
+        state.nextStadiumShopAt = os.clock() + 1.8
+        local bought, msg = tryBuyOneStadiumShopItem(cfg, remotes)
+        if bought then
+            state.stadiumStatus = msg
+            state.status = msg
+            return
+        end
+    end
+
+    -- 4. Auto Heal Player HP before entering next Fight/Climb
+    if os.clock() >= state.nextStadiumAt then
+        if tryHealStadiumHP(cfg, remotes) then
+            state.nextStadiumAt = os.clock() + 1.5
+            return
+        end
+    end
+
+    -- 5. Open Stadium Portal & Start Match
+    if os.clock() < state.nextStadiumAt then return end
+    state.nextStadiumAt = os.clock() + 4.0
+
+    local mode, floor, desc = computeStadiumPlan(cfg, ha, hac, haCfg)
+    if not mode then
+        state.stadiumStatus = desc
+        state.status = "Stadium: " .. desc
+        return
+    end
+
+    state.stadiumStatus = "Starting " .. desc
+    state.status = "Stadium: " .. desc
+    if cfg.DryRun then return end
+
+    local ownedLobby = findOwnedPortalLobbyName(data)
+    if ownedLobby then
+        invokeRemote(remotes.StartGame, ownedLobby)
+        return
+    end
+
+    if remotes.OpenArenaPortal then
+        local payload = (mode == "survival")
+            and { difficulty = "Hard", mode = "survival" }
+            or { difficulty = "Hard", floor = floor, mode = mode }
+        invokeRemote(remotes.OpenArenaPortal, payload)
+        for _ = 1, 10 do
+            task.wait(0.25)
+            ownedLobby = findOwnedPortalLobbyName(data)
+            if ownedLobby then break end
+        end
+        if ownedLobby then
+            invokeRemote(remotes.StartGame, ownedLobby)
+        end
+    end
+end
+
+local function stepStadiumMatch(cfg, remotes)
+    local data, sess, _, ha, norm, hac, haCfg = getStadiumContext()
+    local ld = data and data.Loader and data.Loader.LevelData
+    local inStadium = type(ld) == "table" and (
+        (hac and type(hac.is_stadium_level) == "function" and select(2, pcall(hac.is_stadium_level, ld)) == true)
+        or ld._heavens_arena_climb == true
+        or ld._heavens_arena_floor ~= nil
+        or ld._heavens_arena_mode ~= nil
+    )
+    if type(ENV) == "table" then
+        ENV._AEV_AUTO_STADIUM = (cfg.AutoStadium == true)
+    end
+    if not inStadium or not cfg.AutoStadium then return end
+
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local waveObj = workspace:FindFirstChild("_wave_num")
+    local curWave = (waveObj and waveObj:IsA("ValueBase") and tonumber(waveObj.Value)) or 0
+    local matchKey = tostring(ld._heavens_arena_mode or "climb") .. ":" .. tostring(ld._heavens_arena_floor or 0)
+    local isFin = isMatchFinishedForDungeon()
+
+    if state.stadiumLastMatchKey ~= matchKey or (not isFin and state.stadiumMatchFinAt ~= nil) then
+        state.stadiumLastMatchKey = matchKey
+        state.stadiumMatchFinAt = nil
+        state.stadiumMatchBoostSent = false
+        state.stadiumDefAttempts = {}
+        state.stadiumSavedChecked = false
+        state.stadiumBoardChecked = false
+    end
+
+    local now = os.clock()
+
+    -- A. Auto Skip Horde ("Send Next Horde?")
+    if cfg.AutoStadiumSkipHorde ~= false and not cfg.DryRun and remotes.VoteSkipHorde and now >= state.nextStadiumHordeAt then
+        local hordeGui = pgui and pgui:FindFirstChild("_HordeVote")
+        if hordeGui and hordeGui.Enabled then
+            state.nextStadiumHordeAt = now + 2.0
+            invokeRemote(remotes.VoteSkipHorde)
+        end
+    end
+
+    -- B. Active Match Utilities (Active Charms + Stadium Defenses)
+    if not isFin then
+        -- B1. Auto Use Active Stadium Charms (e.g. Clockwork Round freeze)
+        if cfg.AutoStadiumCharms ~= false and not cfg.DryRun and remotes.ArenaCharmActive and curWave >= 1 and now >= state.nextStadiumCharmAt then
+            state.nextStadiumCharmAt = now + 2.2
+            local hasEnemy = false
+            local unitsFolder = workspace:FindFirstChild("_UNITS")
+            if unitsFolder then
+                for _, u in ipairs(unitsFolder:GetChildren()) do
+                    local st = u:FindFirstChild("_stats")
+                    local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
+                    if not (plr and plr.Value) then hasEnemy = true; break end
+                end
+            end
+            if hasEnemy then
+                local readyMap = (data.GUIService and type(data.GUIService._arena_charm_ready) == "table") and data.GUIService._arena_charm_ready or {}
+                local srvNow = workspace:GetServerTimeNow()
+                local charmsGui = pgui and pgui:FindFirstChild("ArenaCharms")
+                if charmsGui then
+                    for _, desc in ipairs(charmsGui:GetDescendants()) do
+                        local actId = desc:GetAttribute("_active_id")
+                        if type(actId) == "string" and actId ~= "" then
+                            local readyAt = tonumber(readyMap[actId]) or 0
+                            if srvNow >= readyAt then
+                                invokeRemote(remotes.ArenaCharmActive, actId)
+                                state.stadiumStatus = "Used Charm: " .. actId
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- B2. Auto Place Unlocked Stadium Defenses along real _routes
+        if cfg.AutoStadiumDefenses ~= false and not cfg.DryRun and remotes.SpawnUnit and now >= state.nextStadiumDefenseAt then
+            state.nextStadiumDefenseAt = now + 3.5
+            local dp = data.GUIService and data.GUIService.defenses_panel_ui
+            if dp and type(dp.slot_frames) == "table" then
+                local basePos, routePts, arena = parseStadiumRoutePoints()
+                if basePos and routePts and #routePts > 0 then
+                    local decoyGap = (tonumber(arena:GetAttribute("_decoy_base_gap")) or 15.5) + 3.0
+                    local defGap = (tonumber(arena:GetAttribute("_defense_base_gap")) or 7.5) + 3.0
+                    for _, slotObj in pairs(dp.slot_frames) do
+                        local sd = type(slotObj) == "table" and slotObj.d or nil
+                        if type(sd) == "table" and (sd.arena_stock == true or sd.permanent_arena == true)
+                            and sd.arena_locked ~= true and type(sd.unit_uuid) == "string" and sd.unit_uuid ~= "" then
+                            local itemId = tostring(sd.item_id or "")
+                            local used = tonumber(sd.item_used) or 0
+                            local cap = tonumber(sd.item_cap) or 1
+                            local att = state.stadiumDefAttempts[itemId] or 0
+                            if used < cap and att < (cap * 4 + 4) then
+                                local minGap = (itemId == "arena_barricade") and decoyGap or defGap
+                                -- Pick a route point matching role (Decoy/Mine mid-front, Cannons mid, Lighthouse closer to base)
+                                local chosen = nil
+                                local offsetIdx = att % math.max(1, #routePts)
+                                for step = 0, #routePts - 1 do
+                                    local cand = routePts[((offsetIdx + step) % #routePts) + 1]
+                                    if cand and cand.dist >= minGap then
+                                        if itemId == "arena_lighthouse" or cand.dist <= 85 then
+                                            chosen = cand
+                                            break
+                                        end
+                                    end
+                                end
+                                chosen = chosen or routePts[math.min(#routePts, math.max(1, math.floor(#routePts * 0.5)))]
+                                if chosen then
+                                    state.stadiumDefAttempts[itemId] = att + 1
+                                    local angle = (att * 1.15)
+                                    local sideOff = Vector3.new(math.cos(angle) * 3.5, 0, math.sin(angle) * 3.5)
+                                    local p = chosen.pos + sideOff
+                                    local lookDir = (chosen.dir and chosen.dir.Magnitude > 0.05) and chosen.dir.Unit or (p - basePos).Unit
+                                    local cf = CFrame.lookAt(p, p + lookDir)
+                                    invokeRemote(remotes.SpawnUnit, sd.unit_uuid, cf)
+                                    state.stadiumStatus = string.format("Placed %s (%d/%d)", itemId, used + 1, cap)
+                                    break
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        state.stadiumStatus = string.format("%s F%s · W%d",
+            tostring(hac and hac.mode_name and hac.mode_name(ld._heavens_arena_mode) or (ld._heavens_arena_mode or "Climb")),
+            tostring(ld._heavens_arena_floor or "?"),
+            curWave)
+        return
+    end
+
+    -- C. Post-Match Handling (Boosts -> In-Match Shop Upgrades -> Heal -> Next Floor / Replay / Lobby)
+    if not cfg.AutoStadium then return end
+
+    if not state.stadiumMatchFinAt then
+        state.stadiumMatchFinAt = now
+    end
+    if (now - state.stadiumMatchFinAt) < 1.6 then
+        state.stadiumStatus = "Match finished · Waiting rewards..."
+        state.status = "Stadium: " .. state.stadiumStatus
+        return
+    end
+
+    -- Wait briefly for AutoWebhook if enabled
+    if type(ENV) == "table" and ENV._AW_ENABLED == true and ENV._AW_SENT_THIS_MATCH ~= true and (now - state.stadiumMatchFinAt) < 4.5 then
+        state.stadiumStatus = "Waiting webhook..."
+        return
+    end
+
+    -- C1. Auto Claim Post-Match Boosts (Candy Buckets & Fortune Teacups)
+    local resUI = data.GUIService and data.GUIService.results_ui
+    if not state.stadiumMatchBoostSent and not cfg.DryRun and remotes.ArenaClaimBoosts then
+        if resUI and type(resUI._boosts) == "table" and not resUI._boosts.sent then
+            local maxB = tonumber(haCfg.max_boosts) or 12
+            local ownedB = tonumber(norm.arena_candy_bucket) or 0
+            local ownedT = tonumber(norm.arena_fortune_teacup) or 0
+            local useB = cfg.AutoStadiumUseBuckets and math.min(ownedB, maxB, math.max(0, tonumber(cfg.StadiumMaxBuckets) or 12)) or 0
+            local useT = cfg.AutoStadiumUseTeacups and math.min(ownedT, maxB, math.max(0, tonumber(cfg.StadiumMaxTeacups) or 12)) or 0
+            resUI._boosts.sent = true
+            state.stadiumMatchBoostSent = true
+            invokeRemote(remotes.ArenaClaimBoosts, useB, useT)
+            state.stadiumStatus = string.format("Boosts claimed (%dB/%dT)", useB, useT)
+            state.status = "Stadium: " .. state.stadiumStatus
+            state.nextStadiumAt = now + 1.0
+            return
+        elseif (now - state.stadiumMatchFinAt) >= 3.0 then
+            state.stadiumMatchBoostSent = true
+        end
+    end
+
+    if now < state.nextStadiumAt then return end
+
+    -- C2. Buy newly unlocked Stadium Shop Upgrades right in-server before advancing floor!
+    if cfg.AutoStadiumShop and not cfg.DryRun then
+        local bought, msg = tryBuyOneStadiumShopItem(cfg, remotes)
+        if bought then
+            state.stadiumStatus = msg
+            state.status = msg
+            state.nextStadiumAt = now + 1.0
+            return
+        end
+    end
+
+    -- C3. Auto Heal between floors via Texture Gum before Next Floor
+    if tryHealStadiumHP(cfg, remotes) then
+        state.nextStadiumAt = now + 1.0
+        return
+    end
+
+    -- C4. Decide Next Floor / Replay vs Return to Lobby
+    state.nextStadiumAt = now + 3.0
+    local isVictory = (resUI and type(resUI.settings) == "table" and resUI.settings.victory == true) or false
+    if not isVictory and pgui then
+        local rg = pgui:FindFirstChild("ResultsUI")
+        if rg then
+            for _, d in ipairs(rg:GetDescendants()) do
+                if d:IsA("TextLabel") and d.Visible then
+                    local low = string.lower(tostring(d.Text or ""))
+                    if low:find("victory", 1, true) or low:find("cleared", 1, true) then
+                        isVictory = true
+                        break
+                    end
+                end
+            end
+        end
+    end
+
+    local nextFl, nextMode = nil, nil
+    if hac and type(hac.replay_floor) == "function" then
+        local okRF, rf, rm = pcall(hac.replay_floor, ld, isVictory)
+        if okRF then nextFl, nextMode = rf, rm end
+    end
+
+    -- Check if Smart mode wants to switch mode (e.g., just hit Floor 40 -> switch to Survival, or out of Survival keys -> switch to Fight)
+    local desiredMode = computeStadiumPlan(cfg, ha, hac, haCfg)
+    local curMode = tostring(ld._heavens_arena_mode or "climb")
+    local shouldSwitchMode = (desiredMode ~= nil and desiredMode ~= curMode)
+        and not (curMode == "climb" and desiredMode == "climb")
+
+    if cfg.AutoStadiumNextFloor ~= false and nextFl ~= nil and not shouldSwitchMode then
+        state.stadiumStatus = (curMode == "climb")
+            and string.format("Next Floor (F%d -> F%d)", tonumber(ld._heavens_arena_floor) or 1, tonumber(nextFl) or 2)
+            or string.format("Replay %s F%s", tostring(nextMode or curMode), tostring(nextFl))
+        state.status = "Stadium: " .. state.stadiumStatus
+        if not cfg.DryRun then
+            invokeRemote(remotes.VoteFinished, "replay")
+        end
+    else
+        state.stadiumStatus = shouldSwitchMode
+            and ("Switch -> " .. tostring(desiredMode) .. " (Lobby)")
+            or (isVictory and "Cleared -> Lobby" or "Defeat -> Lobby")
+        state.status = "Stadium: " .. state.stadiumStatus
+        if not cfg.DryRun then
+            invokeRemote(remotes.BackToLobby)
+            state.nextStadiumAt = now + 5.0
+        end
+    end
+end
+
+function AutoEvents.EnterStadiumLobby(targetFloor)
+    local remotes = getRemotes()
+    local _, _, _, ha, _, hac, haCfg = getStadiumContext()
+    local fl = tonumber(targetFloor)
+    if not fl or fl < 1 then
+        local best = (hac and type(hac.best_cleared) == "function") and (select(2, pcall(hac.best_cleared, ha)) or 0) or 0
+        fl = math.clamp((tonumber(best) or 0) + 1, 1, tonumber(haCfg.max_floor) or 200)
+    end
+    local rem = AutoEvents.IsArenaLobby() and remotes.ArenaLobbySwitch or remotes.ArenaLobbyEnter
+    return invokeRemote(rem, fl)
+end
+
+function AutoEvents.LeaveStadiumLobby()
+    local remotes = getRemotes()
+    if AutoEvents.IsArenaLobby() and remotes.ArenaLobbyLeave then
+        return invokeRemote(remotes.ArenaLobbyLeave, "public")
+    end
+    return false, "not_in_arena_lobby"
+end
+
+function AutoEvents.HealStadiumNow()
+    local remotes = getRemotes()
+    return invokeRemote(remotes.ArenaHeal)
+end
+
+function AutoEvents.BuyStadiumShopNow(userCfg)
+    local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+    local tempCfg = deepCopy(cfg)
+    tempCfg.AutoStadiumShop = true
+    tempCfg.DryRun = false
+    return tryBuyOneStadiumShopItem(tempCfg, remotes)
+end
+
 function AutoEvents.Step(userCfg)
     local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
     local remotes = getRemotes()
-    if AutoEvents.IsLobby() then
+    if AutoEvents.IsArenaLobby() then
+        for _, lbl in ipairs({ "Event Tower", "Misty Village", "Dungeon", "Cursed Womb" }) do
+            setEventReady(lbl, false)
+        end
         if ENV._AMISC_QUESTS_PENDING == true then
             state.status = "Waiting for Quests & Rewards"
             return
         end
+        stepStadiumLobby(cfg, remotes)
+    elseif AutoEvents.IsLobby() then
+        if ENV._AMISC_QUESTS_PENDING == true then
+            state.status = "Waiting for Quests & Rewards"
+            return
+        end
+        stepStadiumMainLobby(cfg, remotes)
         stepMistyLobby(cfg, remotes)
         stepDungeon(cfg, remotes)
         stepCursedWomb(cfg, remotes)
     else
-        for _, lbl in ipairs({ "Event Tower", "Misty Village", "Dungeon", "Cursed Womb" }) do
+        for _, lbl in ipairs({ "Heaven's Stadium", "Event Tower", "Misty Village", "Dungeon", "Cursed Womb" }) do
             setEventReady(lbl, false)
         end
+        stepStadiumMatch(cfg, remotes)
         stepDungeon(cfg, remotes)
         if cfg.AutoNextEventFloor and not cfg.DryRun and os.clock() >= (state.nextActionAt or 0) then
             local data = loadGameData()
@@ -1033,8 +1783,9 @@ function AutoEvents.Stop()
     state.status = "Idle"
     if type(ENV) == "table" then
         ENV._AEV_AUTO_DUNGEON = false
+        ENV._AEV_AUTO_STADIUM = false
     end
-    for _, lbl in ipairs({ "Event Tower", "Misty Village", "Dungeon", "Cursed Womb" }) do
+    for _, lbl in ipairs({ "Heaven's Stadium", "Event Tower", "Misty Village", "Dungeon", "Cursed Womb" }) do
         setEventReady(lbl, false)
     end
     if state.thread then

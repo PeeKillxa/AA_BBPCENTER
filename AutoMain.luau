@@ -117,7 +117,7 @@ local state = {
 }
 
 local DEFAULT_JOIN_PRIORITY = {
-    "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+    "Daily Challenge", "Challenge", "Heaven's Stadium", "Summer Hunt", "Dungeon",
     "Misty Village", "Event Tower", "Raid", "Artifact Stage",
     "Legend Stages", "Portals", "Infinity Mansion", "Relics",
     "Evolve", "Worthiness", "Cursed Womb", "Story",
@@ -1575,6 +1575,15 @@ local function stepLobbyJoin(cfg, remotes)
         end
     end
 
+    local data = loadGameData()
+    if data and data.Loader and data.Loader.IsArenaLobby == true then
+        -- Inside Heaven's Stadium Lobby: publish Main readiness for priority coordination, but don't touch Main Lobby pods
+        local readyMap = evaluateModeStates(cfg)
+        publishMainReadiness(readyMap)
+        state.status = "In Heaven's Stadium Lobby"
+        return
+    end
+
     local winnerKind, yieldedTo, readyMap, reasons = selectPriorityWinner(cfg, true)
 
     if stepLobbyPortals(cfg, remotes) then return end
@@ -1885,12 +1894,17 @@ local function stepInMatch(cfg, remotes)
         end
     end
 
-    -- Let AutoEvents handle Dungeon room progression / chests / shop without AutoReplay or AutoLeave hijacking it
+    -- Let AutoEvents handle Dungeon & Heaven's Stadium progression / boosts / heal / replay without AutoMain hijacking it
     do
         local data = loadGameData()
         local ld = data and data.Loader and data.Loader.LevelData
         if type(ld) == "table" and ld._dungeon ~= nil and type(ENV) == "table" and ENV._AEV_AUTO_DUNGEON == true then
             state.status = "Dungeon Match (AutoEvents)"
+            return
+        end
+        if type(ld) == "table" and (ld._heavens_arena_climb == true or ld._heavens_arena_floor ~= nil or ld._heavens_arena_mode ~= nil)
+            and type(ENV) == "table" and ENV._AEV_AUTO_STADIUM == true then
+            state.status = "Heaven's Stadium (AutoEvents)"
             return
         end
     end

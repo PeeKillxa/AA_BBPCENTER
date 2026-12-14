@@ -426,6 +426,32 @@ local function makeDefaultEventsCfg()
         AutoFarmKeys = false,
         AutoCursedWomb = false,
         KeysBeforeCursedWomb = 1,
+
+        -- Heaven's Stadium (UPD 21.6.0)
+        AutoStadium = false,
+        StadiumMode = "Smart",
+        StadiumTargetFloor = 40,
+        StadiumClimbAfterSurvival = false,
+        StadiumFarmFloor = 0,
+        StadiumSurvivalFallback = "Fight",
+        AutoStadiumElevator = true,
+        AutoStadiumNextFloor = true,
+        AutoStadiumSkipHorde = true,
+        AutoStadiumHeal = true,
+        StadiumHealBelowPct = 70,
+        AutoStadiumUseBuckets = true,
+        AutoStadiumUseTeacups = true,
+        StadiumMaxBuckets = 12,
+        StadiumMaxTeacups = 12,
+        AutoStadiumDefenses = true,
+        AutoStadiumCharms = true,
+        AutoStadiumShop = true,
+        AutoStadiumBuyUpgrades = true,
+        AutoStadiumBuyGums = true,
+        StadiumKeepGums = 5,
+        AutoStadiumBuyBuckets = false,
+        AutoStadiumBuyTeacups = false,
+        AutoStadiumSurvivalRewards = true,
     }
 end
 
@@ -444,7 +470,7 @@ local function makeDefaultExtrasCfg()
         SpaGoal = "SSS",
         RangeGoal = "SSS",
         JoinPriority = {
-            "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+            "Daily Challenge", "Challenge", "Heaven's Stadium", "Summer Hunt", "Dungeon",
             "Misty Village", "Event Tower", "Raid", "Artifact Stage",
             "Legend Stages", "Portals", "Infinity Mansion", "Relics",
             "Evolve", "Worthiness", "Cursed Womb", "Story",
@@ -2094,7 +2120,7 @@ local function openDropdown(config)
 end
 
 local tabTitles = {
-    "Main", "Summer Event", "Misty & Dungeon",
+    "Main", "Summer Event", "Events & Stadium",
     "Auto Play", "Match & Skills", "Unit Settings", "Macro & Setups",
     "Progression",
     "Misc & Visual", "Settings",
@@ -2424,7 +2450,8 @@ local function shouldMiscEngineRun()
 end
 
 local function shouldEventsEngineRun()
-    return eventsCfg.AutoJoinMistyVillage == true
+    return eventsCfg.AutoStadium == true
+        or eventsCfg.AutoJoinMistyVillage == true
         or eventsCfg.AutoJoinEventTower == true
         or eventsCfg.AutoNextEventFloor == true
         or eventsCfg.AutoBuyDefenses == true
@@ -2644,7 +2671,7 @@ UI.refreshTabCounts = function()
     local counts = {
         [1] = mainJoinCount + countTrue(mainCfg, { "AutoStartLobby", "AutoJoinOtherPortals", "AutoDeletePortals", "AutoClaimClearRewards", "AutoReplay", "AutoNextStory", "AutoNextRoom", "AutoNextPortal", "AutoLeave" }),
         [2] = countTrue(summerCfg, { "AutoJoinSummerHunt", "AutoClaimMapBoard", "AutoEventQuests", "LeaveIfLowLevelPlayer", "LeaveIfFewPlayers", "AutoBuyTravelingMerchant", "AutoPickCards", "BestForEventCurrency", "AutoDeleteCharms" }),
-        [3] = countTrue(eventsCfg, { "AutoJoinMistyVillage", "AutoMistyQuests", "AutoJoinEventTower", "AutoNextEventFloor", "AutoBuyDefenses", "AutoPlaceDefenses", "AutoRepairDefenses", "AutoPutScarletOre", "AutoCollectSwords", "AutoUpgradeForge", "AutoUpgradeSwordsmith", "AutoDungeon", "AutoFarmKeys", "AutoCursedWomb" }),
+        [3] = countTrue(eventsCfg, { "AutoStadium", "AutoJoinMistyVillage", "AutoMistyQuests", "AutoJoinEventTower", "AutoNextEventFloor", "AutoBuyDefenses", "AutoPlaceDefenses", "AutoRepairDefenses", "AutoPutScarletOre", "AutoCollectSwords", "AutoUpgradeForge", "AutoUpgradeSwordsmith", "AutoDungeon", "AutoFarmKeys", "AutoCursedWomb" }),
         [4] = countTrue(placeCfg, { "AutoPlace", "AutoUpgrade", "UpgradeFarmsFirst", "SmartFarmUpgrade", "AttackLeakedEnemies", "PlaceAnywhere", "AutoUseAbilities", "AntiPunishments", "ShowNextPlacement", "ShowPlaceArea" }),
         [5] = countTrue(placeCfg, { "AutoStart", "AutoSkip", "AutoCommander", "AutoWindsong", "AutoElfy", "AutoSellFarmsAtWave", "AutoSellAllAtWave" }) + countTrue(mainCfg, { "VoteLoseAtWave", "AutoLeaveAtWave" }),
         [6] = 0,
@@ -7215,11 +7242,11 @@ local function buildSummerTab()
 end
 
 -- ============================================================================
--- TAB 6: MISTY & DUNGEON (EVENTS)
+-- TAB 3: EVENTS & HEAVEN'S STADIUM
 -- ============================================================================
 local function buildEventsTab()
-    local mistyPage, dungeonPage, wombPage = makeSectionPages(tabPages[3], {
-        "Misty Village", "Dungeon", "Cursed Womb",
+    local stadiumPage, mistyPage, dungeonPage, wombPage = makeSectionPages(tabPages[3], {
+        "Heaven's Stadium", "Misty Village", "Dungeon", "Cursed Womb",
     })
     local compact = { compact = true }
 
@@ -7263,6 +7290,113 @@ local function buildEventsTab()
         end
         return out
     end
+
+    -- 0. HEAVEN'S STADIUM (UPD 21.6.0)
+    local stLeft, stRight = makeColumns(stadiumPage)
+    local stRunGrp = makeGroup(stLeft, "StadiumRunnerGroup", "Heaven's Stadium Auto Runner", "bolt")
+    local stMatchGrp = makeGroup(stLeft, "StadiumMatchGroup", "In-Match Assist (Defenses & Charms)", "grid")
+    local stShopGrp = makeGroup(stRight, "StadiumShopGroup", "Boosts, Heal & Stadium Shop", "sliders")
+    local stStatGrp = makeGroup(stRight, "StadiumTelemetryGroup", "Live Stadium Status & Actions", "lobby")
+
+    evToggle(stRunGrp, "Auto Heaven's Stadium", "วาร์ปลิฟต์เข้า Stadium + เปิดพอร์ทัล + ลุยด่าน + ไปชั้นถัดไปอัตโนมัติ", "AutoStadium", C.pink)
+    makeDropdownCard(stRunGrp, "Stadium Mode", "Smart = ไต่ชั้นถึงเป้า -> ลง Survival -> ฟาร์ม Fight", function()
+        return {
+            { value = "Smart", label = "Smart (Climb -> Survival -> Fight)" },
+            { value = "Climb", label = "Climb (ไต่ชั้น 1 -> 200)" },
+            { value = "Fight", label = "Fight (ฟาร์ม Candy / Charm / Page)" },
+            { value = "Training", label = "Training (ฟาร์ม Ticket + ฮีล 10%)" },
+            { value = "Survival", label = "Survival (ลงใช้กุญแจ Survival)" },
+        }
+    end, function() return eventsCfg.StadiumMode or "Smart" end, function(item)
+        eventsCfg.StadiumMode = item.value
+    end, { compact = true, searchable = false })
+    evNumInput(stRunGrp, "Smart Goal Floor (40 = ปลด Survival)", "40", "StadiumTargetFloor")
+    evToggle(stRunGrp, "Keep Climbing After Survival", "โหมด Smart: พอกุญแจ Survival หมดให้ไต่ชั้นต่อถึง Floor 200 แทนฟาร์ม Fight", "StadiumClimbAfterSurvival", C.purple)
+    evNumInput(stRunGrp, "Fight / Training Floor (0 = ชั้นสูงสุด)", "0", "StadiumFarmFloor")
+    makeDropdownCard(stRunGrp, "Survival 0-Key Fallback", "ทำอะไรเมื่อกุญแจ Survival หมด", function()
+        return {
+            { value = "Fight", label = "Fight (ฟาร์ม Fight ชั้นสูงสุด)" },
+            { value = "Climb", label = "Climb (ไต่ชั้นต่อ)" },
+            { value = "Wait", label = "Wait (รอในล็อบบี้)" },
+        }
+    end, function() return eventsCfg.StadiumSurvivalFallback or "Fight" end, function(item)
+        eventsCfg.StadiumSurvivalFallback = item.value
+    end, { compact = true, searchable = false })
+    evToggle(stRunGrp, "Auto Enter Stadium Elevator", "วาร์ปลิฟต์จาก Lobby หลักเข้า Heaven's Stadium อัตโนมัติ", "AutoStadiumElevator", C.cyan)
+    evToggle(stRunGrp, "Auto Next Floor / Replay", "จบด่านแล้วกดไปชั้นถัดไป (Climb) หรือเล่นซ้ำ (Fight/Training/Survival) ทันที", "AutoStadiumNextFloor", C.green)
+
+    evToggle(stMatchGrp, "Auto Skip Horde", "กดข้าม Horde (Send Next Horde?) อัตโนมัติเพื่อเคลียร์ไวขึ้น", "AutoStadiumSkipHorde", C.gold)
+    evToggle(stMatchGrp, "Auto Place Stadium Defenses", "วาง Decoy / Pumpkin Mine / Air Cannon / Gummy / Sniper Tower ตามเส้นซอมบี้", "AutoStadiumDefenses", C.purple)
+    evToggle(stMatchGrp, "Auto Use Active Charms", "กดใช้สกิล Charm (เช่น Clockwork Round แช่แข็งซอมบี้) อัตโนมัติเมื่อพร้อม", "AutoStadiumCharms", C.cyan)
+
+    evToggle(stShopGrp, "Auto Heal HP (Texture Gum)", "ใช้ Texture Gum ฮีล +25% HP อัตโนมัติเมื่อเลือดต่ำกว่าเกณฑ์", "AutoStadiumHeal", C.green)
+    evNumInput(stShopGrp, "Heal Below HP (%)", "70", "StadiumHealBelowPct")
+    evToggle(stShopGrp, "Auto Use Candy Buckets", "ใช้ Candy Bucket (+50% Candies/ชิ้น) อัตโนมัติหลังจบด่าน & Saved Boosts", "AutoStadiumUseBuckets", C.gold)
+    evNumInput(stShopGrp, "Max Buckets / Match (0-12)", "12", "StadiumMaxBuckets")
+    evToggle(stShopGrp, "Auto Use Fortune Teacups", "ใช้ Fortune Teacup (+50% โอกาส Page/Charm) หลังจบด่าน", "AutoStadiumUseTeacups", C.pink)
+    evNumInput(stShopGrp, "Max Teacups / Match (0-12)", "12", "StadiumMaxTeacups")
+    evToggle(stShopGrp, "Auto Claim Survival Rewards", "กดรับรางวัลอันดับ Survival รายสัปดาห์อัตโนมัติเมื่อเคลียร์แล้ว", "AutoStadiumSurvivalRewards", C.cyan)
+    evToggle(stShopGrp, "Auto Stadium Shop", "ใช้ Stadium Tickets ซื้อของในร้าน Stadium อัตโนมัติ (ทั้งในล็อบบี้และในแมตช์)", "AutoStadiumShop", C.purple)
+    evToggle(stShopGrp, "Buy Defense & Max HP Upgrades", "ซื้ออัปเกรดกำแพง/ป้อม Lv.2-5 และ +10 Max HP ทันทีเมื่อ Tickets พอ", "AutoStadiumBuyUpgrades", C.green)
+    evToggle(stShopGrp, "Restock Texture Gums", "ซื้อ Texture Gum (500 Tickets) เติมไว้ไม่ให้ต่ำกว่าจำนวนที่ตั้ง", "AutoStadiumBuyGums")
+    evNumInput(stShopGrp, "Keep Texture Gums (0-15)", "5", "StadiumKeepGums")
+    evToggle(stShopGrp, "Buy Candy Buckets (Tickets)", "นำ Tickets ที่เหลือไปซื้อ Candy Bucket (500 Tickets)", "AutoStadiumBuyBuckets")
+    evToggle(stShopGrp, "Buy Fortune Teacups (Tickets)", "นำ Tickets ที่เหลือไปซื้อ Fortune Teacup (2,500 Tickets · F10+)", "AutoStadiumBuyTeacups")
+
+    local stLocVal = makeEvTelemetryRow(stStatGrp, "Location", "—", C.cyan)
+    local stFloorVal = makeEvTelemetryRow(stStatGrp, "Best Cleared", "F0 / 200", C.gold)
+    local stHpVal = makeEvTelemetryRow(stStatGrp, "Player HP", "100/100", C.green)
+    local stTixVal = makeEvTelemetryRow(stStatGrp, "Tickets / Candies", "0 / 0", C.purple)
+    local stBoostVal = makeEvTelemetryRow(stStatGrp, "Buckets · Teacups · Gum", "0 · 0 · 0", C.text)
+    local stPagesVal = makeEvTelemetryRow(stStatGrp, "Phantom Pages", "0 / 12", C.pink)
+    local stSurvVal = makeEvTelemetryRow(stStatGrp, "Survival Keys", "Locked (F40)", C.cyan)
+    local stRemVal = makeEvTelemetryRow(stStatGrp, "Daily Remnants Left", "25", C.gold)
+    local stStatVal = makeEvTelemetryRow(stStatGrp, "Stadium Status", "Idle", C.green)
+
+    local stEnterBtn = button(stStatGrp, "Enter Stadium Lobby (Elevator)", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 34), C.accentSurface, C.pink, 12)
+    stroke(stEnterBtn, C.pink, 1, 0.55)
+    addButtonFeedback(stEnterBtn)
+    addConnection(stEnterBtn.Activated, function()
+        if AutoEvents and type(AutoEvents.EnterStadiumLobby) == "function" then
+            task.spawn(function()
+                local ok = AutoEvents.EnterStadiumLobby()
+                showMessage(ok and "Entering Heaven's Stadium Lobby..." or "Failed to call Stadium Elevator")
+            end)
+        end
+    end)
+
+    local stLeaveBtn = button(stStatGrp, "Leave Stadium -> Main Lobby", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 32), C.raised, C.muted, 12)
+    addButtonFeedback(stLeaveBtn)
+    addConnection(stLeaveBtn.Activated, function()
+        if AutoEvents and type(AutoEvents.LeaveStadiumLobby) == "function" then
+            task.spawn(function()
+                local ok, err = AutoEvents.LeaveStadiumLobby()
+                showMessage(ok and "Returning to Main Lobby..." or ("Leave err: " .. tostring(err)))
+            end)
+        end
+    end)
+
+    local stShopBtn = button(stStatGrp, "Buy Next Shop Upgrade Now", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 32), C.raised, C.green, 12)
+    addButtonFeedback(stShopBtn)
+    addConnection(stShopBtn.Activated, function()
+        if AutoEvents and type(AutoEvents.BuyStadiumShopNow) == "function" then
+            task.spawn(function()
+                local ok, msg = AutoEvents.BuyStadiumShopNow(eventsCfg)
+                showMessage(ok and tostring(msg) or "No affordable upgrade / not enough Tickets")
+            end)
+        end
+    end)
+
+    local stHealBtn = button(stStatGrp, "Heal HP Now (Texture Gum)", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 32), C.raised, C.cyan, 12)
+    addButtonFeedback(stHealBtn)
+    addConnection(stHealBtn.Activated, function()
+        if AutoEvents and type(AutoEvents.HealStadiumNow) == "function" then
+            task.spawn(function()
+                local ok = AutoEvents.HealStadiumNow()
+                showMessage(ok and "Healed HP with Texture Gum!" or "Cannot heal right now")
+            end)
+        end
+    end)
 
     -- 1. MISTY VILLAGE
     local mLeft, mRight = makeColumns(mistyPage)
@@ -7396,6 +7530,18 @@ local function buildEventsTab()
         cwKeysVal2.Text = tostring(st.cursedWombKeys or 0)
         dRunVal.Text = tostring(st.dungeonRun or "Not started")
         evStatusVal.Text = tostring(st.status or "Idle")
+
+        -- Heaven's Stadium live telemetry
+        local inLobby = AutoEvents.IsLobby and AutoEvents.IsLobby()
+        stLocVal.Text = st.inArenaLobby and "Heaven's Stadium Lobby" or (inLobby and "Main Lobby" or "In Match")
+        stFloorVal.Text = string.format("F%d / 200 (Next F%d)", tonumber(st.stadiumBestCleared) or 0, tonumber(st.stadiumFloor) or 1)
+        stHpVal.Text = tostring(st.stadiumHp or "100/100")
+        stTixVal.Text = string.format("%s / %s", tostring(st.stadiumTickets or 0), tostring(st.stadiumCandies or 0))
+        stBoostVal.Text = string.format("%dB · %dT · %d Gum", tonumber(st.stadiumBuckets) or 0, tonumber(st.stadiumTeacups) or 0, tonumber(st.stadiumGums) or 0)
+        stPagesVal.Text = string.format("%d / 12", tonumber(st.stadiumPages) or 0)
+        stSurvVal.Text = st.stadiumSurvivalUnlocked and (tostring(st.stadiumSurvivalKeys or 0) .. " Keys") or "Locked (Floor 40)"
+        stRemVal.Text = tostring(st.stadiumDailyRemnants or 0)
+        stStatVal.Text = tostring(st.stadiumStatus or "Idle")
     end
 end
 

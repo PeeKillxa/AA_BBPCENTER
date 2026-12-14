@@ -269,6 +269,9 @@ local function loadGameData()
         DungeonServiceCore = nil,
         EventTowerServiceCore = nil,
         HeavensArenaCore = nil,
+        PlacementCore = nil,
+        UnitsData = {},
+        Util = nil,
         ArenaShopServiceClient = nil,
         LobbyServiceClient = nil,
         TravellingMerchantServiceClient = nil,
@@ -298,7 +301,13 @@ local function loadGameData()
     out.Maps = fetchData("Maps") or {}
     out.Levels = fetchData("Levels") or {}
     out.Defenses = fetchData("Defenses") or {}
+    out.UnitsData = fetchData("Units") or {}
     out.GameplaySettings = fetchData("GameplaySettings") or {}
+    local utilMod = src and src:FindFirstChild("Util")
+    if utilMod and utilMod:IsA("ModuleScript") then
+        local okU, u = pcall(require, utilMod)
+        if okU and type(u) == "table" then out.Util = u end
+    end
 
     if out.Loader then
         if type(out.Loader.load_core_service) == "function" then
@@ -308,6 +317,8 @@ local function loadGameData()
             if okET and type(etc) == "table" then out.EventTowerServiceCore = etc end
             local okHA, hac = pcall(out.Loader.load_core_service, nil, "HeavensArenaCore")
             if okHA and type(hac) == "table" then out.HeavensArenaCore = hac end
+            local okPC, pc = pcall(out.Loader.load_core_service, nil, "PlacementCore")
+            if okPC and type(pc) == "table" then out.PlacementCore = pc end
         end
         if type(out.Loader.load_client_service) == "function" then
             local okSw, sw = pcall(out.Loader.load_client_service, nil, "SwordsmithServiceClient")
@@ -1460,6 +1471,7 @@ local function stepStadiumMatch(cfg, remotes)
         state.stadiumMatchFinAt = nil
         state.stadiumMatchBoostSent = false
         state.stadiumDefAttempts = {}
+        state.stadiumUsedSpots = {}
         state.stadiumSavedChecked = false
         state.stadiumBoardChecked = false
     end
@@ -1509,15 +1521,18 @@ local function stepStadiumMatch(cfg, remotes)
             end
         end
 
-        -- B2. Auto Place Unlocked Stadium Defenses along real _routes
+        -- B2. Auto Place Unlocked Stadium Defenses along real _routes (using exact 4-stud grid_snap + decoy_spot_ok + raycast)
         if cfg.AutoStadiumDefenses ~= false and not cfg.DryRun and remotes.SpawnUnit and now >= state.nextStadiumDefenseAt then
-            state.nextStadiumDefenseAt = now + 3.5
+            state.nextStadiumDefenseAt = now + 2.5
             local dp = data.GUIService and data.GUIService.defenses_panel_ui
+            local pc = data.PlacementCore
+            local utilMod = data.Util
             if dp and type(dp.slot_frames) == "table" then
                 local basePos, routePts, arena = parseStadiumRoutePoints()
                 if basePos and routePts and #routePts > 0 then
-                    local decoyGap = (tonumber(arena:GetAttribute("_decoy_base_gap")) or 15.5) + 3.0
-                    local defGap = (tonumber(arena:GetAttribute("_defense_base_gap")) or 7.5) + 3.0
+                    local floorY = tonumber(arena and arena:GetAttribute("_floor_y")) or basePos.Y
+                    local decoyGap = (tonumber(arena:GetAttribute("_decoy_base_gap")) or 15.5) + 1.0
+                    local defGap = (tonumber(arena:GetAttribute("_defense_base_gap")) or 7.5) + 1.0
                     for _, slotObj in pairs(dp.slot_frames) do
                         local sd = type(slotObj) == "table" and slotObj.d or nil
                         if type(sd) == "table" and (sd.arena_stock == true or sd.permanent_arena == true)
@@ -1526,30 +1541,67 @@ local function stepStadiumMatch(cfg, remotes)
                             local used = tonumber(sd.item_used) or 0
                             local cap = tonumber(sd.item_cap) or 1
                             local att = state.stadiumDefAttempts[itemId] or 0
-                            if used < cap and att < (cap * 4 + 4) then
-                                local minGap = (itemId == "arena_barricade") and decoyGap or defGap
-                                -- Pick a route point matching role (Decoy/Mine mid-front, Cannons mid, Lighthouse closer to base)
-                                local chosen = nil
-                                local offsetIdx = att % math.max(1, #routePts)
-                                for step = 0, #routePts - 1 do
-                                    local cand = routePts[((offsetIdx + step) % #routePts) + 1]
-                                    if cand and cand.dist >= minGap then
-                                        if itemId == "arena_lighthouse" or cand.dist <= 85 then
-                                            chosen = cand
-                                            break
+                            if used < cap and att < (cap * 6 + 6) then
+                                local unitDef = (data.UnitsData and data.UnitsData[itemId]) or (data.Defenses and data.Defenses[itemId])
+                                local gridSnap = (type(unitDef) == "table" and tonumber(unitDef._grid_snap)) or 4
+                                local isNonDecoy = (itemId ~= "arena_barricade")
+                                local minGap = isNonDecoy and defGap or decoyGap
+                                local placedCF = nil
+
+                                -- Try candidate points along _routes (with small lateral shifts if needed)
+                                local startIdx = (att * 3) % math.max(1, #routePts)
+                                local latOffsets = { Vector3.zero, Vector3.new(4, 0, 0), Vector3.new(-4, 0, 0), Vector3.new(0, 0, 4), Vector3.new(0, 0, -4) }
+                                for step = 0, math.min(#routePts - 1, 24) do
+                                    local cand = routePts[((startIdx + step) % #routePts) + 1]
+                                    if cand and cand.dist >= minGap and cand.dist <= 90 then
+                                        for _, lat in ipairs(latOffsets) do
+                                            local rawP = cand.pos + lat
+                                            local snapped = (pc and type(pc.grid_snap) == "function")
+                                                and select(2, pcall(pc.grid_snap, rawP, gridSnap))
+                                                or Vector3.new(math.floor(rawP.X / gridSnap + 0.5) * gridSnap, floorY, math.floor(rawP.Z / gridSnap + 0.5) * gridSnap)
+                                            if typeof(snapped) == "Vector3" then
+                                                local spotKey = tostring(math.floor(snapped.X)) .. "," .. tostring(math.floor(snapped.Z))
+                                                state.stadiumUsedSpots = state.stadiumUsedSpots or {}
+                                                if not state.stadiumUsedSpots[spotKey] then
+                                                    local spotOk = true
+                                                    if pc and type(pc.decoy_spot_ok) == "function" then
+                                                        local okD, dRes = pcall(pc.decoy_spot_ok, snapped, gridSnap, isNonDecoy)
+                                                        if okD and dRes == false then spotOk = false end
+                                                    end
+                                                    if spotOk then
+                                                        local hit = (pc and type(pc.raycast) == "function")
+                                                            and select(2, pcall(pc.raycast, Vector3.new(snapped.X, floorY + 40, snapped.Z), Vector3.new(0, -100, 0)))
+                                                            or nil
+                                                        local validHit = true
+                                                        if hit and pc and type(pc.is_valid_raycast_hit) == "function" and unitDef then
+                                                            local okV, vRes = pcall(pc.is_valid_raycast_hit, hit.Instance, unitDef)
+                                                            if okV and vRes == false then validHit = false end
+                                                        end
+                                                        if validHit then
+                                                            local gp = hit and Vector3.new(snapped.X, hit.Position.Y, snapped.Z) or Vector3.new(snapped.X, floorY, snapped.Z)
+                                                            local lookDir = (cand.dir and cand.dir.Magnitude > 0.05) and cand.dir.Unit or (gp - basePos).Unit
+                                                            lookDir = Vector3.new(lookDir.X, 0, lookDir.Z)
+                                                            if lookDir.Magnitude < 0.01 then lookDir = Vector3.new(0, 0, -1) else lookDir = lookDir.Unit end
+                                                            placedCF = (utilMod and type(utilMod.CFramePLV) == "function")
+                                                                and utilMod.CFramePLV(gp, lookDir)
+                                                                or CFrame.lookAt(gp, gp + lookDir)
+                                                            state.stadiumUsedSpots[spotKey] = true
+                                                            break
+                                                        end
+                                                    end
+                                                end
+                                            end
                                         end
                                     end
+                                    if placedCF then break end
                                 end
-                                chosen = chosen or routePts[math.min(#routePts, math.max(1, math.floor(#routePts * 0.5)))]
-                                if chosen then
-                                    state.stadiumDefAttempts[itemId] = att + 1
-                                    local angle = (att * 1.15)
-                                    local sideOff = Vector3.new(math.cos(angle) * 3.5, 0, math.sin(angle) * 3.5)
-                                    local p = chosen.pos + sideOff
-                                    local lookDir = (chosen.dir and chosen.dir.Magnitude > 0.05) and chosen.dir.Unit or (p - basePos).Unit
-                                    local cf = CFrame.lookAt(p, p + lookDir)
-                                    invokeRemote(remotes.SpawnUnit, sd.unit_uuid, cf)
-                                    state.stadiumStatus = string.format("Placed %s (%d/%d)", itemId, used + 1, cap)
+
+                                state.stadiumDefAttempts[itemId] = att + 1
+                                if placedCF then
+                                    local okSp, rSp = invokeRemote(remotes.SpawnUnit, sd.unit_uuid, placedCF)
+                                    if okSp and rSp then
+                                        state.stadiumStatus = string.format("Placed %s (%d/%d)", itemId, used + 1, cap)
+                                    end
                                     break
                                 end
                             end

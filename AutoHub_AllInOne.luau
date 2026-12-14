@@ -17316,6 +17316,17 @@ local STADIUM_CHARM_SCORE = {
     arena_vip_card          = 400,  -- Rare: -6-10% upgrade cost
 }
 
+local function getStadiumContext()
+    local data = loadGameData()
+    local sess = getSession()
+    local pd = sess and sess.profile_data
+    local ha = pd and pd._heavens_arena
+    local norm = pd and pd.inventory and pd.inventory.normal_items or {}
+    local hac = data and data.HeavensArenaCore
+    local haCfg = (data and data.GameplaySettings and data.GameplaySettings.HEAVENS_ARENA) or {}
+    return data, sess, pd, ha, norm, hac, haCfg
+end
+
 local function equipBestStadiumCharms(cfg, remotes)
     if not remotes.ArenaCharmEquip then return false, nil end
     local _, sess, _, ha, _, hac = getStadiumContext()
@@ -17423,17 +17434,6 @@ local function countPortalLobbyPlayers(lobbyName)
         end
     end
     return math.max(1, cnt)
-end
-
-local function getStadiumContext()
-    local data = loadGameData()
-    local sess = getSession()
-    local pd = sess and sess.profile_data
-    local ha = pd and pd._heavens_arena
-    local norm = pd and pd.inventory and pd.inventory.normal_items or {}
-    local hac = data and data.HeavensArenaCore
-    local haCfg = (data and data.GameplaySettings and data.GameplaySettings.HEAVENS_ARENA) or {}
-    return data, sess, pd, ha, norm, hac, haCfg
 end
 
 local function computeStadiumPlan(cfg, ha, hac, haCfg)

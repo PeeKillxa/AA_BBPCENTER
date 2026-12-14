@@ -468,7 +468,7 @@ function AutoEvents.GetLiveState()
         stadiumBestCleared = haBest,
         stadiumHp = string.format("%d/%d", haHp, haMaxHp),
         stadiumTickets = tonumber(norm.arena_ticket) or 0,
-        stadiumCandies = tonumber(pd and pd.HalloweenCandies) or 0,
+        stadiumCandies = tonumber((type(pd) == "table" and type(pd.resources) == "table" and pd.resources.HalloweenCandies) or (pd and pd.HalloweenCandies)) or 0,
         stadiumBuckets = tonumber(norm.arena_candy_bucket) or 0,
         stadiumTeacups = tonumber(norm.arena_fortune_teacup) or 0,
         stadiumGums = tonumber(norm.arena_stretchy_band) or 0,

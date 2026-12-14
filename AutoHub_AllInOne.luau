@@ -16312,6 +16312,8 @@ local state = {
     stadiumJoinedLobbyAt = nil,
     stadiumMatchFinAt = nil,
     stadiumMatchBoostSent = false,
+    stadiumReplayTries = 0,
+    stadiumHostCooldownUntil = 0,
     stadiumLastMatchKey = nil,
     stadiumDefAttempts = {},
     stadiumUsedSpots = {},
@@ -17828,25 +17830,30 @@ local function stepStadiumLobby(cfg, remotes)
         end
 
         -- No open Survival lobby available: Host if allowed & we have keys, otherwise fallback!
-        if joinMode ~= "Join Open Only (Free)" and survKeys > 0 and remotes.OpenArenaPortal then
-            invokeRemote(remotes.OpenArenaPortal, { difficulty = "Hard", mode = "survival" })
-            state.stadiumHostOpenedAt = os.clock()
-            for _ = 1, 10 do
-                task.wait(0.25)
-                ownedLobby = findOwnedPortalLobbyName(data)
-                if ownedLobby then break end
-            end
-            if ownedLobby then
-                if joinMode == "Host Solo" then
-                    state.stadiumHostOpenedAt = nil
-                    invokeRemote(remotes.StartGame, ownedLobby)
-                else
-                    state.stadiumStatus = string.format("Opened Survival Lobby (waiting %ds)", maxWaitSecs)
-                    state.status = "Stadium: " .. state.stadiumStatus
+        if joinMode ~= "Join Open Only (Free)" and survKeys > 0 and os.clock() >= (state.stadiumHostCooldownUntil or 0) and remotes.OpenArenaPortal then
+            local okOp, resOp = invokeRemote(remotes.OpenArenaPortal, { difficulty = "Hard", mode = "survival" })
+            if okOp and resOp ~= false then
+                state.stadiumHostOpenedAt = os.clock()
+                for _ = 1, 10 do
+                    task.wait(0.25)
+                    ownedLobby = findOwnedPortalLobbyName(data)
+                    if ownedLobby then break end
+                end
+                if ownedLobby then
+                    if joinMode == "Host Solo" then
+                        state.stadiumHostOpenedAt = nil
+                        invokeRemote(remotes.StartGame, ownedLobby)
+                    else
+                        state.stadiumStatus = string.format("Opened Survival Lobby (waiting %ds)", maxWaitSecs)
+                        state.status = "Stadium: " .. state.stadiumStatus
+                    end
+                    return
                 end
             end
-            return
-        else
+            -- Portal failed to open (e.g. server says Out of Survival Keys) -> cooldown hosting & fall back cleanly
+            state.stadiumHostCooldownUntil = os.clock() + 60.0
+        end
+        do
             -- Fallback when out of keys / no open lobbies
             local fb = tostring(cfg.StadiumSurvivalFallback or "Fight")
             local maxFloor = tonumber(haCfg.max_floor) or 200
@@ -17912,6 +17919,7 @@ local function stepStadiumMatch(cfg, remotes)
         state.stadiumLastMatchKey = matchKey
         state.stadiumMatchFinAt = nil
         state.stadiumMatchBoostSent = false
+        state.stadiumReplayTries = 0
         state.stadiumDefAttempts = {}
         state.stadiumUsedSpots = {}
         state.stadiumWallAttempts = 0
@@ -18230,13 +18238,31 @@ local function stepStadiumMatch(cfg, remotes)
         if okRF then nextFl, nextMode = rf, rm end
     end
 
-    -- Check if Smart mode wants to switch mode (e.g., just hit Floor 40 -> switch to Survival, or out of Survival keys -> switch to Fight)
-    local desiredMode = computeStadiumPlan(cfg, ha, hac, haCfg)
+    -- Check if Smart mode wants to switch mode (e.g., just hit Floor 40 -> switch to Survival, or out of Survival keys -> return to Lobby)
+    local desiredMode, _, _, _, _, survKeysNow = computeStadiumPlan(cfg, ha, hac, haCfg)
     local curMode = tostring(ld._heavens_arena_mode or "climb")
     local shouldSwitchMode = (desiredMode ~= nil and desiredMode ~= curMode)
         and not (curMode == "climb" and desiredMode == "climb")
 
-    if cfg.AutoStadiumNextFloor ~= false and nextFl ~= nil and not shouldSwitchMode then
+    -- CRITICAL: Survival replay requires the host to have Survival Keys!
+    -- If we are host (or solo) with 0 Survival Keys, NEVER spam replay -> return to Stadium Lobby to join free 4P Survival or fallback to Fight/Climb!
+    local outOfSurvivalKeys = false
+    if curMode == "survival" then
+        local ownerUid = tonumber(ld._owner_player_nonportal_userid)
+        local myUid = LocalPlayer and LocalPlayer.UserId or 0
+        local isSurvivalHost = (ownerUid ~= nil and ownerUid == myUid) or (tonumber(ld._number_of_lobby_players) or 1) <= 1
+        local joinMode = tostring(cfg.StadiumSurvivalJoinMode or "Join Open (Fallback Host)")
+        if (isSurvivalHost and (tonumber(survKeysNow) or 0) <= 0)
+            or (isSurvivalHost and joinMode == "Join Open Only (Free)") then
+            outOfSurvivalKeys = true
+        end
+    end
+
+    -- Safety cap: if 3 replay votes didn't restart (e.g. Co-op host out of keys or left), return to Lobby cleanly!
+    local replayStuck = (state.stadiumReplayTries or 0) >= 3
+
+    if cfg.AutoStadiumNextFloor ~= false and nextFl ~= nil and not shouldSwitchMode and not outOfSurvivalKeys and not replayStuck then
+        state.stadiumReplayTries = (state.stadiumReplayTries or 0) + 1
         state.stadiumStatus = (curMode == "climb")
             and string.format("Next Floor (F%d -> F%d)", tonumber(ld._heavens_arena_floor) or 1, tonumber(nextFl) or 2)
             or string.format("Replay %s F%s", tostring(nextMode or curMode), tostring(nextFl))
@@ -18245,9 +18271,11 @@ local function stepStadiumMatch(cfg, remotes)
             invokeRemote(remotes.VoteFinished, "replay")
         end
     else
-        state.stadiumStatus = shouldSwitchMode
-            and ("Switch -> " .. tostring(desiredMode) .. " (Lobby)")
-            or (isVictory and "Cleared -> Lobby" or "Defeat -> Lobby")
+        state.stadiumStatus = outOfSurvivalKeys
+            and "0 Survival Keys -> Stadium Lobby"
+            or (replayStuck and "Replay unavailable -> Lobby"
+            or (shouldSwitchMode and ("Switch -> " .. tostring(desiredMode) .. " (Lobby)")
+            or (isVictory and "Cleared -> Lobby" or "Defeat -> Lobby")))
         state.status = "Stadium: " .. state.stadiumStatus
         if not cfg.DryRun then
             invokeRemote(remotes.BackToLobby)

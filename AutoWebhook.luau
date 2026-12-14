@@ -41,6 +41,7 @@ local DEFAULT_CONFIG = {
     ShowUnits = true,
     SendOnDefeat = true,
     PingOnRareDrop = true,
+    SendOnDungeonChest = true,
 }
 
 local state = {
@@ -67,6 +68,13 @@ local state = {
     lastPlacedUnitsText = nil,
     lastPlacedUnitsTd = 0,
     lastBaseHp = nil,
+    -- Batched Dungeon Chest Webhook session
+    chestSession = nil,
+    chestAutoMarkAt = 0,
+    chestWatchRoom = nil,
+    chestWatchGold = nil,
+    chestWatchWood = nil,
+    chestWatchBefore = nil,
 }
 
 local function mergeConfig(userCfg)
@@ -1134,6 +1142,381 @@ local function dispatchMatchWebhook(resultData)
     end)
 end
 
+-- ============================================================================
+-- DUNGEON CHEST WEBHOOK (Batched per Chest Room — Works Auto & Manual!)
+-- ============================================================================
+local function snapshotInventoryForChest()
+    local sess = getSession()
+    local prof = sess and sess.profile_data
+    local invNorm = prof and prof.inventory and prof.inventory.normal_items or {}
+    local invUniq = (sess and sess.inventory and sess.inventory.inventory_profile_data and sess.inventory.inventory_profile_data.unique_items)
+        or (prof and prof.inventory and prof.inventory.unique_items)
+        or {}
+    local colUnits = (sess and sess.collection and sess.collection.collection_profile_data and sess.collection.collection_profile_data.units)
+        or (prof and prof.collection and prof.collection.units)
+        or {}
+
+    local normCopy = {}
+    if type(invNorm) == "table" then
+        for k, v in pairs(invNorm) do
+            if type(v) == "number" then normCopy[tostring(k)] = v end
+        end
+    end
+    local resCopy = {}
+    if type(prof) == "table" and type(prof.resources) == "table" then
+        for k, v in pairs(prof.resources) do
+            if type(v) == "number" then resCopy[tostring(k)] = v end
+        end
+    end
+    local uniqSet = {}
+    if type(invUniq) == "table" then
+        for k, it in pairs(invUniq) do
+            local uid = (type(it) == "table" and it.uuid) or tostring(k)
+            uniqSet[uid] = true
+        end
+    end
+    local unitSet = {}
+    if type(colUnits) == "table" then
+        for k, u in pairs(colUnits) do
+            local uid = (type(u) == "table" and u.uuid) or tostring(k)
+            unitSet[uid] = true
+        end
+    end
+
+    return {
+        currencies = readCurrentCurrencies(),
+        normalItems = normCopy,
+        resources = resCopy,
+        uniqueUuids = uniqSet,
+        unitUuids = unitSet,
+    }
+end
+
+local function isRareChestReward(id, name, rarity, itemGroup, isUnit)
+    local rLow = string.lower(tostring(rarity or ""))
+    local gLow = string.lower(tostring(itemGroup or ""))
+    local idLow = string.lower(tostring(id or ""))
+    local nLow = string.lower(tostring(name or ""))
+    if isUnit and (rLow == "secret" or rLow == "mythic" or rLow == "exclusive") then return true end
+    if rLow == "secret" or rLow == "mythic" or rLow == "exclusive" then return true end
+    if gLow == "portals" or gLow == "relics" or gLow == "arena charms" or gLow == "skins" then return true end
+    if idLow:find("portal", 1, true) or idLow:find("relic", 1, true) or idLow:find("trait_token", 1, true)
+        or idLow:find("star_remnant", 1, true) or idLow:find("secret", 1, true) then
+        return true
+    end
+    if nLow:find("secret", 1, true) or nLow:find("portal", 1, true) or nLow:find("remnant", 1, true) or nLow:find("reroll", 1, true) then
+        return true
+    end
+    return false
+end
+
+local function buildDungeonChestPayload(cfg, session, afterSnap)
+    local data = loadGameData()
+    local emojiMap = parseCustomEmojis(cfg.CustomEmojis)
+    local userTag, lvl, xp = collectPlayerHeader(cfg)
+    local before = session.before or afterSnap
+
+    local rewardLines = {}
+    local rareDrops = {}
+    local seenNames = {}
+
+    local function addReward(icon, name, amt, rareFlag)
+        if not name or name == "" then return end
+        local n = math.floor(tonumber(amt) or 1)
+        if n <= 0 then return end
+        seenNames[string.lower(name)] = true
+        table.insert(rewardLines, string.format("%s +%s %s", icon, formatCommas(n), name))
+        if rareFlag then
+            table.insert(rareDrops, (n > 1) and (name .. " x" .. tostring(n)) or name)
+        end
+    end
+
+    -- 1. Currency deltas
+    local curB = before.currencies or {}
+    local curA = afterSnap.currencies or {}
+    local dGems = (curA.gems or 0) - (curB.gems or 0)
+    local dGold = (curA.gold or 0) - (curB.gold or 0)
+    local dPearls = (curA.pearls or 0) - (curB.pearls or 0)
+    local dTrophies = (curA.trophies or 0) - (curB.trophies or 0)
+    if dGems > 0 then addReward(emojiMap.gems or "💎", "Gems", dGems, false) end
+    if dGold > 0 then addReward(emojiMap.gold or "🪙", "Gold", dGold, false) end
+    if dPearls > 0 then addReward(emojiMap.pearls or "🐚", "Summer Pearls", dPearls, false) end
+    if dTrophies > 0 then addReward(emojiMap.trophies or "🏆", "Trophies", dTrophies, false) end
+
+    -- 2. profile_data.resources deltas (excluding duplicates)
+    local skipRes = { SummerPearls = true }
+    for rk, rv in pairs(afterSnap.resources or {}) do
+        if not skipRes[rk] then
+            local diff = rv - (tonumber(before.resources and before.resources[rk]) or 0)
+            if diff > 0 then
+                local def = data.Items[rk]
+                local nm = (type(def) == "table" and def.name) or rk
+                addReward("✨", nm, diff, isRareChestReward(rk, nm, type(def) == "table" and def.rarity, type(def) == "table" and def.item_group, false))
+            end
+        end
+    end
+
+    -- 3. normal_items deltas
+    local normalRows = {}
+    for ik, iv in pairs(afterSnap.normalItems or {}) do
+        if ik ~= "SummerPearls" then
+            local diff = iv - (tonumber(before.normalItems and before.normalItems[ik]) or 0)
+            if diff > 0 then
+                local def = data.Items[ik]
+                local nm = (type(def) == "table" and def.name) or ik
+                local rar = type(def) == "table" and def.rarity or nil
+                local grp = type(def) == "table" and def.item_group or nil
+                local isRare = isRareChestReward(ik, nm, rar, grp, false)
+                table.insert(normalRows, { id = ik, name = nm, diff = diff, rare = isRare })
+            end
+        end
+    end
+    table.sort(normalRows, function(a, b)
+        if a.rare ~= b.rare then return a.rare end
+        return a.name < b.name
+    end)
+    for _, r in ipairs(normalRows) do
+        local ic = r.rare and "✨" or "📦"
+        if r.id:lower():find("trait_token", 1, true) then ic = "🎲"
+        elseif r.id:lower():find("key", 1, true) then ic = "🗝️" end
+        addReward(ic, r.name, r.diff, r.rare)
+    end
+
+    -- 4. New unique_items (Portals, Relics, Charms, Skins)
+    local sess = getSession()
+    local prof = sess and sess.profile_data
+    local invUniq = (sess and sess.inventory and sess.inventory.inventory_profile_data and sess.inventory.inventory_profile_data.unique_items)
+        or (prof and prof.inventory and prof.inventory.unique_items)
+        or {}
+    local uniqGrouped = {}
+    if type(invUniq) == "table" then
+        for k, it in pairs(invUniq) do
+            if type(it) == "table" then
+                local uid = it.uuid or tostring(k)
+                if not (before.uniqueUuids and before.uniqueUuids[uid]) then
+                    local iid = tostring(it.item_id or "unique_item")
+                    local def = data.Items[iid]
+                    local nm = (type(def) == "table" and def.name) or iid
+                    local rar = type(def) == "table" and def.rarity or nil
+                    local grp = type(def) == "table" and def.item_group or nil
+                    local g = uniqGrouped[nm] or { id = iid, name = nm, count = 0, rarity = rar, group = grp }
+                    g.count += 1
+                    uniqGrouped[nm] = g
+                end
+            end
+        end
+    end
+    for _, g in pairs(uniqGrouped) do
+        local isRare = isRareChestReward(g.id, g.name, g.rarity, g.group, false)
+        local ic = (tostring(g.group or ""):lower() == "portals") and "🌀" or "🌟"
+        addReward(ic, g.name, g.count, isRare)
+    end
+
+    -- 5. New Units (e.g. Secret / Mythic Dungeon units!)
+    local colUnits = (sess and sess.collection and sess.collection.collection_profile_data and sess.collection.collection_profile_data.units)
+        or (prof and prof.collection and prof.collection.units)
+        or {}
+    local unitGrouped = {}
+    if type(colUnits) == "table" then
+        for k, u in pairs(colUnits) do
+            if type(u) == "table" then
+                local uid = u.uuid or tostring(k)
+                if not (before.unitUuids and before.unitUuids[uid]) then
+                    local unitId = tostring(u.unit_id or "unit")
+                    local def = data.Units[unitId]
+                    local nm = (type(def) == "table" and def.name) or unitId
+                    local rar = type(def) == "table" and def.rarity or "Unit"
+                    local label = string.format("%s [%s]", nm, tostring(rar))
+                    local g = unitGrouped[label] or { id = unitId, name = label, count = 0, rarity = rar }
+                    g.count += 1
+                    unitGrouped[label] = g
+                end
+            end
+        end
+    end
+    for _, g in pairs(unitGrouped) do
+        addReward("⭐", "Unit: " .. g.name, g.count, true)
+    end
+
+    -- 6. Merge any show_unit_and_item_rewards drops not already represented in inventory diff
+    local eventGrouped = {}
+    for _, ed in ipairs(session.eventDrops or {}) do
+        if type(ed) == "table" and ed.name and not seenNames[string.lower(ed.name)] then
+            local g = eventGrouped[ed.name] or { name = ed.name, amount = 0, rare = ed.rare == true, isUnit = ed.isUnit == true }
+            g.amount += (tonumber(ed.amount) or 1)
+            eventGrouped[ed.name] = g
+        end
+    end
+    for _, g in pairs(eventGrouped) do
+        addReward(g.isUnit and "⭐" or (g.rare and "✨" or "📦"), g.isUnit and ("Unit: " .. g.name) or g.name, g.amount, g.rare or g.isUnit)
+    end
+
+    local rewardsText = (#rewardLines > 0) and table.concat(rewardLines, "\n") or "*(Opened — no inventory delta detected)*"
+    local statsText = collectStatsColumn(emojiMap)
+    local dKeys = tonumber(afterSnap.normalItems and afterSnap.normalItems.dungeon_key) or 0
+    statsText = statsText .. "\n🗝️ Dungeon Keys: " .. formatCommas(dKeys)
+
+    local chestParts = {}
+    if (session.goldCount or 0) > 0 then
+        table.insert(chestParts, string.format("🟡 **Gold Chest x%d**", session.goldCount))
+    end
+    if (session.woodCount or 0) > 0 then
+        table.insert(chestParts, string.format("🟫 **Wood Chest x%d**", session.woodCount))
+    end
+    local chestLine = (#chestParts > 0) and table.concat(chestParts, " · ") or "Dungeon Chest"
+    local roomNum = tonumber(session.room) or 20
+    local roomTag = (roomNum >= 20) and "Room 20 (Final)" or ("Room " .. tostring(roomNum))
+
+    local embedColor = (#rareDrops > 0) and 0xF266A5 or ((session.goldCount or 0) > 0 and 0xFBCD74 or 0xE6A15C)
+    local content = ""
+    local pingId = tostring(cfg.PingUserId or ""):match("(%d+)")
+    if pingId and cfg.PingOnRareDrop and #rareDrops > 0 then
+        content = string.format("<@%s> 🎁 Dungeon Chest Rare Drop: **%s**", pingId, table.concat(rareDrops, ", "))
+    end
+
+    local function clampF(txt, maxLen)
+        local s = tostring(txt or "")
+        if #s <= maxLen then return s end
+        return s:sub(1, maxLen - 3) .. "..."
+    end
+
+    return {
+        username = "BBP Center",
+        avatar_url = BBP_LOGO_URL,
+        content = content ~= "" and content or nil,
+        embeds = {
+            {
+                title = "🎁 Dungeon Chests Opened — " .. roomTag,
+                description = clampF(string.format("**User:** %s\n**Level:** %d [%s XP]\n**Opened:** %s",
+                    userTag, lvl, formatCommas(xp), chestLine), 4000),
+                color = embedColor,
+                thumbnail = { url = BBP_LOGO_URL },
+                fields = {
+                    { name = "Chest Rewards", value = clampF(rewardsText, 1000), inline = true },
+                    { name = "Player Stats", value = clampF(statsText, 1000), inline = true },
+                },
+                footer = {
+                    text = "BBP Center • Dungeon Chest Report",
+                    icon_url = BBP_LOGO_URL,
+                },
+                timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+            },
+        },
+    }
+end
+
+function AutoWebhook.BeginDungeonChestSession(roomNum)
+    local activeCfg = state.cfg or DEFAULT_CONFIG
+    if not (state.running and activeCfg.Enabled and activeCfg.SendOnDungeonChest ~= false and isValidWebhookUrl(activeCfg.WebhookUrl)) then
+        return
+    end
+    local rNum = tonumber(roomNum) or 20
+    if state.chestSession and state.chestSession.room ~= rNum and ((state.chestSession.goldCount or 0) + (state.chestSession.woodCount or 0)) > 0 then
+        AutoWebhook.FlushDungeonChestSession()
+    end
+    if not state.chestSession then
+        state.chestSession = {
+            room = rNum,
+            goldCount = 0,
+            woodCount = 0,
+            before = snapshotInventoryForChest(),
+            eventDrops = {},
+            startedAt = os.clock(),
+            lastOpenAt = os.clock(),
+        }
+    end
+    state.chestAutoMarkAt = os.clock()
+end
+
+function AutoWebhook.RecordDungeonChestOpen(roomNum, isGold, directResp)
+    local activeCfg = state.cfg or DEFAULT_CONFIG
+    if not (state.running and activeCfg.Enabled and activeCfg.SendOnDungeonChest ~= false and isValidWebhookUrl(activeCfg.WebhookUrl)) then
+        return
+    end
+    if not state.chestSession then
+        AutoWebhook.BeginDungeonChestSession(roomNum)
+    end
+    local cs = state.chestSession
+    if not cs then return end
+    if isGold then
+        cs.goldCount = (cs.goldCount or 0) + 1
+    else
+        cs.woodCount = (cs.woodCount or 0) + 1
+    end
+    cs.lastOpenAt = os.clock()
+    state.chestAutoMarkAt = os.clock()
+
+    -- Also parse direct remote return payload if the server returned rewards directly
+    if type(directResp) == "table" then
+        local data = loadGameData()
+        local function addDirectEntry(entry, isUnit)
+            if type(entry) ~= "table" then return end
+            local id = isUnit and (entry.unit_id or entry.id) or (entry.item_id or entry.id)
+            if not id then return end
+            local def = isUnit and data.Units[id] or data.Items[id]
+            local nm = (type(def) == "table" and def.name) or tostring(id)
+            local rar = type(def) == "table" and def.rarity or nil
+            local grp = type(def) == "table" and def.item_group or nil
+            table.insert(cs.eventDrops, {
+                name = nm,
+                amount = tonumber(entry.amount or entry.qty or entry.count) or 1,
+                rare = isRareChestReward(id, nm, rar, grp, isUnit),
+                isUnit = isUnit,
+            })
+        end
+        if type(directResp.items) == "table" then
+            for _, e in pairs(directResp.items) do addDirectEntry(e, false) end
+        end
+        if type(directResp.units) == "table" then
+            for _, e in pairs(directResp.units) do addDirectEntry(e, true) end
+        end
+        if type(directResp.rewards) == "table" then
+            for _, e in pairs(directResp.rewards) do
+                if type(e) == "table" then
+                    addDirectEntry(e, e.unit_id ~= nil)
+                end
+            end
+        end
+    end
+end
+
+function AutoWebhook.FlushDungeonChestSession()
+    local cs = state.chestSession
+    if not cs then return false end
+    if ((cs.goldCount or 0) + (cs.woodCount or 0)) <= 0 then
+        state.chestSession = nil
+        return false
+    end
+    state.chestSession = nil
+    local activeCfg = state.cfg or DEFAULT_CONFIG
+    if not (activeCfg.Enabled and activeCfg.SendOnDungeonChest ~= false and isValidWebhookUrl(activeCfg.WebhookUrl)) then
+        return false
+    end
+    task.spawn(function()
+        -- Allow final server replication of items/currencies + show_unit_and_item_rewards
+        task.wait(0.45)
+        local okBuild, payload = pcall(function()
+            local afterSnap = snapshotInventoryForChest()
+            return buildDungeonChestPayload(activeCfg, cs, afterSnap)
+        end)
+        if not okBuild or type(payload) ~= "table" then
+            state.lastError = "Chest webhook build err: " .. tostring(payload)
+            return
+        end
+        local ok, msg, retryable = postPayload(activeCfg.WebhookUrl, payload)
+        if not ok and retryable then
+            task.wait(1.5)
+            ok, msg = postPayload(activeCfg.WebhookUrl, payload)
+        end
+        state.status = "Chest: " .. tostring(msg)
+        if not ok then
+            state.lastError = msg
+            warn("[AutoWebhook Chest]", msg)
+        end
+    end)
+    return true
+end
+
 local function attachRemotes()
     local ep = ReplicatedStorage:FindFirstChild("endpoints")
     local s2c = ep and ep:FindFirstChild("server_to_client")
@@ -1148,7 +1531,16 @@ local function attachRemotes()
                     if type(entry) == "table" and entry.item_id then
                         local def = data.Items[entry.item_id]
                         local name = (type(def) == "table" and def.name) or tostring(entry.item_id)
-                        table.insert(state.bufferedDrops, string.format("+%d %s", tonumber(entry.amount) or 1, name))
+                        local amt = tonumber(entry.amount) or 1
+                        table.insert(state.bufferedDrops, string.format("+%d %s", amt, name))
+                        if state.chestSession then
+                            table.insert(state.chestSession.eventDrops, {
+                                name = name,
+                                amount = amt,
+                                rare = isRareChestReward(entry.item_id, name, type(def) == "table" and def.rarity, type(def) == "table" and def.item_group, false),
+                                isUnit = false,
+                            })
+                        end
                     end
                 end
             end
@@ -1158,6 +1550,14 @@ local function attachRemotes()
                         local def = data.Units[entry.unit_id]
                         local name = (type(def) == "table" and def.name) or tostring(entry.unit_id)
                         table.insert(state.bufferedDrops, "+1 Unit: " .. name)
+                        if state.chestSession then
+                            table.insert(state.chestSession.eventDrops, {
+                                name = name,
+                                amount = 1,
+                                rare = true,
+                                isUnit = true,
+                            })
+                        end
                     end
                 end
             end
@@ -1284,6 +1684,63 @@ function AutoWebhook.Start(userCfg)
                 state.gameFinAt = nil
                 state.resultsOpenAt = nil
             end
+
+            -- Dungeon Chest Watcher: auto-flushes batched chests + detects manual chest opens!
+            do
+                local activeCfg = state.cfg or DEFAULT_CONFIG
+                if activeCfg.Enabled and activeCfg.SendOnDungeonChest ~= false and isValidWebhookUrl(activeCfg.WebhookUrl) then
+                    local sess = getSession()
+                    local dData = sess and sess.profile_data and sess.profile_data.dungeon_data
+                    local curShop = type(dData) == "table" and type(dData.current_shops) == "table" and (dData.current_shops[1] or dData.current_shops["1"]) or nil
+                    local inOpenChest = (type(curShop) == "table" and tostring(curShop._t) == "6")
+                    if inOpenChest then
+                        local res = type(dData._resources) == "table" and dData._resources or {}
+                        local gNow = tonumber(res.treasure_gold) or 0
+                        local wNow = tonumber(res.treasure) or 0
+                        local nextDepth = type(dData.next) == "table" and type(dData.next["1"]) == "table" and tonumber(dData.next["1"]._d) or nil
+                        local roomNow = (nextDepth == nil) and 20 or math.max(1, nextDepth - 1)
+                        if state.chestWatchRoom ~= roomNow then
+                            state.chestWatchRoom = roomNow
+                            state.chestWatchGold = gNow
+                            state.chestWatchWood = wNow
+                            state.chestWatchBefore = snapshotInventoryForChest()
+                        else
+                            local dg = (state.chestWatchGold or gNow) - gNow
+                            local dw = (state.chestWatchWood or wNow) - wNow
+                            if (dg > 0 or dw > 0) and (now - (state.chestAutoMarkAt or 0)) > 1.6 then
+                                -- Manual chest open detected!
+                                if not state.chestSession then
+                                    state.chestSession = {
+                                        room = roomNow,
+                                        goldCount = 0,
+                                        woodCount = 0,
+                                        before = state.chestWatchBefore or snapshotInventoryForChest(),
+                                        eventDrops = {},
+                                        startedAt = now,
+                                        lastOpenAt = now,
+                                    }
+                                end
+                                state.chestSession.goldCount = (state.chestSession.goldCount or 0) + math.max(0, dg)
+                                state.chestSession.woodCount = (state.chestSession.woodCount or 0) + math.max(0, dw)
+                                state.chestSession.lastOpenAt = now
+                            end
+                            state.chestWatchGold = gNow
+                            state.chestWatchWood = wNow
+                        end
+                    else
+                        state.chestWatchRoom = nil
+                        state.chestWatchGold = nil
+                        state.chestWatchWood = nil
+                        state.chestWatchBefore = nil
+                    end
+
+                    if state.chestSession and ((state.chestSession.goldCount or 0) + (state.chestSession.woodCount or 0)) > 0 then
+                        if (not inOpenChest) or (now - (state.chestSession.lastOpenAt or now)) >= 2.6 then
+                            AutoWebhook.FlushDungeonChestSession()
+                        end
+                    end
+                end
+            end
             task.wait(0.35)
         end
     end)
@@ -1295,6 +1752,11 @@ function AutoWebhook.Stop()
     state.running = false
     state.status = "Idle"
     state.postDoneThisMatch = false
+    state.chestSession = nil
+    state.chestWatchRoom = nil
+    state.chestWatchGold = nil
+    state.chestWatchWood = nil
+    state.chestWatchBefore = nil
     syncWebhookEnvFlags()
     if state.watchThread then
         pcall(task.cancel, state.watchThread)

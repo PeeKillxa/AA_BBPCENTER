@@ -347,6 +347,7 @@ local function makeDefaultWebhookCfg()
         ShowUnits = true,
         SendOnDefeat = true,
         PingOnRareDrop = true,
+        SendOnDungeonChest = true,
     }
 end
 
@@ -6751,6 +6752,10 @@ local function buildConfigTab()
         function() return webhookCfg.SendOnDefeat end,
         function(v) webhookCfg.SendOnDefeat = v end,
         { compact = true })
+    makeToggle(whNotif, "Notify Dungeon Chests", "แจ้งเตือนสรุปของรางวัลเมื่อเปิดกล่องทอง/กล่องไม้ใน Dungeon (รวม 1 ข้อความต่อห้อง)",
+        function() return webhookCfg.SendOnDungeonChest ~= false end,
+        function(v) webhookCfg.SendOnDungeonChest = v end,
+        { compact = true, accent = C.gold })
 
     local testWhBtn = button(whNotif, "Test Webhook", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 40), C.accentSurface, C.purple, 12)
     testWhBtn.Name = "TestWebhook"

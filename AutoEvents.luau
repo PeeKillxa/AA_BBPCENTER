@@ -913,16 +913,37 @@ local function stepDungeon(cfg, remotes)
             local res = type(dData._resources) == "table" and dData._resources or {}
             local goldChests = tonumber(res.treasure_gold) or 0
             local woodChests = tonumber(res.treasure) or 0
+            local aw = type(ENV) == "table" and type(ENV._AW_ENGINE) == "table" and ENV._AW_ENGINE or nil
             if openHere and not cfg.DryRun then
                 if goldChests > 0 then
                     state.status = "Dungeon Open Gold Chest (Room " .. tostring(chestRoom) .. ")"
-                    invokeRemote(remotes.DungeonOpenChest, true)
+                    if aw and type(aw.BeginDungeonChestSession) == "function" then
+                        pcall(aw.BeginDungeonChestSession, chestRoom)
+                    end
+                    local okC, resC = invokeRemote(remotes.DungeonOpenChest, true)
+                    if okC and aw and type(aw.RecordDungeonChestOpen) == "function" then
+                        pcall(aw.RecordDungeonChestOpen, chestRoom, true, resC)
+                    end
                     state.nextDungeonAt = os.clock() + 0.8
                     return
                 elseif woodChests > 0 then
                     state.status = "Dungeon Open Wood Chest (Room " .. tostring(chestRoom) .. ")"
-                    invokeRemote(remotes.DungeonOpenChest)
+                    if aw and type(aw.BeginDungeonChestSession) == "function" then
+                        pcall(aw.BeginDungeonChestSession, chestRoom)
+                    end
+                    local okC, resC = invokeRemote(remotes.DungeonOpenChest)
+                    if okC and aw and type(aw.RecordDungeonChestOpen) == "function" then
+                        pcall(aw.RecordDungeonChestOpen, chestRoom, false, resC)
+                    end
                     state.nextDungeonAt = os.clock() + 0.8
+                    return
+                end
+            end
+            if aw and type(aw.FlushDungeonChestSession) == "function" then
+                local okF, flushed = pcall(aw.FlushDungeonChestSession)
+                if okF and flushed == true then
+                    state.status = "Dungeon Chest Webhook Sent..."
+                    state.nextDungeonAt = os.clock() + 1.4
                     return
                 end
             end

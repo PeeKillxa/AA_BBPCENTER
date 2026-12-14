@@ -360,14 +360,16 @@ local function loadGameData()
 end
 
 local function getSession()
-    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data then
+    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data and state.cachedSession.inventory then
         return state.cachedSession
     end
     local data = loadGameData()
-    for _, svc in ipairs({ data.SwordsmithServiceClient, data.DungeonServiceClient, data.LobbyServiceClient, data.TravellingMerchantServiceClient, data.GUIService }) do
+    for _, svc in ipairs({ data.GUIService, data.LobbyServiceClient, data.DungeonServiceClient, data.SwordsmithServiceClient, data.TravellingMerchantServiceClient }) do
         if type(svc) == "table" and type(svc.session) == "table" and svc.session.profile_data then
             state.cachedSession = svc.session
-            return state.cachedSession
+            if svc.session.inventory then
+                return state.cachedSession
+            end
         end
     end
     return state.cachedSession
@@ -1236,8 +1238,8 @@ local function equipBestStadiumCharms(cfg, remotes)
                 end
             end
             if targetSlot then
-                local okEquip = invokeRemote(remotes.ArenaCharmEquip, targetSlot, c.uuid)
-                if okEquip then
+                local okEquip, resEquip = invokeRemote(remotes.ArenaCharmEquip, targetSlot, c.uuid)
+                if okEquip and resEquip ~= false then
                     return true, string.format("Equipped Charm #%d: %s (%d%%)", targetSlot, c.id, math.floor(c.roll * 100 + 0.5))
                 end
             end

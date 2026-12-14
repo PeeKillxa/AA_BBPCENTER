@@ -16250,7 +16250,10 @@ local DEFAULT_CONFIG = {
     StadiumTargetFloor = 40, -- In Smart mode: Climb until this floor (40 unlocks Survival), then Survival -> Fight/Climb
     StadiumClimbAfterSurvival = false, -- In Smart mode: keep climbing toward Floor 200 when out of Survival keys
     StadiumFarmFloor = 0, -- 0 = highest unlocked Fight/Training floor, or explicit floor 1..200
-    StadiumSurvivalFallback = "Fight", -- Fight | Climb | Wait (when Survival keys == 0)
+    StadiumSurvivalJoinMode = "Join Open (Fallback Host)", -- Join Open (Fallback Host) | Join Open Only (Free) | Host & Wait Players | Host Solo
+    StadiumSurvivalMinPlayers = 4, -- When Host & Wait: start once >= N players (or timeout)
+    StadiumSurvivalWaitSecs = 25, -- Max wait seconds for teammates when Host & Wait
+    StadiumSurvivalFallback = "Fight", -- Fight | Climb | Wait (when Survival keys == 0 & no open lobbies)
     AutoStadiumElevator = true, -- Auto enter Heaven's Stadium Lobby from Main Lobby
     AutoStadiumNextFloor = true, -- Auto vote replay/next floor after Stadium matches
     AutoStadiumSkipHorde = true, -- Auto vote_skip_horde on "Send Next Horde?"
@@ -16260,8 +16263,12 @@ local DEFAULT_CONFIG = {
     AutoStadiumUseTeacups = true, -- Auto apply Fortune Teacups post-match & saved boosts
     StadiumMaxBuckets = 12,
     StadiumMaxTeacups = 12,
+    StadiumBoostMinFloor = 100, -- Only burn Buckets/Teacups in Fight when floor >= this (0 = any)
+    StadiumBoostMinWave = 30, -- Only burn Buckets/Teacups in Survival when wave >= this (0 = any)
+    AutoStadiumWalls = true, -- Auto place & repair free breakable Arena Walls along zombie routes
     AutoStadiumDefenses = true, -- Auto place unlocked Stadium Defenses along active zombie route
     AutoStadiumCharms = true, -- Auto trigger active Stadium Charms (e.g. Clockwork Round freeze)
+    AutoStadiumAutoEquipCharms = true, -- Auto equip best 3 Stadium Charms by tier + roll quality
     AutoStadiumShop = true, -- Auto spend Stadium Tickets in Stadium Shop
     AutoStadiumBuyUpgrades = true, -- Buy Defense Lv.2-5 & Max Health upgrades automatically
     AutoStadiumBuyGums = true, -- Restock Texture Gum up to StadiumKeepGums
@@ -16294,14 +16301,23 @@ local state = {
     nextStadiumAt = 0,
     nextStadiumShopAt = 0,
     nextStadiumDefenseAt = 0,
+    nextStadiumWallAt = 0,
     nextStadiumCharmAt = 0,
+    nextStadiumCharmEquipAt = 0,
     nextStadiumHordeAt = 0,
     stadiumSavedChecked = false,
     stadiumBoardChecked = false,
+    stadiumHostOpenedAt = nil,
+    stadiumJoinedLobbyId = nil,
+    stadiumJoinedLobbyAt = nil,
     stadiumMatchFinAt = nil,
     stadiumMatchBoostSent = false,
     stadiumLastMatchKey = nil,
     stadiumDefAttempts = {},
+    stadiumUsedSpots = {},
+    stadiumWallAttempts = 0,
+    stadiumPlacedWalls = {},
+    stadiumTriedWallKeys = {},
     stadiumStatus = "Idle",
 }
 
@@ -16381,6 +16397,7 @@ local function getRemotes()
     local function r(name) return ep and ep:FindFirstChild(name) or nil end
     return {
         JoinLobby = r("request_join_lobby"),
+        LeaveLobby = r("request_leave_lobby"),
         StartGame = r("request_start_game") or r("start_lobby"),
         LockLevel = r("request_lock_level"),
         Matchmaking = r("request_matchmaking"),
@@ -16419,7 +16436,10 @@ local function getRemotes()
         ArenaClaimSavedBoosts = r("claim_arena_saved_boosts"),
         ArenaSurvivalBoard = r("request_arena_survival_board"),
         ArenaSurvivalClaim = r("claim_arena_survival_rewards"),
+        ArenaSurvivalLobbies = r("get_survival_lobbies"),
+        ArenaCharmEquip = r("arena_charm_equip"),
         ArenaCharmActive = r("use_arena_charm_active"),
+        ArenaPlaceWall = r("request_place_arena_wall"),
         VoteSkipHorde = r("vote_skip_horde"),
         SpawnUnit = r("spawn_unit"),
     }
@@ -17279,6 +17299,132 @@ local STADIUM_UPGRADE_ORDER = {
     "arena_max_health",
 }
 
+-- Meta priority score per Stadium Charm (Secret > Mythic > Legendary > Epic > Rare, +0..80 roll quality bonus)
+local STADIUM_CHARM_SCORE = {
+    arena_scarlet_thread    = 1000, -- Secret: +Phantom Page & Boss Portal chance + Crit/CritDmg
+    arena_clockwork_round   = 960,  -- Secret: Active global 6-9s freeze
+    arena_thief_bookmark    = 920,  -- Secret: Resurrects Referee/Rookie Hunter ally
+    arena_divination_glass  = 900,  -- Secret: +32-48% DMG & +8-12% Range
+    arena_black_cat_anklet  = 820,  -- Mythic: up to -24% SPA (max 2)
+    arena_soulcatcher_lantern = 780,-- Mythic: 85-125% nuke every 7s
+    arena_last_stand_round  = 750,  -- Mythic: Cheat death + 3-5s stun
+    arena_overripe_fruit    = 660,  -- Legendary: +32-48% Boss/Elite DMG
+    arena_threadstitch_gloves = 620,-- Legendary: +50-75% Wall/Decoy HP
+    arena_joker_card        = 560,  -- Epic: Pops 2 Shields + Armored DMG
+    arena_floor_badge       = 520,  -- Epic: +20-30% start & wave cash
+    arena_gilded_clock_hand = 440,  -- Rare: Heals Player HP on Elite kill
+    arena_vip_card          = 400,  -- Rare: -6-10% upgrade cost
+}
+
+local function equipBestStadiumCharms(cfg, remotes)
+    if not remotes.ArenaCharmEquip then return false, nil end
+    local _, sess, _, ha, _, hac = getStadiumContext()
+    if not (sess and sess.inventory and hac and type(hac.owned_charms) == "function" and type(hac.charm_data) == "function") then
+        return false, nil
+    end
+    local okOwned, owned = pcall(hac.owned_charms, sess.inventory)
+    if not okOwned or type(owned) ~= "table" or #owned == 0 then return false, nil end
+
+    local scored = {}
+    for _, item in ipairs(owned) do
+        if type(item) == "table" and type(item.uuid) == "string" then
+            local okD, cid, roll = pcall(hac.charm_data, item)
+            if okD and type(cid) == "string" then
+                local baseScore = STADIUM_CHARM_SCORE[cid] or 300
+                local rVal = tonumber(roll) or 0
+                table.insert(scored, {
+                    uuid = item.uuid,
+                    id = cid,
+                    score = baseScore + math.floor(rVal * 80 + 0.5),
+                    roll = rVal,
+                })
+            end
+        end
+    end
+    if #scored == 0 then return false, nil end
+    table.sort(scored, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return a.uuid < b.uuid
+    end)
+
+    local maxSlots = tonumber(hac.MAX_EQUIPPED) or 3
+    local desired = {}
+    local usedCounts = {}
+    for _, c in ipairs(scored) do
+        if #desired >= maxSlots then break end
+        local cap = 3
+        if type(hac.max_equip) == "function" then
+            local okM, mVal = pcall(hac.max_equip, c.id)
+            if okM and type(mVal) == "number" and mVal >= 1 then cap = mVal end
+        end
+        if (usedCounts[c.id] or 0) < cap then
+            usedCounts[c.id] = (usedCounts[c.id] or 0) + 1
+            table.insert(desired, c)
+        end
+    end
+
+    local eqMap = {}
+    if type(hac.equipped) == "function" then
+        local okEq, eq = pcall(hac.equipped, ha, sess.inventory)
+        if okEq and type(eq) == "table" then eqMap = eq end
+    end
+
+    -- Check which currently equipped UUIDs are already in desired set so we don't shuffle unchanged charms
+    local desiredByUuid = {}
+    for _, c in ipairs(desired) do desiredByUuid[c.uuid] = c end
+    local alreadyEquipped = {}
+    for slot = 1, maxSlots do
+        local cur = eqMap[slot] or eqMap[tostring(slot)]
+        local curUuid = type(cur) == "table" and cur.uuid or (type(cur) == "string" and cur or nil)
+        if curUuid and desiredByUuid[curUuid] then
+            alreadyEquipped[curUuid] = slot
+        end
+    end
+
+    -- Equip missing desired charms into any free or non-desired slot (1 per call)
+    for _, c in ipairs(desired) do
+        if not alreadyEquipped[c.uuid] then
+            local targetSlot = nil
+            for slot = 1, maxSlots do
+                local cur = eqMap[slot] or eqMap[tostring(slot)]
+                local curUuid = type(cur) == "table" and cur.uuid or (type(cur) == "string" and cur or nil)
+                if not curUuid or not desiredByUuid[curUuid] then
+                    targetSlot = slot
+                    break
+                end
+            end
+            if targetSlot then
+                local okEquip = invokeRemote(remotes.ArenaCharmEquip, targetSlot, c.uuid)
+                if okEquip then
+                    return true, string.format("Equipped Charm #%d: %s (%d%%)", targetSlot, c.id, math.floor(c.roll * 100 + 0.5))
+                end
+            end
+        end
+    end
+    return false, nil
+end
+
+local function countPortalLobbyPlayers(lobbyName)
+    local portals = workspace:FindFirstChild("_PORTALS")
+    local lobbies = portals and portals:FindFirstChild("Lobbies")
+    local mdl = lobbies and lobbies:FindFirstChild(tostring(lobbyName or ""))
+    if not mdl then return 1 end
+    local pf = mdl:FindFirstChild("Players")
+    if pf then
+        if pf:IsA("IntValue") or pf:IsA("NumberValue") then
+            return math.max(1, tonumber(pf.Value) or 1)
+        end
+        return math.max(1, #pf:GetChildren())
+    end
+    local cnt = 0
+    for _, ch in ipairs(mdl:GetChildren()) do
+        if ch:IsA("ObjectValue") and ch.Value and ch.Value:IsA("Player") then
+            cnt += 1
+        end
+    end
+    return math.max(1, cnt)
+end
+
 local function getStadiumContext()
     local data = loadGameData()
     local sess = getSession()
@@ -17310,11 +17456,14 @@ local function computeStadiumPlan(cfg, ha, hac, haCfg)
     local farmFightFloor = (farmFl > 0) and math.clamp(farmFl, 1, fightTop) or fightTop
     local farmTrainFloor = (farmFl > 0) and math.clamp(farmFl, 1, trainTop) or trainTop
 
+    local survJoinMode = tostring(cfg.StadiumSurvivalJoinMode or "Join Open (Fallback Host)")
+    local survCanJoinFree = (survJoinMode == "Join Open (Fallback Host)" or survJoinMode == "Join Open Only (Free)")
+
     if modeCfg == "Smart" then
         if bestCleared < targetGoal then
             return "climb", nextClimb, string.format("Climb F%d (Goal F%d)", nextClimb, targetGoal), bestCleared, survUnlocked, survKeys
-        elseif survUnlocked and survKeys > 0 then
-            return "survival", nil, string.format("Survival (%d Keys)", survKeys), bestCleared, survUnlocked, survKeys
+        elseif survUnlocked and (survKeys > 0 or survCanJoinFree) then
+            return "survival", nil, string.format("Survival (%d Keys%s)", survKeys, survCanJoinFree and " · Co-op" or ""), bestCleared, survUnlocked, survKeys
         elseif cfg.StadiumClimbAfterSurvival == true and bestCleared < maxFloor then
             return "climb", nextClimb, string.format("Climb F%d/200", nextClimb), bestCleared, survUnlocked, survKeys
         else
@@ -17330,8 +17479,8 @@ local function computeStadiumPlan(cfg, ha, hac, haCfg)
     elseif modeCfg == "Training" then
         return "training", farmTrainFloor, string.format("Training F%d", farmTrainFloor), bestCleared, survUnlocked, survKeys
     elseif modeCfg == "Survival" then
-        if survUnlocked and survKeys > 0 then
-            return "survival", nil, string.format("Survival (%d Keys)", survKeys), bestCleared, survUnlocked, survKeys
+        if survUnlocked and (survKeys > 0 or survCanJoinFree) then
+            return "survival", nil, string.format("Survival (%d Keys%s)", survKeys, survCanJoinFree and " · Co-op" or ""), bestCleared, survUnlocked, survKeys
         elseif not survUnlocked then
             return "climb", nextClimb, string.format("Unlock Survival -> Climb F%d/40", nextClimb), bestCleared, survUnlocked, survKeys
         else
@@ -17559,7 +17708,18 @@ local function stepStadiumLobby(cfg, remotes)
         end
     end
 
-    -- 3. Auto Stadium Shop (Upgrades -> Texture Gum -> Optional Boosts)
+    -- 3. Auto-Equip Best 3 Stadium Charms (Secret > Mythic > Legendary + Roll%)
+    if cfg.AutoStadiumAutoEquipCharms ~= false and not cfg.DryRun and os.clock() >= state.nextStadiumCharmEquipAt then
+        state.nextStadiumCharmEquipAt = os.clock() + 3.5
+        local eqDone, eqMsg = equipBestStadiumCharms(cfg, remotes)
+        if eqDone then
+            state.stadiumStatus = eqMsg
+            state.status = "Stadium: " .. eqMsg
+            return
+        end
+    end
+
+    -- 4. Auto Stadium Shop (Upgrades -> Texture Gum -> Optional Boosts)
     if os.clock() >= state.nextStadiumShopAt then
         state.nextStadiumShopAt = os.clock() + 1.8
         local bought, msg = tryBuyOneStadiumShopItem(cfg, remotes)
@@ -17570,7 +17730,7 @@ local function stepStadiumLobby(cfg, remotes)
         end
     end
 
-    -- 4. Auto Heal Player HP before entering next Fight/Climb
+    -- 5. Auto Heal Player HP before entering next Fight/Climb
     if os.clock() >= state.nextStadiumAt then
         if tryHealStadiumHP(cfg, remotes) then
             state.nextStadiumAt = os.clock() + 1.5
@@ -17578,11 +17738,11 @@ local function stepStadiumLobby(cfg, remotes)
         end
     end
 
-    -- 5. Open Stadium Portal & Start Match
+    -- 6. Open / Join Stadium Portal & Start Match
     if os.clock() < state.nextStadiumAt then return end
-    state.nextStadiumAt = os.clock() + 4.0
+    state.nextStadiumAt = os.clock() + 3.5
 
-    local mode, floor, desc = computeStadiumPlan(cfg, ha, hac, haCfg)
+    local mode, floor, desc, bestCleared, survUnlocked, survKeys = computeStadiumPlan(cfg, ha, hac, haCfg)
     if not mode then
         state.stadiumStatus = desc
         state.status = "Stadium: " .. desc
@@ -17593,17 +17753,128 @@ local function stepStadiumLobby(cfg, remotes)
     state.status = "Stadium: " .. desc
     if cfg.DryRun then return end
 
+    local lsc = data and data.LobbyServiceClient
+    local curLobby = lsc and type(lsc.current_lobby) == "string" and lsc.current_lobby ~= "" and lsc.current_lobby or nil
     local ownedLobby = findOwnedPortalLobbyName(data)
+
+    -- 6a. Survival Co-op 4P handling (Join Open free lobbies OR Host & Wait for teammates!)
+    if mode == "survival" then
+        local joinMode = tostring(cfg.StadiumSurvivalJoinMode or "Join Open (Fallback Host)")
+        local wantMinPlayers = math.clamp(tonumber(cfg.StadiumSurvivalMinPlayers) or 4, 1, 4)
+        local maxWaitSecs = math.clamp(tonumber(cfg.StadiumSurvivalWaitSecs) or 25, 3, 90)
+
+        -- Already sitting in someone else's Survival lobby -> wait for host (leave if AFK > 45s)
+        if curLobby and curLobby ~= ownedLobby then
+            if state.stadiumJoinedLobbyId ~= curLobby then
+                state.stadiumJoinedLobbyId = curLobby
+                state.stadiumJoinedLobbyAt = os.clock()
+            end
+            local waited = os.clock() - (state.stadiumJoinedLobbyAt or os.clock())
+            if waited >= 45 and remotes.LeaveLobby then
+                invokeRemote(remotes.LeaveLobby, curLobby)
+                state.stadiumJoinedLobbyId = nil
+                state.stadiumStatus = "Survival host AFK -> left lobby"
+            else
+                state.stadiumStatus = string.format("In Survival Co-op (%ds)", math.floor(waited))
+                state.status = "Stadium: " .. state.stadiumStatus
+            end
+            return
+        end
+
+        -- Already hosting our own Survival lobby -> check Host & Wait or start immediately
+        if ownedLobby then
+            if joinMode == "Host & Wait Players" or joinMode == "Join Open (Fallback Host)" then
+                state.stadiumHostOpenedAt = state.stadiumHostOpenedAt or os.clock()
+                local pCount = countPortalLobbyPlayers(ownedLobby)
+                local waited = os.clock() - state.stadiumHostOpenedAt
+                if pCount < wantMinPlayers and waited < maxWaitSecs then
+                    state.stadiumStatus = string.format("Hosting Survival (%d/%d players · %ds)", pCount, wantMinPlayers, math.floor(maxWaitSecs - waited))
+                    state.status = "Stadium: " .. state.stadiumStatus
+                    return
+                end
+            end
+            state.stadiumHostOpenedAt = nil
+            invokeRemote(remotes.StartGame, ownedLobby)
+            return
+        end
+
+        -- Try joining an open public Survival lobby FIRST (100% FREE, uses 0 Survival Keys!)
+        if (joinMode == "Join Open (Fallback Host)" or joinMode == "Join Open Only (Free)") and remotes.ArenaSurvivalLobbies and remotes.JoinLobby then
+            local okL, lobbies = invokeRemote(remotes.ArenaSurvivalLobbies)
+            if okL and type(lobbies) == "table" then
+                local bestLob = nil
+                for _, lob in ipairs(lobbies) do
+                    if type(lob) == "table" and type(lob.id) == "string" and not lob.kicked then
+                        local pCnt = tonumber(lob.players) or 0
+                        local pMax = tonumber(lob.max) or 4
+                        if pCnt < pMax and (not bestLob or pCnt > (tonumber(bestLob.players) or 0)) then
+                            bestLob = lob
+                        end
+                    end
+                end
+                if bestLob then
+                    local okJ, resJ = invokeRemote(remotes.JoinLobby, bestLob.id)
+                    if okJ and resJ then
+                        state.stadiumJoinedLobbyId = bestLob.id
+                        state.stadiumJoinedLobbyAt = os.clock()
+                        state.stadiumStatus = string.format("Joined Survival Co-op (%d/%d)", (tonumber(bestLob.players) or 1) + 1, tonumber(bestLob.max) or 4)
+                        state.status = "Stadium: " .. state.stadiumStatus
+                        return
+                    end
+                end
+            end
+        end
+
+        -- No open Survival lobby available: Host if allowed & we have keys, otherwise fallback!
+        if joinMode ~= "Join Open Only (Free)" and survKeys > 0 and remotes.OpenArenaPortal then
+            invokeRemote(remotes.OpenArenaPortal, { difficulty = "Hard", mode = "survival" })
+            state.stadiumHostOpenedAt = os.clock()
+            for _ = 1, 10 do
+                task.wait(0.25)
+                ownedLobby = findOwnedPortalLobbyName(data)
+                if ownedLobby then break end
+            end
+            if ownedLobby then
+                if joinMode == "Host Solo" then
+                    state.stadiumHostOpenedAt = nil
+                    invokeRemote(remotes.StartGame, ownedLobby)
+                else
+                    state.stadiumStatus = string.format("Opened Survival Lobby (waiting %ds)", maxWaitSecs)
+                    state.status = "Stadium: " .. state.stadiumStatus
+                end
+            end
+            return
+        else
+            -- Fallback when out of keys / no open lobbies
+            local fb = tostring(cfg.StadiumSurvivalFallback or "Fight")
+            local maxFloor = tonumber(haCfg.max_floor) or 200
+            if cfg.StadiumMode == "Smart" and cfg.StadiumClimbAfterSurvival == true and bestCleared < maxFloor then
+                mode, floor = "climb", math.min(maxFloor, bestCleared + 1)
+            elseif fb == "Climb" and bestCleared < maxFloor then
+                mode, floor = "climb", math.min(maxFloor, bestCleared + 1)
+            elseif fb == "Wait" then
+                state.stadiumStatus = "Survival: Waiting open lobby / keys..."
+                state.status = "Stadium: " .. state.stadiumStatus
+                return
+            else
+                local fightTop = (hac and type(hac.fight_top) == "function") and (select(2, pcall(hac.fight_top, ha)) or math.max(1, bestCleared)) or math.max(1, bestCleared)
+                local farmFl = tonumber(cfg.StadiumFarmFloor) or 0
+                mode = "fight"
+                floor = (farmFl > 0) and math.clamp(farmFl, 1, fightTop) or fightTop
+            end
+            state.stadiumStatus = string.format("No open Survival -> %s F%d", mode, floor)
+            state.status = "Stadium: " .. state.stadiumStatus
+        end
+    end
+
+    -- 6b. Climb / Fight / Training portal launch
     if ownedLobby then
         invokeRemote(remotes.StartGame, ownedLobby)
         return
     end
 
     if remotes.OpenArenaPortal then
-        local payload = (mode == "survival")
-            and { difficulty = "Hard", mode = "survival" }
-            or { difficulty = "Hard", floor = floor, mode = mode }
-        invokeRemote(remotes.OpenArenaPortal, payload)
+        invokeRemote(remotes.OpenArenaPortal, { difficulty = "Hard", floor = floor, mode = mode })
         for _ = 1, 10 do
             task.wait(0.25)
             ownedLobby = findOwnedPortalLobbyName(data)
@@ -17641,6 +17912,9 @@ local function stepStadiumMatch(cfg, remotes)
         state.stadiumMatchBoostSent = false
         state.stadiumDefAttempts = {}
         state.stadiumUsedSpots = {}
+        state.stadiumWallAttempts = 0
+        state.stadiumPlacedWalls = {}
+        state.stadiumTriedWallKeys = {}
         state.stadiumSavedChecked = false
         state.stadiumBoardChecked = false
     end
@@ -17780,6 +18054,83 @@ local function stepStadiumMatch(cfg, remotes)
             end
         end
 
+        -- B3. Auto Place & Repair Free Arena Walls along zombie _routes (funnel/stall zombies)
+        if cfg.AutoStadiumWalls ~= false and not cfg.DryRun and remotes.ArenaPlaceWall and now >= state.nextStadiumWallAt then
+            state.nextStadiumWallAt = now + 2.8
+            local dp = data.GUIService and data.GUIService.defenses_panel_ui
+            local pc = data.PlacementCore
+            if dp and type(dp.slot_frames) == "table" and pc and type(pc.arena_wall_snap) == "function" and type(pc.arena_wall_spot_ok) == "function" then
+                local wallSd = nil
+                for _, slotObj in pairs(dp.slot_frames) do
+                    local sd = type(slotObj) == "table" and slotObj.d or nil
+                    if type(sd) == "table" and (sd.free_wall == true or sd.item_id == "arena_wall") then
+                        wallSd = sd
+                        break
+                    end
+                end
+                if wallSd then
+                    local wallUsed = tonumber(wallSd.wall_used) or 0
+                    local wallCap = tonumber(wallSd.wall_cap) or tonumber(wallSd.count) or 4
+                    local wallLeft = math.max(0, wallCap - wallUsed)
+
+                    -- First: repair any damaged wall we already placed
+                    local repaired = false
+                    if wallLeft > 0 and type(pc.arena_wall_repair_target) == "function" then
+                        for _, pw in ipairs(state.stadiumPlacedWalls) do
+                            local okRep, repTgt = pcall(pc.arena_wall_repair_target, pw.along, pw.gx, pw.gz)
+                            if okRep and repTgt ~= nil then
+                                local okW, rW = invokeRemote(remotes.ArenaPlaceWall, pw.along, pw.gx, pw.gz)
+                                if okW and rW then
+                                    state.stadiumStatus = "Repaired Arena Wall"
+                                    repaired = true
+                                    break
+                                end
+                            end
+                        end
+                    end
+
+                    -- Second: place remaining free walls perpendicular to the active zombie route!
+                    if not repaired and wallLeft > 0 and (state.stadiumWallAttempts or 0) < (wallCap * 6 + 8) then
+                        local basePos, routePts = parseStadiumRoutePoints()
+                        if basePos and routePts and #routePts > 0 then
+                            local startIdx = ((state.stadiumWallAttempts or 0) * 3) % math.max(1, #routePts)
+                            for step = 0, math.min(#routePts - 1, 24) do
+                                local cand = routePts[((startIdx + step) % #routePts) + 1]
+                                if cand and cand.dist >= 20 and cand.dist <= 75 then
+                                    -- Orient wall perpendicular to zombie movement so it blocks & funnels them!
+                                    local dir = (cand.dir and cand.dir.Magnitude > 0.05) and cand.dir.Unit or (cand.pos - basePos).Unit
+                                    local pref1 = (math.abs(dir.X) >= math.abs(dir.Z)) and "z" or "x"
+                                    local pref2 = (pref1 == "z") and "x" or "z"
+                                    local placed = false
+                                    for _, pref in ipairs({ pref1, pref2 }) do
+                                        local okSnap, along, gx, gz = pcall(pc.arena_wall_snap, cand.pos, pref)
+                                        if okSnap and along and gx ~= nil and gz ~= nil then
+                                            local wKey = tostring(along) .. ":" .. tostring(gx) .. ":" .. tostring(gz)
+                                            if not state.stadiumTriedWallKeys[wKey] then
+                                                local okSpot, spotGood = pcall(pc.arena_wall_spot_ok, along, gx, gz)
+                                                if okSpot and spotGood == true then
+                                                    state.stadiumTriedWallKeys[wKey] = true
+                                                    state.stadiumWallAttempts = (state.stadiumWallAttempts or 0) + 1
+                                                    local okW, rW = invokeRemote(remotes.ArenaPlaceWall, along, gx, gz)
+                                                    if okW and rW then
+                                                        table.insert(state.stadiumPlacedWalls, { along = along, gx = gx, gz = gz })
+                                                        state.stadiumStatus = string.format("Placed Arena Wall (%d/%d)", wallUsed + 1, wallCap)
+                                                    end
+                                                    placed = true
+                                                    break
+                                                end
+                                            end
+                                        end
+                                    end
+                                    if placed then break end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
         state.stadiumStatus = string.format("%s F%s · W%d",
             tostring(hac and hac.mode_name and hac.mode_name(ld._heavens_arena_mode) or (ld._heavens_arena_mode or "Climb")),
             tostring(ld._heavens_arena_floor or "?"),
@@ -17805,19 +18156,27 @@ local function stepStadiumMatch(cfg, remotes)
         return
     end
 
-    -- C1. Auto Claim Post-Match Boosts (Candy Buckets & Fortune Teacups)
+    -- C1. Auto Claim Post-Match Boosts (respecting Min Fight Floor & Min Survival Wave so Buckets/Teacups are NEVER wasted on low floors!)
     local resUI = data.GUIService and data.GUIService.results_ui
     if not state.stadiumMatchBoostSent and not cfg.DryRun and remotes.ArenaClaimBoosts then
         if resUI and type(resUI._boosts) == "table" and not resUI._boosts.sent then
             local maxB = tonumber(haCfg.max_boosts) or 12
             local ownedB = tonumber(norm.arena_candy_bucket) or 0
             local ownedT = tonumber(norm.arena_fortune_teacup) or 0
-            local useB = cfg.AutoStadiumUseBuckets and math.min(ownedB, maxB, math.max(0, tonumber(cfg.StadiumMaxBuckets) or 12)) or 0
-            local useT = cfg.AutoStadiumUseTeacups and math.min(ownedT, maxB, math.max(0, tonumber(cfg.StadiumMaxTeacups) or 12)) or 0
+            local curModeB = tostring(ld._heavens_arena_mode or "climb")
+            local curFloorB = tonumber(ld._heavens_arena_floor) or 1
+            local minFloorB = math.max(0, tonumber(cfg.StadiumBoostMinFloor) or 100)
+            local minWaveB = math.max(0, tonumber(cfg.StadiumBoostMinWave) or 30)
+            local boostWorthIt = (curModeB == "survival" and curWave >= minWaveB)
+                or (curModeB == "fight" and curFloorB >= minFloorB)
+            local useB = (boostWorthIt and cfg.AutoStadiumUseBuckets) and math.min(ownedB, maxB, math.max(0, tonumber(cfg.StadiumMaxBuckets) or 12)) or 0
+            local useT = (boostWorthIt and cfg.AutoStadiumUseTeacups) and math.min(ownedT, maxB, math.max(0, tonumber(cfg.StadiumMaxTeacups) or 12)) or 0
             resUI._boosts.sent = true
             state.stadiumMatchBoostSent = true
             invokeRemote(remotes.ArenaClaimBoosts, useB, useT)
-            state.stadiumStatus = string.format("Boosts claimed (%dB/%dT)", useB, useT)
+            state.stadiumStatus = boostWorthIt
+                and string.format("Boosts used (%dB/%dT)", useB, useT)
+                or string.format("Saved Boosts (F%d/W%d < min)", curFloorB, curWave)
             state.status = "Stadium: " .. state.stadiumStatus
             state.nextStadiumAt = now + 1.0
             return
@@ -17927,6 +18286,12 @@ function AutoEvents.BuyStadiumShopNow(userCfg)
     tempCfg.AutoStadiumShop = true
     tempCfg.DryRun = false
     return tryBuyOneStadiumShopItem(tempCfg, remotes)
+end
+
+function AutoEvents.EquipBestCharmsNow()
+    local cfg = state.cfg or DEFAULT_CONFIG
+    local remotes = getRemotes()
+    return equipBestStadiumCharms(cfg, remotes)
 end
 
 function AutoEvents.Step(userCfg)
@@ -18988,6 +19353,9 @@ local function makeDefaultEventsCfg()
         StadiumTargetFloor = 40,
         StadiumClimbAfterSurvival = false,
         StadiumFarmFloor = 0,
+        StadiumSurvivalJoinMode = "Join Open (Fallback Host)",
+        StadiumSurvivalMinPlayers = 4,
+        StadiumSurvivalWaitSecs = 25,
         StadiumSurvivalFallback = "Fight",
         AutoStadiumElevator = true,
         AutoStadiumNextFloor = true,
@@ -18998,8 +19366,12 @@ local function makeDefaultEventsCfg()
         AutoStadiumUseTeacups = true,
         StadiumMaxBuckets = 12,
         StadiumMaxTeacups = 12,
+        StadiumBoostMinFloor = 100,
+        StadiumBoostMinWave = 30,
+        AutoStadiumWalls = true,
         AutoStadiumDefenses = true,
         AutoStadiumCharms = true,
+        AutoStadiumAutoEquipCharms = true,
         AutoStadiumShop = true,
         AutoStadiumBuyUpgrades = true,
         AutoStadiumBuyGums = true,
@@ -25868,7 +26240,19 @@ local function buildEventsTab()
     evNumInput(stRunGrp, "Smart Goal Floor (40 = ปลด Survival)", "40", "StadiumTargetFloor")
     evToggle(stRunGrp, "Keep Climbing After Survival", "โหมด Smart: พอกุญแจ Survival หมดให้ไต่ชั้นต่อถึง Floor 200 แทนฟาร์ม Fight", "StadiumClimbAfterSurvival", C.purple)
     evNumInput(stRunGrp, "Fight / Training Floor (0 = ชั้นสูงสุด)", "0", "StadiumFarmFloor")
-    makeDropdownCard(stRunGrp, "Survival 0-Key Fallback", "ทำอะไรเมื่อกุญแจ Survival หมด", function()
+    makeDropdownCard(stRunGrp, "Survival Co-op Mode", "เข้าห้องคนอื่นฟรี 0 กุญแจ! หรือเปิดห้องรอเพื่อน 4 คนดัน W40+", function()
+        return {
+            { value = "Join Open (Fallback Host)", label = "Join Open 4P (ฟรี) -> Fallback Host" },
+            { value = "Join Open Only (Free)", label = "Join Open 4P Only (ฟรี 0 กุญแจ)" },
+            { value = "Host & Wait Players", label = "Host & Wait Players (รอเพื่อน)" },
+            { value = "Host Solo", label = "Host Solo (เปิดแล้วลุยทันที)" },
+        }
+    end, function() return eventsCfg.StadiumSurvivalJoinMode or "Join Open (Fallback Host)" end, function(item)
+        eventsCfg.StadiumSurvivalJoinMode = item.value
+    end, { compact = true, searchable = false })
+    evNumInput(stRunGrp, "Host Min Players (1-4)", "4", "StadiumSurvivalMinPlayers")
+    evNumInput(stRunGrp, "Host Wait Timeout (sec)", "25", "StadiumSurvivalWaitSecs")
+    makeDropdownCard(stRunGrp, "Survival 0-Key Fallback", "ทำอะไรเมื่อไม่มีห้องว่างและกุญแจ Survival หมด", function()
         return {
             { value = "Fight", label = "Fight (ฟาร์ม Fight ชั้นสูงสุด)" },
             { value = "Climb", label = "Climb (ไต่ชั้นต่อ)" },
@@ -25881,8 +26265,10 @@ local function buildEventsTab()
     evToggle(stRunGrp, "Auto Next Floor / Replay", "จบด่านแล้วกดไปชั้นถัดไป (Climb) หรือเล่นซ้ำ (Fight/Training/Survival) ทันที", "AutoStadiumNextFloor", C.green)
 
     evToggle(stMatchGrp, "Auto Skip Horde", "กดข้าม Horde (Send Next Horde?) อัตโนมัติเพื่อเคลียร์ไวขึ้น", "AutoStadiumSkipHorde", C.gold)
+    evToggle(stMatchGrp, "Auto Place & Repair Free Walls", "วางกำแพงฟรี 4-12 อันขวางดึงทางซอมบี้ตามเส้น _routes + ซ่อมกำแพงที่พัง", "AutoStadiumWalls", C.gold)
     evToggle(stMatchGrp, "Auto Place Stadium Defenses", "วาง Decoy / Pumpkin Mine / Air Cannon / Gummy / Sniper Tower ตามเส้นซอมบี้", "AutoStadiumDefenses", C.purple)
     evToggle(stMatchGrp, "Auto Use Active Charms", "กดใช้สกิล Charm (เช่น Clockwork Round แช่แข็งซอมบี้) อัตโนมัติเมื่อพร้อม", "AutoStadiumCharms", C.cyan)
+    evToggle(stMatchGrp, "Auto-Equip Best 3 Charms", "สวม Charm 3 ช่องที่ดีที่สุดอัตโนมัติในล็อบบี้ (Secret > Mythic > Legendary + Roll%)", "AutoStadiumAutoEquipCharms", C.pink)
 
     evToggle(stShopGrp, "Auto Heal HP (Texture Gum)", "ใช้ Texture Gum ฮีล +25% HP อัตโนมัติเมื่อเลือดต่ำกว่าเกณฑ์", "AutoStadiumHeal", C.green)
     evNumInput(stShopGrp, "Heal Below HP (%)", "70", "StadiumHealBelowPct")
@@ -25890,6 +26276,8 @@ local function buildEventsTab()
     evNumInput(stShopGrp, "Max Buckets / Match (0-12)", "12", "StadiumMaxBuckets")
     evToggle(stShopGrp, "Auto Use Fortune Teacups", "ใช้ Fortune Teacup (+50% โอกาส Page/Charm) หลังจบด่าน", "AutoStadiumUseTeacups", C.pink)
     evNumInput(stShopGrp, "Max Teacups / Match (0-12)", "12", "StadiumMaxTeacups")
+    evNumInput(stShopGrp, "Min Fight Floor for Boosts (กันเผาชั้นต่ำ)", "100", "StadiumBoostMinFloor")
+    evNumInput(stShopGrp, "Min Survival Wave for Boosts (W30+ คุ้มสุด)", "30", "StadiumBoostMinWave")
     evToggle(stShopGrp, "Auto Claim Survival Rewards", "กดรับรางวัลอันดับ Survival รายสัปดาห์อัตโนมัติเมื่อเคลียร์แล้ว", "AutoStadiumSurvivalRewards", C.cyan)
     evToggle(stShopGrp, "Auto Stadium Shop", "ใช้ Stadium Tickets ซื้อของในร้าน Stadium อัตโนมัติ (ทั้งในล็อบบี้และในแมตช์)", "AutoStadiumShop", C.purple)
     evToggle(stShopGrp, "Buy Defense & Max HP Upgrades", "ซื้ออัปเกรดกำแพง/ป้อม Lv.2-5 และ +10 Max HP ทันทีเมื่อ Tickets พอ", "AutoStadiumBuyUpgrades", C.green)
@@ -25949,6 +26337,17 @@ local function buildEventsTab()
             task.spawn(function()
                 local ok = AutoEvents.HealStadiumNow()
                 showMessage(ok and "Healed HP with Texture Gum!" or "Cannot heal right now")
+            end)
+        end
+    end)
+
+    local stCharmBtn = button(stStatGrp, "Auto-Equip Best 3 Charms Now", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 32), C.raised, C.purple, 12)
+    addButtonFeedback(stCharmBtn)
+    addConnection(stCharmBtn.Activated, function()
+        if AutoEvents and type(AutoEvents.EquipBestCharmsNow) == "function" then
+            task.spawn(function()
+                local ok, msg = AutoEvents.EquipBestCharmsNow()
+                showMessage(ok and tostring(msg) or "Best Charms already equipped (or none owned)")
             end)
         end
     end)

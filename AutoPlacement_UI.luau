@@ -433,6 +433,9 @@ local function makeDefaultEventsCfg()
         StadiumTargetFloor = 40,
         StadiumClimbAfterSurvival = false,
         StadiumFarmFloor = 0,
+        StadiumSurvivalJoinMode = "Join Open (Fallback Host)",
+        StadiumSurvivalMinPlayers = 4,
+        StadiumSurvivalWaitSecs = 25,
         StadiumSurvivalFallback = "Fight",
         AutoStadiumElevator = true,
         AutoStadiumNextFloor = true,
@@ -443,8 +446,12 @@ local function makeDefaultEventsCfg()
         AutoStadiumUseTeacups = true,
         StadiumMaxBuckets = 12,
         StadiumMaxTeacups = 12,
+        StadiumBoostMinFloor = 100,
+        StadiumBoostMinWave = 30,
+        AutoStadiumWalls = true,
         AutoStadiumDefenses = true,
         AutoStadiumCharms = true,
+        AutoStadiumAutoEquipCharms = true,
         AutoStadiumShop = true,
         AutoStadiumBuyUpgrades = true,
         AutoStadiumBuyGums = true,
@@ -7313,7 +7320,19 @@ local function buildEventsTab()
     evNumInput(stRunGrp, "Smart Goal Floor (40 = ปลด Survival)", "40", "StadiumTargetFloor")
     evToggle(stRunGrp, "Keep Climbing After Survival", "โหมด Smart: พอกุญแจ Survival หมดให้ไต่ชั้นต่อถึง Floor 200 แทนฟาร์ม Fight", "StadiumClimbAfterSurvival", C.purple)
     evNumInput(stRunGrp, "Fight / Training Floor (0 = ชั้นสูงสุด)", "0", "StadiumFarmFloor")
-    makeDropdownCard(stRunGrp, "Survival 0-Key Fallback", "ทำอะไรเมื่อกุญแจ Survival หมด", function()
+    makeDropdownCard(stRunGrp, "Survival Co-op Mode", "เข้าห้องคนอื่นฟรี 0 กุญแจ! หรือเปิดห้องรอเพื่อน 4 คนดัน W40+", function()
+        return {
+            { value = "Join Open (Fallback Host)", label = "Join Open 4P (ฟรี) -> Fallback Host" },
+            { value = "Join Open Only (Free)", label = "Join Open 4P Only (ฟรี 0 กุญแจ)" },
+            { value = "Host & Wait Players", label = "Host & Wait Players (รอเพื่อน)" },
+            { value = "Host Solo", label = "Host Solo (เปิดแล้วลุยทันที)" },
+        }
+    end, function() return eventsCfg.StadiumSurvivalJoinMode or "Join Open (Fallback Host)" end, function(item)
+        eventsCfg.StadiumSurvivalJoinMode = item.value
+    end, { compact = true, searchable = false })
+    evNumInput(stRunGrp, "Host Min Players (1-4)", "4", "StadiumSurvivalMinPlayers")
+    evNumInput(stRunGrp, "Host Wait Timeout (sec)", "25", "StadiumSurvivalWaitSecs")
+    makeDropdownCard(stRunGrp, "Survival 0-Key Fallback", "ทำอะไรเมื่อไม่มีห้องว่างและกุญแจ Survival หมด", function()
         return {
             { value = "Fight", label = "Fight (ฟาร์ม Fight ชั้นสูงสุด)" },
             { value = "Climb", label = "Climb (ไต่ชั้นต่อ)" },
@@ -7326,8 +7345,10 @@ local function buildEventsTab()
     evToggle(stRunGrp, "Auto Next Floor / Replay", "จบด่านแล้วกดไปชั้นถัดไป (Climb) หรือเล่นซ้ำ (Fight/Training/Survival) ทันที", "AutoStadiumNextFloor", C.green)
 
     evToggle(stMatchGrp, "Auto Skip Horde", "กดข้าม Horde (Send Next Horde?) อัตโนมัติเพื่อเคลียร์ไวขึ้น", "AutoStadiumSkipHorde", C.gold)
+    evToggle(stMatchGrp, "Auto Place & Repair Free Walls", "วางกำแพงฟรี 4-12 อันขวางดึงทางซอมบี้ตามเส้น _routes + ซ่อมกำแพงที่พัง", "AutoStadiumWalls", C.gold)
     evToggle(stMatchGrp, "Auto Place Stadium Defenses", "วาง Decoy / Pumpkin Mine / Air Cannon / Gummy / Sniper Tower ตามเส้นซอมบี้", "AutoStadiumDefenses", C.purple)
     evToggle(stMatchGrp, "Auto Use Active Charms", "กดใช้สกิล Charm (เช่น Clockwork Round แช่แข็งซอมบี้) อัตโนมัติเมื่อพร้อม", "AutoStadiumCharms", C.cyan)
+    evToggle(stMatchGrp, "Auto-Equip Best 3 Charms", "สวม Charm 3 ช่องที่ดีที่สุดอัตโนมัติในล็อบบี้ (Secret > Mythic > Legendary + Roll%)", "AutoStadiumAutoEquipCharms", C.pink)
 
     evToggle(stShopGrp, "Auto Heal HP (Texture Gum)", "ใช้ Texture Gum ฮีล +25% HP อัตโนมัติเมื่อเลือดต่ำกว่าเกณฑ์", "AutoStadiumHeal", C.green)
     evNumInput(stShopGrp, "Heal Below HP (%)", "70", "StadiumHealBelowPct")
@@ -7335,6 +7356,8 @@ local function buildEventsTab()
     evNumInput(stShopGrp, "Max Buckets / Match (0-12)", "12", "StadiumMaxBuckets")
     evToggle(stShopGrp, "Auto Use Fortune Teacups", "ใช้ Fortune Teacup (+50% โอกาส Page/Charm) หลังจบด่าน", "AutoStadiumUseTeacups", C.pink)
     evNumInput(stShopGrp, "Max Teacups / Match (0-12)", "12", "StadiumMaxTeacups")
+    evNumInput(stShopGrp, "Min Fight Floor for Boosts (กันเผาชั้นต่ำ)", "100", "StadiumBoostMinFloor")
+    evNumInput(stShopGrp, "Min Survival Wave for Boosts (W30+ คุ้มสุด)", "30", "StadiumBoostMinWave")
     evToggle(stShopGrp, "Auto Claim Survival Rewards", "กดรับรางวัลอันดับ Survival รายสัปดาห์อัตโนมัติเมื่อเคลียร์แล้ว", "AutoStadiumSurvivalRewards", C.cyan)
     evToggle(stShopGrp, "Auto Stadium Shop", "ใช้ Stadium Tickets ซื้อของในร้าน Stadium อัตโนมัติ (ทั้งในล็อบบี้และในแมตช์)", "AutoStadiumShop", C.purple)
     evToggle(stShopGrp, "Buy Defense & Max HP Upgrades", "ซื้ออัปเกรดกำแพง/ป้อม Lv.2-5 และ +10 Max HP ทันทีเมื่อ Tickets พอ", "AutoStadiumBuyUpgrades", C.green)
@@ -7394,6 +7417,17 @@ local function buildEventsTab()
             task.spawn(function()
                 local ok = AutoEvents.HealStadiumNow()
                 showMessage(ok and "Healed HP with Texture Gum!" or "Cannot heal right now")
+            end)
+        end
+    end)
+
+    local stCharmBtn = button(stStatGrp, "Auto-Equip Best 3 Charms Now", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 32), C.raised, C.purple, 12)
+    addButtonFeedback(stCharmBtn)
+    addConnection(stCharmBtn.Activated, function()
+        if AutoEvents and type(AutoEvents.EquipBestCharmsNow) == "function" then
+            task.spawn(function()
+                local ok, msg = AutoEvents.EquipBestCharmsNow()
+                showMessage(ok and tostring(msg) or "Best Charms already equipped (or none owned)")
             end)
         end
     end)

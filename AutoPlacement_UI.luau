@@ -4354,6 +4354,82 @@ local function buildMainTab()
         UI.refreshMainBanner()
     end, { compact = true, searchable = true, searchPlaceholder = "Type room # (1-200)…" })
 
+    local function buildOwnedPortalFilterOptions()
+        local list = nil
+        if AutoMain and type(AutoMain.GetCatalog) == "function" then
+            local okC, cat = pcall(AutoMain.GetCatalog)
+            if okC and type(cat) == "table" and type(cat.OwnedPortals) == "table" then
+                list = cat.OwnedPortals
+                if type(S.catalog) == "table" then
+                    S.catalog.OwnedPortals = list
+                end
+            end
+        end
+        if type(list) ~= "table" then
+            list = (S.catalog and S.catalog.OwnedPortals) or {}
+        end
+
+        local grouped = {}
+        local names = {}
+        for _, p in ipairs(list) do
+            if type(p) == "table" then
+                local nm = tostring(p.name or p.itemId or "")
+                if nm ~= "" then
+                    local g = grouped[nm]
+                    if not g then
+                        g = { name = nm, count = 0, minT = nil, maxT = nil }
+                        grouped[nm] = g
+                        table.insert(names, nm)
+                    end
+                    g.count += 1
+                    local t = tonumber(p.tier) or 0
+                    if g.minT == nil or t < g.minT then g.minT = t end
+                    if g.maxT == nil or t > g.maxT then g.maxT = t end
+                end
+            end
+        end
+        table.sort(names)
+
+        local out = {
+            {
+                value = "",
+                label = "Any Portal",
+                meta = #list > 0 and (tostring(#list) .. " owned") or "Matches any portal",
+            },
+        }
+        local hasCur = false
+        local curVal = tostring(mainCfg.PortalItemFilter or "")
+        for _, nm in ipairs(names) do
+            local g = grouped[nm]
+            local tierTxt = (g.minT == g.maxT)
+                and ("T" .. tostring(g.minT or 0))
+                or ("T" .. tostring(g.minT or 0) .. "-T" .. tostring(g.maxT or 0))
+            if nm == curVal then hasCur = true end
+            table.insert(out, {
+                value = nm,
+                label = nm,
+                meta = tostring(g.count) .. "x · " .. tierTxt,
+            })
+        end
+        if curVal ~= "" and not hasCur then
+            table.insert(out, {
+                value = curVal,
+                label = curVal,
+                meta = "Saved filter",
+            })
+        end
+        return out
+    end
+
+    local stagePortalPicker = makeDropdownCard(target, "Portal Type", "Pick which owned portal to open", buildOwnedPortalFilterOptions, function()
+        return tostring(mainCfg.PortalItemFilter or "")
+    end, function(opt)
+        mainCfg.PortalItemFilter = tostring(opt.value or "")
+        saveModeTarget("Portal")
+        repaintAll()
+        UI.refreshMainBanner()
+    end, { compact = true, searchable = true, minWidth = 240, searchPlaceholder = "Search owned portal…" })
+
     local difficulty = makeSegmentedCard(target, "Difficulty", nil, DIFFS, function()
         return mainCfg.ModeKind == "Mansion" and mainCfg.MansionDifficulty or mainCfg.Difficulty
     end, function(value)
@@ -4441,6 +4517,7 @@ local function buildMainTab()
         world.Visible = not (mansion or usesPortal or mode == "Challenge" or mode == "DailyChallenge")
         act.Visible = world.Visible
         room.Visible = mansion
+        stagePortalPicker.Visible = usesPortal
         difficulty.Visible = not (usesPortal or artifact)
         latestAct.Visible = mode == "Story"
         latestRoom.Visible = mansion
@@ -4495,12 +4572,30 @@ local function buildMainTab()
     local owned = makeGroup(portalsLeft, "OwnedPortals", "Owned portals")
     local public = makeGroup(portalsRight, "PublicPortals", "Public portals")
     local cleanup = makeGroup(portalsRight, "PortalCleanup", "Inventory cleanup")
+    makeToggle(owned, "Auto Next Portal (In-Match)", "Auto-picks next same-group portal (supports T0 & tiered)",
+        function() return mainCfg.AutoNextPortal end,
+        function(v)
+            mainCfg.AutoNextPortal = v
+            repaintAll()
+        end,
+        compact)
+    makeDropdownCard(owned, "Portal Type", "Quick-pick from your owned portals", buildOwnedPortalFilterOptions, function()
+        return tostring(mainCfg.PortalItemFilter or "")
+    end, function(opt)
+        mainCfg.PortalItemFilter = tostring(opt.value or "")
+        repaintAll()
+        UI.refreshMainBanner()
+    end, { compact = true, searchable = true, minWidth = 240, searchPlaceholder = "Search owned portal…" })
     configToggle(owned, "Pick Highest Tier First", nil, "PortalHighFirst")
-    tierSelector(owned, "Min Tier", "0 = any tier", "PortalMinTier")
+    tierSelector(owned, "Min Tier", "0 = any tier (T0 auto-allowed)", "PortalMinTier")
     tierSelector(owned, "Max Tier", "0 = unlimited", "PortalMaxTier")
-    makeTextInputCard(owned, "Name / ID Filter", "Blank matches any portal",
+    makeTextInputCard(owned, "Name / ID Filter", "Blank matches any portal (synced with Portal Type)",
         function() return mainCfg.PortalItemFilter end,
-        function(v) mainCfg.PortalItemFilter = v end,
+        function(v)
+            mainCfg.PortalItemFilter = v
+            repaintAll()
+            UI.refreshMainBanner()
+        end,
         compact)
     configToggle(public, "Auto Join Other Portals", nil, "AutoJoinOtherPortals")
     tierSelector(public, "Min Tier", "0 = any tier", "JoinMinTier")
@@ -4514,7 +4609,13 @@ local function buildMainTab()
     local rewards = makeGroup(resultsRight, "FirstClearRewards", "First-clear rewards")
     configToggle(continueRun, "Next Story Act", nil, "AutoNextStory")
     configToggle(continueRun, "Next Mansion Room", nil, "AutoNextRoom")
-    configToggle(continueRun, "Next Portal", nil, "AutoNextPortal")
+    makeToggle(continueRun, "Next Portal", "Auto-picks next same-group portal (supports T0 & tiered)",
+        function() return mainCfg.AutoNextPortal end,
+        function(v)
+            mainCfg.AutoNextPortal = v
+            repaintAll()
+        end,
+        compact)
     configToggle(continueRun, "Auto Replay", nil, "AutoReplay")
     configToggle(finish, "Auto Leave After Match", nil, "AutoLeave")
     configToggle(rewards, "Claim First-Clear Rewards", "Claims in the lobby", "AutoClaimClearRewards")

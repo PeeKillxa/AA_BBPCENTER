@@ -298,6 +298,9 @@ local function loadGameData()
         Items = {},
         ProgressionServiceCore = nil,
         InfiniteTowerServiceCore = nil,
+        LevelServiceCore = nil,
+        GUIService = nil,
+        LobbyServiceClient = nil,
     }
     local src = ReplicatedStorage:FindFirstChild("src")
     local dataFolder = src and src:FindFirstChild("Data")
@@ -338,6 +341,21 @@ local function loadGameData()
         if okI and type(itc) == "table" then
             out.InfiniteTowerServiceCore = itc
         end
+        local okLs, lsc = pcall(out.Loader.load_core_service, nil, "LevelServiceCore")
+        if okLs and type(lsc) == "table" then
+            out.LevelServiceCore = lsc
+        end
+    end
+
+    if out.Loader and type(out.Loader.load_client_service) == "function" then
+        local okG, gs = pcall(out.Loader.load_client_service, nil, "GUIService")
+        if okG and type(gs) == "table" then
+            out.GUIService = gs
+        end
+        local okLb, lb = pcall(out.Loader.load_client_service, nil, "LobbyServiceClient")
+        if okLb and type(lb) == "table" then
+            out.LobbyServiceClient = lb
+        end
     end
 
     if next(out.Worlds) ~= nil then
@@ -347,31 +365,50 @@ local function loadGameData()
 end
 
 local function getSession()
-    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data then
+    if state.cachedSession and type(state.cachedSession) == "table" and state.cachedSession.profile_data and state.cachedSession.inventory then
         return state.cachedSession
+    end
+    local data = loadGameData()
+    local fallback = nil
+    for _, svc in ipairs({ data.GUIService, data.LobbyServiceClient }) do
+        if type(svc) == "table" and type(svc.session) == "table" and type(svc.session.profile_data) == "table" then
+            if type(svc.session.inventory) == "table" then
+                state.cachedSession = svc.session
+                return state.cachedSession
+            elseif not fallback then
+                fallback = svc.session
+            end
+        end
     end
     if type(filtergc) == "function" then
         pcall(function()
             local s = filtergc("table", { Keys = { "profile_data", "collection", "inventory" } }, true)
             if type(s) == "table" and type(s.profile_data) == "table" then
-                state.cachedSession = s
+                if type(s.inventory) == "table" then
+                    state.cachedSession = s
+                elseif not fallback then
+                    fallback = s
+                end
             end
         end)
     end
-    if not state.cachedSession and type(getgc) == "function" then
+    if state.cachedSession then
+        return state.cachedSession
+    end
+    if not fallback and type(getgc) == "function" then
         pcall(function()
             for _, obj in ipairs(getgc(true)) do
                 if type(obj) == "table" then
                     local ld = rawget(obj, "level_data")
                     if type(ld) == "table" and rawget(ld, "completed_story_levels") then
-                        state.cachedSession = { profile_data = obj }
+                        fallback = { profile_data = obj }
                         break
                     end
                 end
             end
         end)
     end
-    return state.cachedSession
+    return fallback
 end
 
 function AutoMain.IsLobby()
@@ -400,11 +437,21 @@ function AutoMain.GetWave()
     return 0
 end
 
+local PORTAL_RARITY_RANK = {
+    secret = 6,
+    mythic = 5,
+    legendary = 4,
+    epic = 3,
+    rare = 2,
+    common = 1,
+}
+
 local function getOwnedPortals()
     local portals = {}
     local sess = getSession()
     local data = loadGameData()
     local itemsData = data.Items or {}
+    local levelsData = data.Levels or {}
 
     local inv = sess and sess.inventory and sess.inventory.inventory_profile_data
     local uniqueItems = inv and inv.unique_items
@@ -418,16 +465,77 @@ local function getOwnedPortals()
             local iid = tostring(item.item_id or item.id or "")
             local def = itemsData[iid]
             local displayName = (type(def) == "table" and def.name) or iid
-            local tier = tonumber(item._portal_depth or item.portal_depth or 0) or 0
-            local looksPortal = tier > 0
-                or iid:lower():find("portal", 1, true) ~= nil
-                or tostring(displayName):lower():find("portal", 1, true) ~= nil
-            if looksPortal and uuid ~= "" and not state.deletedUuids[uuid] then
+            local uidData = type(item._unique_item_data) == "table" and item._unique_item_data or nil
+            local updData = uidData and type(uidData._unique_portal_data) == "table" and uidData._unique_portal_data or nil
+            local staticParams = type(def) == "table" and type(def.static_portal_copy_to_level_params) == "table"
+                and def.static_portal_copy_to_level_params or nil
+
+            -- AA stores unique portal tier inside _unique_item_data._unique_portal_data.portal_depth
+            local tier = tonumber(
+                (updData and (updData.portal_depth or updData._portal_depth or updData.tier or updData.depth))
+                or (uidData and (uidData._portal_depth or uidData.portal_depth or uidData.tier or uidData.depth))
+                or item._portal_depth
+                or item.portal_depth
+                or (staticParams and (staticParams.portal_depth or staticParams._portal_depth))
+                or (type(def) == "table" and (def.portal_depth or def._portal_depth))
+                or 0
+            ) or 0
+
+            local looksPortal = false
+            if type(def) == "table" and def.item_group ~= nil then
+                looksPortal = (def.item_group == "Portals")
+            else
+                looksPortal = tier > 0
+                    or iid:lower():find("portal", 1, true) ~= nil
+                    or tostring(displayName):lower():find("portal", 1, true) ~= nil
+            end
+
+            local tries = tonumber(uidData and uidData._portal_tries or 0) or 0
+            local maxTries = tonumber(uidData and uidData._portal_max_tries or 0) or 0
+            local infiniteLives = type(def) == "table" and def._portal_infinite_lives == true
+            local exhausted = (not infiniteLives) and maxTries > 0 and tries >= maxTries
+
+            if looksPortal and uuid ~= "" and not state.deletedUuids[uuid] and not exhausted then
+                local levelId = nil
+                if type(def) == "table" then
+                    if type(def.usage) == "table" then
+                        levelId = def.usage.level_id
+                    end
+                    if def._unique_portal and updData and updData.level_id then
+                        levelId = updData.level_id
+                    end
+                elseif updData and updData.level_id then
+                    levelId = updData.level_id
+                end
+                local lvlDef = levelId and levelsData[levelId] or nil
+                local portalGroup = (staticParams and staticParams.portal_group)
+                    or (type(lvlDef) == "table" and lvlDef.portal_group)
+                    or nil
+                local hideTier = (staticParams and staticParams.hide_tier == true)
+                    or (type(lvlDef) == "table" and lvlDef.hide_tier == true)
+                    or false
+                local rarity = tostring(
+                    (updData and updData.rarity)
+                    or (uidData and uidData.rarity)
+                    or (type(def) == "table" and def.rarity)
+                    or ""
+                )
+                local rarityRank = PORTAL_RARITY_RANK[rarity:lower()] or 0
+                local rewardScale = tonumber(updData and updData._portal_reward_scale or 1) or 1
+
                 table.insert(portals, {
                     uuid = uuid,
                     itemId = iid,
                     name = tostring(displayName),
                     tier = tier,
+                    levelId = levelId,
+                    portalGroup = portalGroup,
+                    hideTier = hideTier,
+                    tries = tries,
+                    maxTries = maxTries,
+                    rarity = rarity,
+                    rarityRank = rarityRank,
+                    rewardScale = rewardScale,
                 })
             end
         end
@@ -435,7 +543,9 @@ local function getOwnedPortals()
 
     table.sort(portals, function(a, b)
         if a.tier ~= b.tier then return a.tier > b.tier end
-        return a.name < b.name
+        if a.rarityRank ~= b.rarityRank then return a.rarityRank > b.rarityRank end
+        if a.name ~= b.name then return a.name < b.name end
+        return a.uuid < b.uuid
     end)
     return portals
 end
@@ -770,32 +880,214 @@ local function resolveLevelId(cfg)
     return nil
 end
 
-local function pickOwnedPortal(cfg)
-    if type(cfg.PortalUUID) == "string" and cfg.PortalUUID ~= "" then
-        return { uuid = cfg.PortalUUID, name = "Configured Portal", tier = 0 }
+local function isInPortalMatch()
+    local data = loadGameData()
+    local ld = data and data.Loader and data.Loader.LevelData
+    if type(ld) == "table" then
+        if ld._dungeon ~= nil
+            or ld._heavens_arena_floor ~= nil
+            or ld._heavens_arena_climb == true
+            or ld._heavens_arena_mode ~= nil then
+            return false
+        end
+        if ld._is_map_or_portal_level == true or ld._portal_only_level == true then
+            return true
+        end
+        if type(ld.portal_group) == "string" and ld.portal_group ~= "" then
+            return true
+        end
     end
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local rui = pgui and pgui:FindFirstChild("ResultsUI")
+    if rui then
+        local nr = rui:FindFirstChild("NextRetry", true)
+        if nr then
+            for _, d in ipairs(nr:GetDescendants()) do
+                if d:IsA("TextLabel") and tostring(d.Text or ""):lower():find("next portal", 1, true) then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function isPortalValidForReplay(portal, sess, data)
+    if type(portal) ~= "table" or type(portal.uuid) ~= "string" or portal.uuid == "" then
+        return false
+    end
+    local lsc = data and data.LevelServiceCore
+    if type(lsc) == "table" and type(lsc.is_valid_replay_portal_item) == "function"
+        and type(sess) == "table" and type(sess.inventory) == "table"
+        and type(sess.inventory.get_item_by_uuid) == "function" then
+        local okV, valid = pcall(lsc.is_valid_replay_portal_item, sess, portal.uuid)
+        if okV then
+            return valid == true
+        end
+    end
+    -- Fallback when LevelServiceCore isn't available: enforce matching portal_group
+    local ld = data and data.Loader and data.Loader.LevelData
+    local curGroup = type(ld) == "table" and ld.portal_group or nil
+    if type(curGroup) == "string" and curGroup ~= "" then
+        if type(portal.portalGroup) == "string" and portal.portalGroup ~= "" then
+            return portal.portalGroup == curGroup
+        end
+        local curId = tostring(ld.id or ""):lower()
+        local pLvl = tostring(portal.levelId or ""):lower()
+        if curId ~= "" and pLvl ~= "" then
+            return curId == pLvl
+        end
+        return false
+    end
+    return false
+end
+
+local function filterBelongsToPortalGroup(filterLow, portalGroup, data, sameGroupPortals)
+    if filterLow == "" then return false end
+    for _, p in ipairs(sameGroupPortals or {}) do
+        if p.itemId:lower():find(filterLow, 1, true) ~= nil or p.name:lower():find(filterLow, 1, true) ~= nil then
+            return true
+        end
+    end
+    if type(portalGroup) ~= "string" or portalGroup == "" then
+        return true
+    end
+    local itemsData = (data and data.Items) or {}
+    local levelsData = (data and data.Levels) or {}
+    for iid, def in pairs(itemsData) do
+        if type(def) == "table" and def.item_group == "Portals" then
+            local staticParams = type(def.static_portal_copy_to_level_params) == "table" and def.static_portal_copy_to_level_params or nil
+            local lvlId = type(def.usage) == "table" and def.usage.level_id or nil
+            local grp = (staticParams and staticParams.portal_group)
+                or (lvlId and type(levelsData[lvlId]) == "table" and levelsData[lvlId].portal_group)
+                or nil
+            if grp == portalGroup then
+                local nm = tostring(def.name or ""):lower()
+                if tostring(iid):lower():find(filterLow, 1, true) ~= nil or nm:find(filterLow, 1, true) ~= nil then
+                    return true
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function pickOwnedPortal(cfg, opts)
+    opts = type(opts) == "table" and opts or {}
+    local forReplay = opts.forReplay == true
+    local excludeUuids = type(opts.excludeUuids) == "table" and opts.excludeUuids or nil
+    local preferUuid = type(opts.preferUuid) == "string" and opts.preferUuid ~= "" and opts.preferUuid or nil
+
+    local sess = getSession()
+    local data = loadGameData()
     local portals = getOwnedPortals()
+
+    if type(cfg.PortalUUID) == "string" and cfg.PortalUUID ~= "" then
+        for _, p in ipairs(portals) do
+            if p.uuid == cfg.PortalUUID then
+                if (not excludeUuids or not excludeUuids[p.uuid])
+                    and (not forReplay or isPortalValidForReplay(p, sess, data)) then
+                    return p
+                end
+                break
+            end
+        end
+    end
+
+    local pool = {}
+    for _, p in ipairs(portals) do
+        if (not excludeUuids or not excludeUuids[p.uuid])
+            and (not forReplay or isPortalValidForReplay(p, sess, data)) then
+            table.insert(pool, p)
+        end
+    end
+    if #pool == 0 then
+        return nil
+    end
+
     local minT = tonumber(cfg.PortalMinTier) or 0
     local maxT = tonumber(cfg.PortalMaxTier) or 0
-    local filter = tostring(cfg.PortalItemFilter or ""):lower()
+    local filter = tostring(cfg.PortalItemFilter or ""):match("^%s*(.-)%s*$"):lower()
 
-    local matches = {}
-    for _, p in ipairs(portals) do
-        local tierOk = (minT <= 0 or p.tier >= minT) and (maxT <= 0 or p.tier <= maxT)
-        local nameOk = (filter == "")
+    -- For in-match AutoNextPortal, ignore a leftover cross-group filter (e.g. "Sky Portal" while inside Shibuya Portal)
+    -- while still strictly respecting in-group filters (e.g. "Divine Treasure" inside Shibuya group).
+    local applyFilter = (filter ~= "")
+    if forReplay and applyFilter then
+        local ld = data and data.Loader and data.Loader.LevelData
+        local curGroup = type(ld) == "table" and ld.portal_group or nil
+        if not filterBelongsToPortalGroup(filter, curGroup, data, pool) then
+            applyFilter = false
+        end
+    end
+
+    local nameMatches = {}
+    for _, p in ipairs(pool) do
+        local nameOk = (not applyFilter)
             or p.itemId:lower():find(filter, 1, true) ~= nil
             or p.name:lower():find(filter, 1, true) ~= nil
-        if tierOk and nameOk then
+        if nameOk then
+            table.insert(nameMatches, p)
+        end
+    end
+    if #nameMatches == 0 then
+        return nil
+    end
+
+    -- Tierless portals (e.g. Shibuya Portal [T0] with hide_tier == true) have no T1..T10 tiers;
+    -- don't let a tiered Min/Max setting block them when replaying a tierless portal or when explicitly filtered by name.
+    local allTierless = true
+    for _, p in ipairs(nameMatches) do
+        if not p.hideTier and p.tier > 0 then
+            allTierless = false
+            break
+        end
+    end
+    local ld = data and data.Loader and data.Loader.LevelData
+    local matchIsTierless = forReplay and type(ld) == "table"
+        and (ld.hide_tier == true or ((tonumber(ld._portal_depth) or 0) == 0 and allTierless))
+    local skipTierBounds = matchIsTierless or (applyFilter and allTierless)
+
+    local matches = {}
+    for _, p in ipairs(nameMatches) do
+        local tierOk = skipTierBounds
+            or ((minT <= 0 or p.tier >= minT) and (maxT <= 0 or p.tier <= maxT))
+        if tierOk then
             table.insert(matches, p)
         end
     end
+    if #matches == 0 then
+        return nil
+    end
 
+    if preferUuid then
+        for _, p in ipairs(matches) do
+            if p.uuid == preferUuid then
+                return p
+            end
+        end
+    end
+
+    local deprioritizeUuid = type(opts.deprioritizeUuid) == "string" and opts.deprioritizeUuid ~= "" and opts.deprioritizeUuid or nil
+    local highFirst = (cfg.PortalHighFirst ~= false)
     table.sort(matches, function(a, b)
+        if deprioritizeUuid then
+            local ad = (a.uuid == deprioritizeUuid)
+            local bd = (b.uuid == deprioritizeUuid)
+            if ad ~= bd then return not ad end
+        end
         if a.tier ~= b.tier then
-            if cfg.PortalHighFirst ~= false then return a.tier > b.tier end
+            if highFirst then return a.tier > b.tier end
             return a.tier < b.tier
         end
-        return a.name < b.name
+        if a.rarityRank ~= b.rarityRank then
+            if highFirst then return a.rarityRank > b.rarityRank end
+            return a.rarityRank < b.rarityRank
+        end
+        if a.rewardScale ~= b.rewardScale then
+            return a.rewardScale > b.rewardScale
+        end
+        if a.name ~= b.name then return a.name < b.name end
+        return a.uuid < b.uuid
     end)
     return matches[1]
 end
@@ -1112,6 +1404,10 @@ local function detectCurrentMatchMode(cfg)
         end
     end
     if type(ld) == "table" then
+        if ld._is_map_or_portal_level == true or ld._portal_only_level == true or (type(ld.portal_group) == "string" and ld.portal_group ~= "") then
+            state.latchedMatchMode = "Portal"
+            return "Portal"
+        end
         if ld.is_raid == true or tostring(ld.id or ""):lower():find("raid", 1, true) then
             state.latchedMatchMode = "Raid"
             return "Raid"
@@ -1432,16 +1728,40 @@ local function findEmptyLobby(kind)
     return candidates[1]
 end
 
+local function findOwnedPortalLobbyName(data)
+    local lsc = data and data.LobbyServiceClient
+    if type(lsc) == "table" and type(lsc.current_lobby) == "string" and lsc.current_lobby ~= "" then
+        local mdl = lsc.current_lobby_model
+        if mdl == nil or (typeof(mdl) == "Instance" and mdl.Parent ~= nil and readValue(mdl, "Teleporting", false) ~= true) then
+            return lsc.current_lobby
+        end
+    end
+    local root = lobbyRootForKind("PortalLobby")
+    if root then
+        for _, lob in ipairs(root:GetChildren()) do
+            if lob:IsA("Model") then
+                local owner = readValue(lob, "Owner", nil)
+                local active = readValue(lob, "Active", false)
+                local tp = readValue(lob, "Teleporting", false)
+                if owner == LocalPlayer and active and not tp then
+                    return lob.Name
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function act(cfg, label, remote, ...)
     state.status = label
     if cfg.DryRun then
         return true, "dry_run"
     end
-    local ok, res = invokeRemote(remote, ...)
+    local ok, r1, r2 = invokeRemote(remote, ...)
     if not ok then
-        state.lastError = tostring(res)
+        state.lastError = tostring(r1)
     end
-    return ok, res
+    return ok, r1, r2
 end
 
 local function joinNormalPod(cfg, remotes, kind, levelId)
@@ -1646,15 +1966,35 @@ end
         act(joinCfg, "Start Mansion R" .. tostring(room), remotes.Mansion, room, diff)
         return
     elseif kind == "Portal" then
+        local ownedLobby = findOwnedPortalLobbyName(data)
+        if ownedLobby then
+            if joinCfg.AutoStartLobby ~= false then
+                act(joinCfg, "Start Portal " .. tostring(ownedLobby), remotes.StartGame, ownedLobby)
+            else
+                state.status = "Portal lobby ready (waiting start)"
+            end
+            return
+        end
         local portal = pickOwnedPortal(joinCfg)
         if not portal then
             state.status = "No matching portal in inventory"
             return
         end
+        local openLabel = "Open " .. tostring(portal.name) .. " T" .. tostring(portal.tier)
         if joinCfg.FriendsOnly then
-            act(joinCfg, "Open Portal T" .. tostring(portal.tier), remotes.UsePortal, portal.uuid, { friends_only = true })
+            act(joinCfg, openLabel, remotes.UsePortal, portal.uuid, { friends_only = true })
         else
-            act(joinCfg, "Open Portal T" .. tostring(portal.tier), remotes.UsePortal, portal.uuid)
+            act(joinCfg, openLabel, remotes.UsePortal, portal.uuid)
+        end
+        if not joinCfg.DryRun and joinCfg.AutoStartLobby ~= false then
+            for _ = 1, 10 do
+                task.wait(0.25)
+                ownedLobby = findOwnedPortalLobbyName(data)
+                if ownedLobby then break end
+            end
+            if ownedLobby then
+                act(joinCfg, "Start Portal " .. tostring(ownedLobby), remotes.StartGame, ownedLobby)
+            end
         end
         return
     elseif kind == "Artifact" then
@@ -1666,7 +2006,26 @@ end
         if joinCfg.FindMatch then
             act(joinCfg, "Artifact Matchmaking", remotes.Matchmaking, levelId)
         else
+            local ownedLobby = findOwnedPortalLobbyName(data)
+            if ownedLobby then
+                if joinCfg.AutoStartLobby ~= false then
+                    act(joinCfg, "Start Artifact " .. tostring(ownedLobby), remotes.StartGame, ownedLobby)
+                else
+                    state.status = "Artifact lobby ready (waiting start)"
+                end
+                return
+            end
             act(joinCfg, "Open Artifact", remotes.OpenArtifact, levelId, { difficulty = "Hard", friends_only = joinCfg.FriendsOnly == true })
+            if not joinCfg.DryRun and joinCfg.AutoStartLobby ~= false then
+                for _ = 1, 10 do
+                    task.wait(0.25)
+                    ownedLobby = findOwnedPortalLobbyName(data)
+                    if ownedLobby then break end
+                end
+                if ownedLobby then
+                    act(joinCfg, "Start Artifact " .. tostring(ownedLobby), remotes.StartGame, ownedLobby)
+                end
+            end
         end
         return
     elseif kind == "Challenge" or kind == "DailyChallenge" then
@@ -1911,19 +2270,78 @@ local function stepInMatch(cfg, remotes)
 
     local leaveDelay = 4.0
     local voteDelay = 2.0
-    if cfg.AutoNextStory then
-        if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
-            state.matchFlags.lastVoteAt = now
-            act(cfg, "Vote Next Story", remotes.FinishedVote, "next_story")
+    local matchData = loadGameData()
+    local matchLd = matchData and matchData.Loader and matchData.Loader.LevelData
+    local inPortalMatch = isInPortalMatch()
+    local inMansionMatch = type(matchLd) == "table" and (matchLd._gamemode == "infinite_tower" or matchLd.is_infinite_tower == true)
+
+    if inPortalMatch and cfg.AutoNextPortal then
+        local ownerUid = type(matchLd) == "table" and tonumber(matchLd._owner_player_userid) or nil
+        if ownerUid and LocalPlayer and ownerUid ~= LocalPlayer.UserId then
+            state.status = "Waiting for Portal host..."
+            if not state.matchFlags.waitHostSince then
+                state.matchFlags.waitHostSince = now
+            end
+            if cfg.AutoLeave and (now - state.matchFlags.waitHostSince) >= 25.0 and (now - (state.matchFlags.lastVoteAt or 0)) >= leaveDelay then
+                state.matchFlags.lastVoteAt = now
+                returnToLobby(cfg, remotes, "Host idle -> Lobby")
+            end
+            return
         end
-    elseif cfg.AutoNextRoom then
+
+        state.matchFlags.rejectedPortalUuids = state.matchFlags.rejectedPortalUuids or {}
+        state.matchFlags.portalTries = state.matchFlags.portalTries or {}
+
+        local outcome = detectMatchVictory(resultsGui)
+        local currentPortalUuid = type(matchLd) == "table" and tostring(matchLd._portal_map_item_uuid or "") or ""
+        local exclude = {}
+        for u, v in pairs(state.matchFlags.rejectedPortalUuids) do
+            if v then exclude[u] = true end
+        end
+        -- On victory, the current match's portal is consumed by the server; avoid re-voting with it before inventory replicates.
+        if outcome == true and currentPortalUuid ~= "" then
+            exclude[currentPortalUuid] = true
+        end
+
+        local preferUuid = (outcome == false and currentPortalUuid ~= "" and not exclude[currentPortalUuid]) and currentPortalUuid or nil
+        local deprioritizeUuid = (outcome == nil and currentPortalUuid ~= "") and currentPortalUuid or nil
+        local portal = pickOwnedPortal(cfg, {
+            forReplay = true,
+            excludeUuids = exclude,
+            preferUuid = preferUuid,
+            deprioritizeUuid = deprioritizeUuid,
+        })
+        if portal then
+            if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
+                state.matchFlags.lastVoteAt = now
+                local tries = (state.matchFlags.portalTries[portal.uuid] or 0) + 1
+                state.matchFlags.portalTries[portal.uuid] = tries
+                local label = string.format("Next Portal %s T%d", tostring(portal.name), tonumber(portal.tier) or 0)
+                local okV, r1 = act(cfg, label, remotes.FinishedVote, "replay", { item_uuid = portal.uuid })
+                local rejected = (not okV) or (r1 == false)
+                if type(r1) == "string" then
+                    local low = r1:lower()
+                    if low:find("valid", 1, true) or low:find("error", 1, true) or low:find("host", 1, true) or low:find("group", 1, true) or low:find("invalid", 1, true) then
+                        rejected = true
+                    end
+                end
+                if rejected or tries >= 3 then
+                    state.matchFlags.rejectedPortalUuids[portal.uuid] = true
+                end
+            end
+        else
+            state.status = "No matching same-group portal left"
+            if cfg.AutoLeave and (now - (state.matchFlags.lastVoteAt or 0)) >= leaveDelay then
+                state.matchFlags.lastVoteAt = now
+                returnToLobby(cfg, remotes, "No Portal -> Lobby")
+            end
+        end
+    elseif inMansionMatch and cfg.AutoNextRoom then
         if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
             state.matchFlags.lastVoteAt = now
-            local data = loadGameData()
-            local itc = data.InfiniteTowerServiceCore
-            local lvlData = data.Loader and data.Loader.LevelData
-            if itc and type(itc.get_group_replay_room) == "function" and type(lvlData) == "table" then
-                local okG, useGroupReplay = pcall(itc.get_group_replay_room, lvlData, nil)
+            local itc = matchData.InfiniteTowerServiceCore
+            if itc and type(itc.get_group_replay_room) == "function" and type(matchLd) == "table" then
+                local okG, useGroupReplay = pcall(itc.get_group_replay_room, matchLd, nil)
                 if okG and useGroupReplay then
                     act(cfg, "Group Next Room", remotes.FinishedVote, "replay")
                     return
@@ -1931,21 +2349,12 @@ local function stepInMatch(cfg, remotes)
             end
             act(cfg, "Next Mansion Room", remotes.MansionNext)
         end
-    elseif cfg.AutoNextPortal then
-        local portal = pickOwnedPortal(cfg)
-        if portal then
-            if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
-                state.matchFlags.lastVoteAt = now
-                act(cfg, "Next Portal T" .. tostring(portal.tier), remotes.FinishedVote, "replay", { item_uuid = portal.uuid })
-            end
-        else
-            state.status = "No next portal found"
-            if cfg.AutoLeave and (now - (state.matchFlags.lastVoteAt or 0)) >= leaveDelay then
-                state.matchFlags.lastVoteAt = now
-                returnToLobby(cfg, remotes, "No Portal -> Lobby")
-            end
+    elseif cfg.AutoNextStory and not inPortalMatch and not inMansionMatch then
+        if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
+            state.matchFlags.lastVoteAt = now
+            act(cfg, "Vote Next Story", remotes.FinishedVote, "next_story")
         end
-    elseif cfg.AutoReplay then
+    elseif cfg.AutoReplay and not inPortalMatch then
         if (now - (state.matchFlags.lastVoteAt or 0)) >= voteDelay then
             state.matchFlags.lastVoteAt = now
             act(cfg, "Vote Replay", remotes.FinishedVote, "replay")
@@ -1996,6 +2405,7 @@ function AutoMain.DryCheck(userCfg)
     local targetCfg = buildEffectiveCfgForMode(cfg, cfg.ModeKind or "Story")
     local levelId, resolvedWorld, resolvedAct = resolveLevelId(targetCfg)
     local portal = pickOwnedPortal(buildEffectiveCfgForMode(cfg, "Portal"))
+    local replayPortal = (not isLobby and isInPortalMatch()) and pickOwnedPortal(cfg, { forReplay = true }) or nil
     local furthestRoom = findFurthestMansionRoom()
     return {
         isLobby = isLobby,
@@ -2005,6 +2415,7 @@ function AutoMain.DryCheck(userCfg)
         worldId = resolvedWorld or targetCfg.WorldId,
         act = resolvedAct or targetCfg.Act,
         portal = portal,
+        replayPortal = replayPortal,
         furthestRoom = furthestRoom,
         wave = AutoMain.GetWave(),
     }

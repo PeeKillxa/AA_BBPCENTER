@@ -1004,7 +1004,10 @@ local function snapshotPlacedUnits(core, cfg)
                 if hb and hb:IsA("BasePart") then
                     local radius = cfg.UnitGap
                     if hb:IsA("Part") and hb.Shape == Enum.PartType.Cylinder then
-                        radius = math.min(cfg.UnitGapMax, math.max(hb.Size.Z * 0.5, cfg.UnitGap * 0.5))
+                        -- Keep real hitbox half-diameter (Bulma=5, Speedwagon=3, Defenses=2, DPS=1.86) so we NEVER collide with large farms/defenses!
+                        radius = math.max(hb.Size.Z * 0.5 + 0.15, cfg.UnitGap)
+                    else
+                        radius = math.max(math.max(hb.Size.X, hb.Size.Z) * 0.5 + 0.15, cfg.UnitGap)
                     end
                     local p = u:GetPivot().Position
                     local proj = state.spots and projectPoint(state.spots.road, p.X, p.Z) or nil
@@ -1060,12 +1063,13 @@ local function snapshotPlacedUnits(core, cfg)
 end
 
 local function isSpotFree(spot, neededGap, placed, placeAnywhere)
-    local gapLimit = placeAnywhere and math.min(neededGap, 0.85) or neededGap
+    -- Never shrink below actual unit/farm/defense hitbox gap even when PlaceAnywhere is ON (AA server strictly rejects hitbox overlaps!)
+    local gapLimit = math.max(tonumber(neededGap) or 1.97, 1.95)
     local sx, sy, sz = spot.pos.X, spot.pos.Y, spot.pos.Z
     for _, other in ipairs(placed) do
         if math.abs(sy - other.pos.Y) < 4.5 then
             local distXZ = math.sqrt((sx - other.pos.X) ^ 2 + (sz - other.pos.Z) ^ 2)
-            local otherR = placeAnywhere and math.min(other.radius, 0.85) or other.radius
+            local otherR = math.max(tonumber(other.radius) or 1.95, 1.95)
             local gap = math.max(gapLimit, otherR)
             if distXZ < gap then
                 return false

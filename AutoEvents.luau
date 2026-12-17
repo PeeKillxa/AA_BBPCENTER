@@ -2116,14 +2116,39 @@ local function stepStadiumMatch(cfg, remotes)
                                                                 if okA and aRes == false then arenaSpotOk = false end
                                                             end
                                                             if arenaSpotOk then
-                                                                local lookDir = (cand.dir and cand.dir.Magnitude > 0.05) and cand.dir.Unit or (gp - basePos).Unit
-                                                                lookDir = Vector3.new(lookDir.X, 0, lookDir.Z)
-                                                                if lookDir.Magnitude < 0.01 then lookDir = Vector3.new(0, 0, -1) else lookDir = lookDir.Unit end
-                                                                placedCF = (utilMod and type(utilMod.CFramePLV) == "function")
-                                                                    and utilMod.CFramePLV(gp, lookDir)
-                                                                    or CFrame.lookAt(gp, gp + lookDir)
-                                                                state.stadiumUsedSpots[spotKey] = true
-                                                                break
+                                                                -- Verify no existing unit or defense in _UNITS overlaps this snapped grid cell!
+                                                                local spotClear = true
+                                                                local ufCheck = workspace:FindFirstChild("_UNITS")
+                                                                if ufCheck then
+                                                                    for _, exU in ipairs(ufCheck:GetChildren()) do
+                                                                        local exSt = exU:FindFirstChild("_stats")
+                                                                        local exPlr = exSt and (exSt:FindFirstChild("player") or exSt:FindFirstChild("owner"))
+                                                                        if exPlr and exPlr.Value then
+                                                                            local exHb = exU:FindFirstChild("_hitbox")
+                                                                            if exHb and exHb:IsA("BasePart") then
+                                                                                local okEx, exP = pcall(function() return exU:GetPivot().Position end)
+                                                                                if okEx and typeof(exP) == "Vector3" and math.abs(exP.Y - gp.Y) < 4.5 then
+                                                                                    local minD = math.max(2.3, exHb.Size.Z * 0.5 + 0.4)
+                                                                                    local dx, dz = exP.X - gp.X, exP.Z - gp.Z
+                                                                                    if (dx * dx + dz * dz) < (minD * minD) then
+                                                                                        spotClear = false
+                                                                                        break
+                                                                                    end
+                                                                                end
+                                                                            end
+                                                                        end
+                                                                    end
+                                                                end
+                                                                if spotClear then
+                                                                    local lookDir = (cand.dir and cand.dir.Magnitude > 0.05) and cand.dir.Unit or (gp - basePos).Unit
+                                                                    lookDir = Vector3.new(lookDir.X, 0, lookDir.Z)
+                                                                    if lookDir.Magnitude < 0.01 then lookDir = Vector3.new(0, 0, -1) else lookDir = lookDir.Unit end
+                                                                    placedCF = (utilMod and type(utilMod.CFramePLV) == "function")
+                                                                        and utilMod.CFramePLV(gp, lookDir)
+                                                                        or CFrame.lookAt(gp, gp + lookDir)
+                                                                    state.stadiumUsedSpots[spotKey] = true
+                                                                    break
+                                                                end
                                                             end
                                                         end
                                                     end

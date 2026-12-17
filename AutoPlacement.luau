@@ -403,6 +403,20 @@ local function raycastPlacement(core, origin, dir, placeAnywhere)
     return workspace:Raycast(origin, dir, params)
 end
 
+local function isArenaSpotValid(core, pos)
+    if not workspace:FindFirstChild("_arena") then
+        return true
+    end
+    local pc = core and core.PlacementCore
+    if pc and type(pc.arena_spot_ok) == "function" then
+        local ok, res = pcall(pc.arena_spot_ok, pos)
+        if ok then
+            return res == true
+        end
+    end
+    return true
+end
+
 local function isValidHit(core, inst, def, placeAnywhere)
     if not inst or inst.Name == "_donotplace" then return false, nil end
     local ground, hill = getTerrainFolders(core)
@@ -811,7 +825,8 @@ function AutoPlace.ScanMap(cfg)
                 if hit and hit.Instance and hit.Instance.Name ~= "_donotplace" then
                     local isHill = hill and hit.Instance:IsDescendantOf(hill) or false
                     local isGround = ground and hit.Instance:IsDescendantOf(ground) or false
-                    if isGround or isHill or placeAnywhere then
+                    local arenaOk = (not isArena) or isArenaSpotValid(core, hit.Position)
+                    if arenaOk and (isGround or isHill or placeAnywhere) then
                         local spot = {
                             i = #list + 1,
                             k = proj.lane,
@@ -1025,6 +1040,13 @@ local function snapshotPlacedUnits(core, cfg)
             -- Pending spawn expired without any new unit appearing in _UNITS -> server rejected this spot (often nil return)
             if pend.spotIdx then
                 state.badSpots[pend.spotIdx] = now + 60
+                if state.spots and state.spots.list and pend.pos then
+                    for _, sp in ipairs(state.spots.list) do
+                        if (sp.pos - pend.pos).Magnitude <= 3.0 then
+                            state.badSpots[sp.i] = now + 45
+                        end
+                    end
+                end
             end
             local streak = (state.failStreak[pend.uuid] or 0) + 1
             state.failStreak[pend.uuid] = streak
@@ -1194,7 +1216,7 @@ function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane, overrideAnc
             local spotBlocked = (state.badSpots[spot.i] or 0) > nowSpot
             if laneOk and not spotBlocked then
                 local validSurface = isValidHit(core, spot.inst, def, placeAnywhere)
-                if validSurface and isSpotFree(spot, minGap, placed, placeAnywhere) then
+                if validSurface and isArenaSpotValid(core, spot.pos) and isSpotFree(spot, minGap, placed, placeAnywhere) then
                     local inRadius = true
                     local dAnchor = 0
                     if anchorPt then
@@ -2909,7 +2931,7 @@ end
                         state.lastPlaceAt[unitEntry.uuid] = now
                         state.lastSpawnAttempt = { uuid = unitEntry.uuid, id = unitEntry.id, at = now }
                         local ok, res = invokeRemote(core.SpawnRF, unitEntry.uuid, spawnCF)
-                        if ok and res ~= false and type(res) ~= "string" then
+                        if ok and res ~= false and res ~= nil and type(res) ~= "string" then
                             state.lastFarmAction = "place"
                             local pMsg = string.format("Placed %s (%d/%d)", uname, currentByUuid + 1, unitEntry.cap)
                             state.lastAction = pMsg

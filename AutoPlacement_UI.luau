@@ -308,6 +308,7 @@ local function makeDefaultMetaCfg()
         AutoResume = true,
         UiScale = 100,
         AutoHideMenu = false,
+        Theme = "Purple", -- Purple | Cyan | Gold | Mono
     }
 end
 
@@ -554,26 +555,112 @@ local MODES = { "Story", "Legend", "Raid", "Mansion", "Challenge", "DailyChallen
 local DIFFS = { "Normal", "Hard", "Nightmare" }
 local TARGETS = { "Default", "First", "Last", "Strongest", "Closest", "Boss" }
 
-local C = {
-    base = Color3.fromRGB(11, 11, 17),
-    card = Color3.fromRGB(19, 19, 29),
-    header = Color3.fromRGB(14, 14, 22),
-    raised = Color3.fromRGB(27, 27, 40),
-    surfaceHover = Color3.fromRGB(36, 36, 52),
-    border = Color3.fromRGB(38, 38, 56),
-    pink = Color3.fromRGB(242, 102, 165),
-    purple = Color3.fromRGB(156, 104, 250),
-    focus = Color3.fromRGB(255, 160, 206),
-    accentSurface = Color3.fromRGB(42, 22, 42),
-    onAccent = Color3.fromRGB(255, 255, 255),
-    cyan = Color3.fromRGB(124, 214, 236),
-    text = Color3.fromRGB(240, 242, 248),
-    muted = Color3.fromRGB(154, 158, 178),
-    dim = Color3.fromRGB(106, 110, 130),
-    green = Color3.fromRGB(110, 226, 168),
-    red = Color3.fromRGB(227, 90, 104),
-    gold = Color3.fromRGB(251, 205, 116),
+local THEME_ORDER = { "Purple", "Cyan", "Gold", "Mono" }
+local THEME_PRESETS = {
+    Purple = {
+        label = "Purple",
+        dot = Color3.fromRGB(139, 92, 246),
+        gradA = Color3.fromRGB(124, 58, 237),
+        gradB = Color3.fromRGB(159, 103, 255),
+        pink = Color3.fromRGB(139, 92, 246),
+        purple = Color3.fromRGB(124, 58, 237),
+        focus = Color3.fromRGB(196, 181, 253),
+        accentSurface = Color3.fromRGB(34, 28, 52),
+        countBg = Color3.fromRGB(46, 34, 72),
+        onAccent = Color3.fromRGB(255, 255, 255),
+        thumbOn = Color3.fromRGB(255, 255, 255),
+    },
+    Cyan = {
+        label = "Cyan",
+        dot = Color3.fromRGB(34, 211, 238),
+        gradA = Color3.fromRGB(6, 182, 212),
+        gradB = Color3.fromRGB(56, 189, 248),
+        pink = Color3.fromRGB(34, 211, 238),
+        purple = Color3.fromRGB(6, 182, 212),
+        focus = Color3.fromRGB(103, 232, 249),
+        accentSurface = Color3.fromRGB(18, 36, 46),
+        countBg = Color3.fromRGB(20, 50, 64),
+        onAccent = Color3.fromRGB(255, 255, 255),
+        thumbOn = Color3.fromRGB(255, 255, 255),
+    },
+    Gold = {
+        label = "Gold",
+        dot = Color3.fromRGB(245, 158, 11),
+        gradA = Color3.fromRGB(217, 119, 6),
+        gradB = Color3.fromRGB(245, 158, 11),
+        pink = Color3.fromRGB(245, 158, 11),
+        purple = Color3.fromRGB(217, 119, 6),
+        focus = Color3.fromRGB(253, 230, 138),
+        accentSurface = Color3.fromRGB(42, 33, 18),
+        countBg = Color3.fromRGB(58, 44, 20),
+        onAccent = Color3.fromRGB(255, 255, 255),
+        thumbOn = Color3.fromRGB(255, 255, 255),
+    },
+    Mono = {
+        label = "B&W",
+        dot = Color3.fromRGB(244, 244, 245),
+        gradA = Color3.fromRGB(228, 228, 231),
+        gradB = Color3.fromRGB(250, 250, 250),
+        pink = Color3.fromRGB(244, 244, 245),
+        purple = Color3.fromRGB(228, 228, 231),
+        focus = Color3.fromRGB(255, 255, 255),
+        accentSurface = Color3.fromRGB(36, 36, 42),
+        countBg = Color3.fromRGB(50, 50, 58),
+        onAccent = Color3.fromRGB(16, 16, 20),
+        thumbOn = Color3.fromRGB(16, 16, 20),
+    },
 }
+
+local C = {
+    -- Obsidian Minimal matte dark hierarchy
+    base = Color3.fromRGB(13, 13, 17),
+    card = Color3.fromRGB(22, 22, 28),
+    header = Color3.fromRGB(17, 17, 22),
+    raised = Color3.fromRGB(29, 29, 37),
+    surfaceHover = Color3.fromRGB(38, 38, 48),
+    border = Color3.fromRGB(38, 38, 48),
+    pink = Color3.fromRGB(139, 92, 246),
+    purple = Color3.fromRGB(124, 58, 237),
+    focus = Color3.fromRGB(196, 181, 253),
+    accentSurface = Color3.fromRGB(34, 28, 52),
+    onAccent = Color3.fromRGB(255, 255, 255),
+    cyan = Color3.fromRGB(56, 189, 248),
+    text = Color3.fromRGB(244, 244, 248),
+    muted = Color3.fromRGB(154, 158, 174),
+    dim = Color3.fromRGB(102, 106, 122),
+    green = Color3.fromRGB(52, 211, 153),
+    red = Color3.fromRGB(239, 83, 102),
+    gold = Color3.fromRGB(245, 158, 11),
+    gradA = Color3.fromRGB(124, 58, 237),
+    gradB = Color3.fromRGB(159, 103, 255),
+    countBg = Color3.fromRGB(46, 34, 72),
+    thumbOn = Color3.fromRGB(255, 255, 255),
+}
+
+local themeRegistry = {
+    gradients = {},
+    groupIcons = {},
+    sliderValues = {},
+    switches = {},
+    countBadges = {},
+    accentButtons = {},
+    themeButtons = {},
+}
+
+local function syncThemePaletteOnly(name)
+    local preset = THEME_PRESETS[tostring(name or "")] or THEME_PRESETS.Purple
+    C.pink = preset.pink
+    C.purple = preset.purple
+    C.focus = preset.focus
+    C.accentSurface = preset.accentSurface
+    C.onAccent = preset.onAccent
+    C.gradA = preset.gradA
+    C.gradB = preset.gradB
+    C.countBg = preset.countBg
+    C.thumbOn = preset.thumbOn
+    return preset
+end
+syncThemePaletteOnly(metaCfg and metaCfg.Theme or "Purple")
 local FONT = Enum.Font.GothamMedium
 local BOLD = Enum.Font.GothamBold
 local WIDTH, HEIGHT = 880, 560
@@ -664,9 +751,12 @@ UI.applyXtGradient = function(obj, enabled)
     local grad = obj:FindFirstChildOfClass("UIGradient")
     if not grad then
         grad = new("UIGradient", {
-            Color = ColorSequence.new(Color3.fromRGB(244, 106, 168), Color3.fromRGB(142, 106, 252)),
+            Color = ColorSequence.new(C.gradA, C.gradB),
             Rotation = 0,
         }, obj)
+        table.insert(themeRegistry.gradients, { grad = grad, obj = obj })
+    else
+        grad.Color = ColorSequence.new(C.gradA, C.gradB)
     end
     grad.Enabled = enabled ~= false
     if obj:IsA("TextButton") or obj:IsA("TextLabel") then
@@ -678,7 +768,7 @@ UI.applyXtGradient = function(obj, enabled)
                 BorderSizePixel = 0,
                 Size = UDim2.fromScale(1, 1),
                 Text = obj.Text,
-                TextColor3 = obj.TextColor3,
+                TextColor3 = grad.Enabled and C.onAccent or obj.TextColor3,
                 TextSize = obj.TextSize,
                 Font = obj.Font,
                 TextXAlignment = obj.TextXAlignment,
@@ -690,7 +780,7 @@ UI.applyXtGradient = function(obj, enabled)
             local function syncLbl()
                 if not lbl.Parent then return end
                 lbl.Text = obj.Text
-                lbl.TextColor3 = obj.TextColor3
+                lbl.TextColor3 = grad.Enabled and C.onAccent or obj.TextColor3
                 lbl.TextSize = obj.TextSize
                 lbl.Font = obj.Font
                 lbl.TextXAlignment = obj.TextXAlignment
@@ -699,9 +789,10 @@ UI.applyXtGradient = function(obj, enabled)
             addConnection(obj:GetPropertyChangedSignal("TextColor3"), syncLbl)
             addConnection(obj:GetPropertyChangedSignal("Font"), syncLbl)
             addConnection(obj:GetPropertyChangedSignal("TextSize"), syncLbl)
+            addConnection(grad:GetPropertyChangedSignal("Enabled"), syncLbl)
         else
             lbl.Text = obj.Text
-            lbl.TextColor3 = obj.TextColor3
+            lbl.TextColor3 = grad.Enabled and C.onAccent or obj.TextColor3
             lbl.TextSize = obj.TextSize
             lbl.Font = obj.Font
         end
@@ -713,7 +804,7 @@ local function button(parent, text, position, size, bg, textColor, textSize)
     local useXtGrad = (bg == C.accentSurface or bg == C.purple)
     local isDanger = (textColor == C.red)
     local finalBg = useXtGrad and Color3.new(1, 1, 1) or (isDanger and C.red or (bg or C.raised))
-    local finalTxt = (useXtGrad or isDanger) and Color3.new(1, 1, 1) or (textColor or C.text)
+    local finalTxt = useXtGrad and C.onAccent or (isDanger and Color3.new(1, 1, 1) or (textColor or C.text))
     local b = new("TextButton", {
         AutoButtonColor = true,
         BackgroundColor3 = finalBg,
@@ -729,6 +820,7 @@ local function button(parent, text, position, size, bg, textColor, textSize)
     corner(b, 8)
     if useXtGrad then
         UI.applyXtGradient(b, true)
+        table.insert(themeRegistry.accentButtons, b)
     end
     return b
 end
@@ -1139,6 +1231,7 @@ end
 
 -- Load default saved config silently on startup if present
 pcall(loadConfigFromDisk, "Default")
+syncThemePaletteOnly(metaCfg.Theme or "Purple")
 
 -- Mount ScreenGui
 local guiParent
@@ -1175,8 +1268,8 @@ local main = new("Frame", {
     ClipsDescendants = true,
     Visible = false,
 }, root)
-corner(main, 12)
-stroke(main, C.border)
+corner(main, 16)
+stroke(main, C.border, 1, 0.15)
 local windowScale = new("UIScale", { Name = "WindowScale" }, main)
 local function getUiScale()
     return math.clamp((tonumber(metaCfg.UiScale) or 100) / 100, 0.5, 1.5)
@@ -1187,7 +1280,7 @@ local header = new("Frame", {
     Name = "TitleBar", BackgroundColor3 = C.header,
     BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 52), Active = true,
 }, main)
-local monogram = label(header, "BBP", { 14, 9, 0, 34, 0, 34 }, 11, Color3.new(1, 1, 1), BOLD, Enum.TextXAlignment.Center)
+local monogram = label(header, "BBP", { 14, 10, 0, 32, 0, 32 }, 11, C.onAccent, BOLD, Enum.TextXAlignment.Center)
 monogram.BackgroundTransparency = 0
 monogram.BackgroundColor3 = Color3.new(1, 1, 1)
 UI.applyXtGradient(monogram, true)
@@ -1197,28 +1290,52 @@ local brandLogo = new("ImageLabel", {
     Size = UDim2.fromScale(1, 1), ScaleType = Enum.ScaleType.Fit,
 }, monogram)
 corner(brandLogo, 9)
-label(header, "Anime Adventures", { 58, 7, 0, 148, 0, 22 }, 15, C.text, BOLD)
-UI.breadcrumbLabel = label(header, "/  Main", { 206, 8, 0, 180, 0, 20 }, 13, C.muted, FONT)
-label(header, "BBP Center", { 58, 29, 0, 140, 0, 15 }, 10, C.dim, FONT)
+label(header, "BBP CENTER", { 54, 15, 0, 92, 0, 22 }, 14, C.text, BOLD)
+local verPill = new("Frame", {
+    Name = "VersionBadge", BackgroundColor3 = C.accentSurface, BorderSizePixel = 0,
+    Position = UDim2.fromOffset(146, 17), Size = UDim2.fromOffset(34, 18),
+}, header)
+corner(verPill, 6)
+UI.verPill = verPill
+UI.verPillLabel = label(verPill, "v2.0", { 0, 0, 1, 0, 1, 0 }, 10, C.focus, BOLD, Enum.TextXAlignment.Center)
+UI.breadcrumbLabel = label(header, "Main / Control Center", { 194, 16, 0, 196, 0, 20 }, 12, C.muted, FONT)
 new("Frame", {
     BackgroundColor3 = C.border, BorderSizePixel = 0,
     Position = UDim2.new(0, 0, 1, -1), Size = UDim2.new(1, 0, 0, 1),
 }, header)
 
-UI.clockLabel = label(header, "00:00:00", { 0, 8, 0, 175, 0, 18 }, 11, C.muted, FONT, Enum.TextXAlignment.Right)
-UI.clockLabel.Position = UDim2.new(1, -288, 0, 8)
+UI.clockLabel = label(header, "00:00:00", { 0, 9, 0, 130, 0, 16 }, 10, C.dim, FONT, Enum.TextXAlignment.Right)
+UI.clockLabel.Position = UDim2.new(1, -412, 0, 9)
 local yen = new("Frame", { BackgroundTransparency = 1 }, header)
-UI.yenLabel = label(yen, "¥ 0", { 0, 0, 1, 0, 1, 0 }, 11, C.pink, BOLD, Enum.TextXAlignment.Right)
+UI.yenLabel = label(yen, "¥ 0", { 0, 0, 1, 0, 1, 0 }, 11, C.focus, BOLD, Enum.TextXAlignment.Right)
 
-UI.searchButton = button(header, "Q", UDim2.new(1, -104, 0, 11), UDim2.fromOffset(30, 30), C.raised, C.muted, 13)
-UI.searchButton.Name = "QuickSearch"
-stroke(UI.searchButton, C.border)
-UI.minimizeButton = button(header, "−", UDim2.new(1, -68, 0, 11), UDim2.fromOffset(28, 30), C.raised, C.muted, 17)
+-- Raycast-style Search... [Ctrl K] pill button
+UI.searchButton = new("TextButton", {
+    Name = "QuickSearch",
+    AutoButtonColor = false,
+    BackgroundColor3 = C.card,
+    BorderSizePixel = 0,
+    Position = UDim2.new(1, -270, 0, 11),
+    Size = UDim2.fromOffset(184, 30),
+    Text = "",
+}, header)
+corner(UI.searchButton, 8)
+stroke(UI.searchButton, C.border, 1, 0.1)
+label(UI.searchButton, "Search...", { 12, 0, 1, -68, 1, 0 }, 12, C.dim, FONT, Enum.TextXAlignment.Left)
+local searchKeycap = new("Frame", {
+    Name = "Keycap", BackgroundColor3 = C.raised, BorderSizePixel = 0,
+    AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -7, 0.5, 0), Size = UDim2.fromOffset(42, 18),
+}, UI.searchButton)
+corner(searchKeycap, 4)
+stroke(searchKeycap, C.border, 1, 0.2)
+label(searchKeycap, "Ctrl K", { 0, 0, 1, 0, 1, 0 }, 9, C.muted, BOLD, Enum.TextXAlignment.Center)
+
+UI.minimizeButton = button(header, "−", UDim2.new(1, -74, 0, 11), UDim2.fromOffset(28, 30), C.header, C.muted, 16)
 UI.minimizeButton.Name = "Minimize"
-stroke(UI.minimizeButton, C.border)
-UI.hideButton = button(header, "×", UDim2.new(1, -36, 0, 11), UDim2.fromOffset(28, 30), C.raised, C.muted, 17)
+stroke(UI.minimizeButton, C.border, 1, 0.45)
+UI.hideButton = button(header, "×", UDim2.new(1, -40, 0, 11), UDim2.fromOffset(28, 30), C.header, C.muted, 16)
 UI.hideButton.Name = "HideHub"
-stroke(UI.hideButton, C.border)
+stroke(UI.hideButton, C.border, 1, 0.45)
 
 local body = new("Frame", { Name = "Workspace", BackgroundTransparency = 1, BorderSizePixel = 0 }, main)
 local sidebar = new("Frame", {
@@ -1258,11 +1375,11 @@ local footerGlow = new("Frame", {
     Position = UDim2.fromOffset(0, 0), Size = UDim2.new(0.45, 0, 0, 1),
     BackgroundTransparency = 0.25,
 }, footer)
-new("UIGradient", {
+local footerGlowGrad = new("UIGradient", {
     Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, C.pink),
-        ColorSequenceKeypoint.new(0.55, C.purple),
-        ColorSequenceKeypoint.new(1, C.cyan),
+        ColorSequenceKeypoint.new(0, C.gradA),
+        ColorSequenceKeypoint.new(0.6, C.gradB),
+        ColorSequenceKeypoint.new(1, C.focus),
     }),
     Transparency = NumberSequence.new({
         NumberSequenceKeypoint.new(0, 0),
@@ -1270,6 +1387,7 @@ new("UIGradient", {
         NumberSequenceKeypoint.new(1, 1),
     }),
 }, footerGlow)
+UI.footerGlowGrad = footerGlowGrad
 
 UI.brainChip = new("Frame", {
     Name = "BrainChip", BackgroundColor3 = C.raised, BorderSizePixel = 0,
@@ -2221,11 +2339,19 @@ do
     local yCursor = 8
     for i, title in ipairs(tabTitles) do
         if sections[i] then
-            if i > 1 then yCursor += 8 end
-            local secLbl = label(tabScroll, sections[i], { 16, yCursor, 1, -24, 0, 16 }, 10, C.dim, BOLD)
+            if i > 1 then
+                yCursor += 6
+                new("Frame", {
+                    Name = "SecDiv_" .. sections[i],
+                    BackgroundColor3 = C.border, BackgroundTransparency = 0.35, BorderSizePixel = 0,
+                    Position = UDim2.fromOffset(12, yCursor), Size = UDim2.new(1, -24, 0, 1),
+                }, tabScroll)
+                yCursor += 8
+            end
+            local secLbl = label(tabScroll, sections[i], { 14, yCursor, 1, -24, 0, 15 }, 9, C.dim, BOLD)
             secLbl.Name = "Section_" .. sections[i]
             UI.tabSectionHeaders[i] = secLbl
-            yCursor += 20
+            yCursor += 19
         end
         UI.tabYPositions[i] = yCursor
         local b = new("TextButton", {
@@ -2254,7 +2380,7 @@ do
 
         local cntBg = new("Frame", {
             Name = "ActiveCount",
-            BackgroundColor3 = Color3.fromRGB(58, 26, 52),
+            BackgroundColor3 = C.countBg,
             BorderSizePixel = 0,
             AnchorPoint = Vector2.new(1, 0.5),
             Position = UDim2.new(1, 22, 0.5, 0),
@@ -2263,6 +2389,7 @@ do
         }, b)
         corner(cntBg, 5)
         local cntLbl = label(cntBg, "0", { 0, 0, 1, 0, 1, 0 }, 10, C.focus, BOLD, Enum.TextXAlignment.Center)
+        table.insert(themeRegistry.countBadges, { bg = cntBg, lbl = cntLbl })
         UI.tabCountBadges[i] = { frame = cntBg, label = cntLbl }
 
         tabPages[i] = new("Frame", {
@@ -2332,9 +2459,12 @@ local function layoutWindow(animated)
     body.Size = UDim2.new(1, 0, 0, math.max(0, height - headerHeight))
 
     UI.clockLabel.Visible = not stackMetrics
-    yen.Position = UDim2.new(1, -288, 0, 27)
-    yen.Size = UDim2.fromOffset(175, 16)
+    yen.Position = UDim2.new(1, -412, 0, 27)
+    yen.Size = UDim2.fromOffset(130, 16)
     yen.Visible = not stackMetrics
+    if UI.searchButton then
+        UI.searchButton.Visible = not stackMetrics
+    end
 
     local sideW = 178
     sidebar.Position = UDim2.fromOffset(0, 0)
@@ -2888,38 +3018,40 @@ local function switchIndicator(parent, position, accent)
     local indicator = new("Frame", {
         BackgroundTransparency = 1,
         Position = position,
-        Size = UDim2.fromOffset(42, 22),
+        Size = UDim2.fromOffset(38, 20),
     }, parent)
     local track = new("Frame", {
-        BackgroundColor3 = Color3.fromRGB(35, 36, 54),
+        BackgroundColor3 = Color3.fromRGB(38, 38, 48),
         BorderSizePixel = 0,
         Position = UDim2.fromOffset(0, 0),
-        Size = UDim2.fromOffset(42, 22),
+        Size = UDim2.fromOffset(38, 20),
     }, indicator)
     corner(track, 20)
     local grad = UI.applyXtGradient(track, false)
-    local halo = stroke(track, Color3.fromRGB(54, 56, 82), 1, 0)
+    local halo = stroke(track, Color3.fromRGB(52, 52, 66), 1, 0)
     local dot = new("Frame", {
-        BackgroundColor3 = Color3.fromRGB(145, 150, 180),
+        BackgroundColor3 = Color3.fromRGB(148, 152, 168),
         BorderSizePixel = 0,
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Size = UDim2.fromOffset(16, 16),
-        Position = UDim2.fromOffset(11, 11),
+        Size = UDim2.fromOffset(14, 14),
+        Position = UDim2.fromOffset(10, 10),
     }, track)
     corner(dot, 10)
     local lastState
+    local swRec = { dot = dot, isOn = function() return lastState == true end }
+    table.insert(themeRegistry.switches, swRec)
     return function(on, animated)
         if lastState == on then return end
         lastState = on
         grad.Enabled = on
-        local fillColor = on and Color3.new(1, 1, 1) or Color3.fromRGB(35, 36, 54)
-        local dotColor = on and Color3.new(1, 1, 1) or Color3.fromRGB(145, 150, 180)
-        local dotPosition = UDim2.fromOffset(on and 31 or 11, 11)
+        local fillColor = on and Color3.new(1, 1, 1) or Color3.fromRGB(38, 38, 48)
+        local dotColor = on and C.thumbOn or Color3.fromRGB(148, 152, 168)
+        local dotPosition = UDim2.fromOffset(on and 28 or 10, 10)
         local haloFade = on and 1 or 0
         if animated then
-            animate(track, { BackgroundColor3 = fillColor }, 0.18)
-            animate(halo, { Transparency = haloFade }, 0.18)
-            animate(dot, { BackgroundColor3 = dotColor, Position = dotPosition }, 0.20)
+            animate(track, { BackgroundColor3 = fillColor }, 0.16)
+            animate(halo, { Transparency = haloFade }, 0.16)
+            animate(dot, { BackgroundColor3 = dotColor, Position = dotPosition }, 0.18)
         else
             cancelAnimation(track)
             cancelAnimation(halo)
@@ -3007,27 +3139,33 @@ local function makeSlider(parent, title, lo, hi, step, read, write, formatValue,
     opts = opts or {}
     local card = controlCard(parent, opts.height or 65, opts.flat)
     if not opts.hideTitle then
-        label(card, title, { 14, 8, 1, -126, 0, 20 }, 13, C.text, BOLD)
+        label(card, title, { 14, 8, 1, -126, 0, 20 }, 12, C.text, FONT)
     end
-    local valueLabel = label(card, "", { 0, 8, 0, 114, 0, 20 }, 12, C.focus, BOLD, Enum.TextXAlignment.Right)
-    valueLabel.Position = UDim2.new(1, -128, 0, 8)
+    local valChip = new("Frame", {
+        BackgroundColor3 = C.raised, BorderSizePixel = 0,
+        Position = UDim2.new(1, -76, 0, 7), Size = UDim2.fromOffset(64, 21),
+    }, card)
+    corner(valChip, 6)
+    stroke(valChip, C.border, 1, 0.25)
+    local valueLabel = label(valChip, "", { 4, 0, 1, -8, 1, 0 }, 11, C.focus, BOLD, Enum.TextXAlignment.Center)
+    table.insert(themeRegistry.sliderValues, valueLabel)
     local back = new("Frame", {
         BackgroundColor3 = C.border, BorderSizePixel = 0,
-        Position = UDim2.new(0, 20, 1, -17), Size = UDim2.new(1, -40, 0, 6),
+        Position = UDim2.new(0, 16, 1, -16), Size = UDim2.new(1, -32, 0, 4),
     }, card)
-    corner(back, 8)
+    corner(back, 4)
     local fill = new("Frame", {
         BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
         Size = UDim2.fromScale(0, 1),
     }, back)
-    corner(fill, 8)
+    corner(fill, 4)
     UI.applyXtGradient(fill, true)
     local thumb = new("Frame", {
-        BackgroundColor3 = C.text, BorderSizePixel = 0,
+        BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
         AnchorPoint = Vector2.new(0.5, 0.5),
-        Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(16, 16),
+        Position = UDim2.fromScale(0, 0.5), Size = UDim2.fromOffset(14, 14),
     }, back)
-    corner(thumb, 20)
+    corner(thumb, 14)
     local hit = new("Frame", {
         BackgroundTransparency = 1, BorderSizePixel = 0, Active = true,
         Position = UDim2.new(0, 9, 1, -28), Size = UDim2.new(1, -18, 0, 28),
@@ -3767,25 +3905,26 @@ local function makeGroup(parent, name, title, iconKind)
         Name = name, BackgroundColor3 = C.card, BorderSizePixel = 0,
         Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y,
     }, parent)
-    corner(group, 11)
-    stroke(group)
+    corner(group, 12)
+    stroke(group, C.border, 1, 0.2)
     new("UIPadding", {
-        PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
-        PaddingTop = UDim.new(0, 9), PaddingBottom = UDim.new(0, 9),
+        PaddingLeft = UDim.new(0, 12), PaddingRight = UDim.new(0, 12),
+        PaddingTop = UDim.new(0, 11), PaddingBottom = UDim.new(0, 11),
     }, group)
     new("UIListLayout", {
-        Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
+        Padding = UDim.new(0, 5), SortOrder = Enum.SortOrder.LayoutOrder,
     }, group)
     local headerRow = new("Frame", {
-        Name = "GroupHeader", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 23), LayoutOrder = -2,
+        Name = "GroupHeader", BackgroundTransparency = 1, Size = UDim2.new(1, 0, 0, 24), LayoutOrder = -2,
     }, group)
     local badge = makeVectorIcon(headerRow, iconKind or inferGroupIcon(name, title), C.pink)
-    badge.Size = UDim2.fromOffset(18, 18)
-    badge.Position = UDim2.fromOffset(0, 2)
-    local heading = label(headerRow, title, { 25, 0, 1, -25, 1, 0 }, 14, C.text, BOLD)
+    badge.Size = UDim2.fromOffset(16, 16)
+    badge.Position = UDim2.fromOffset(0, 4)
+    table.insert(themeRegistry.groupIcons, badge)
+    local heading = label(headerRow, title, { 24, 0, 1, -24, 1, 0 }, 14, C.text, BOLD)
     heading.Name = "GroupTitle"
     new("Frame", {
-        BackgroundColor3 = C.border, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1),
+        BackgroundColor3 = C.border, BackgroundTransparency = 0.35, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, 1),
         LayoutOrder = -1,
     }, group)
     return group
@@ -7000,8 +7139,43 @@ local function buildConfigTab()
     end)
 
     local menuLeft, menuRight = makeColumns(menuPage)
-    local menuGrp = makeGroup(menuLeft, "MenuSettingsGroup", "Menu", "sliders")
-    local ctrlGrp = makeGroup(menuRight, "ControlsGroup", "Controls", "bolt")
+    local menuGrp = makeGroup(menuLeft, "MenuSettingsGroup", "Menu & Theme", "sliders")
+    local ctrlGrp = makeGroup(menuRight, "ControlsGroup", "Controls & Config Code", "bolt")
+
+    -- Instant Live 4-Theme Swatch Switcher (Purple / Cyan / Gold / B&W)
+    label(menuGrp, "Accent Theme (Instant Switch)", { 4, 0, 1, -8, 0, 18 }, 11, C.muted, BOLD)
+    local themeBar = new("Frame", {
+        Name = "ThemeSwitcher", BackgroundTransparency = 1, BorderSizePixel = 0,
+        Size = UDim2.new(1, -2, 0, 36),
+    }, menuGrp)
+    new("UIListLayout", {
+        FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, themeBar)
+    for idx, tKey in ipairs(THEME_ORDER) do
+        local preset = THEME_PRESETS[tKey]
+        local tBtn = new("TextButton", {
+            Name = "Theme_" .. tKey, AutoButtonColor = false,
+            BackgroundColor3 = C.raised, BorderSizePixel = 0,
+            Size = UDim2.new(0.25, -5, 1, 0), Text = "", LayoutOrder = idx,
+        }, themeBar)
+        corner(tBtn, 8)
+        local tStroke = stroke(tBtn, (metaCfg.Theme == tKey) and preset.pink or C.border, 1, (metaCfg.Theme == tKey) and 0 or 0.25)
+        local dot = new("Frame", {
+            BackgroundColor3 = preset.dot, BorderSizePixel = 0,
+            AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 8, 0.5, 0), Size = UDim2.fromOffset(10, 10),
+        }, tBtn)
+        corner(dot, 10)
+        local tLbl = label(tBtn, preset.label, { 22, 0, 1, -26, 1, 0 }, 11, C.text, BOLD, Enum.TextXAlignment.Left)
+        table.insert(themeRegistry.themeButtons, { key = tKey, btn = tBtn, stroke = tStroke, lbl = tLbl })
+        addConnection(tBtn.Activated, function()
+            metaCfg.Theme = tKey
+            if type(UI.applyTheme) == "function" then UI.applyTheme(tKey) end
+            onConfigCommit()
+            showMessage("Theme: " .. preset.label)
+        end)
+    end
+
     makeSlider(menuGrp, "UI Scale (%)", 70, 130, 5,
         function() return tonumber(metaCfg.UiScale) or 100 end,
         function(v)
@@ -7019,8 +7193,71 @@ local function buildConfigTab()
         function() return metaCfg.AutoHideMenu end,
         function(v) metaCfg.AutoHideMenu = v end,
         { compact = true })
-    label(ctrlGrp, "Toggle Menu Key: RightControl", { 6, 0, 1, -12, 0, 24 }, 12, C.muted, FONT)
-    local unloadBtn = button(ctrlGrp, "Unload Script", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 40), C.raised, C.red, 12)
+    label(ctrlGrp, "Shortcuts: RightControl (Hide)  ·  Ctrl+K (Search)", { 4, 0, 1, -8, 0, 20 }, 11, C.muted, FONT)
+
+    -- 1-Line Config Code Export / Import / Restore Backup
+    local cfgCodeBox = new("TextBox", {
+        Name = "ConfigCodeBox", BackgroundColor3 = C.raised, BorderSizePixel = 0,
+        Size = UDim2.new(1, -2, 0, 34), PlaceholderText = "Paste BBP Config Code here...",
+        PlaceholderColor3 = C.dim, Text = "", ClearTextOnFocus = false,
+        TextColor3 = C.text, TextSize = 11, Font = FONT, TextXAlignment = Enum.TextXAlignment.Left,
+        TextTruncate = Enum.TextTruncate.AtEnd,
+    }, ctrlGrp)
+    corner(cfgCodeBox, 8)
+    stroke(cfgCodeBox, C.border, 1, 0.2)
+    new("UIPadding", { PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10) }, cfgCodeBox)
+
+    local codeBtnRow = new("Frame", {
+        BackgroundTransparency = 1, BorderSizePixel = 0, Size = UDim2.new(1, -2, 0, 34),
+    }, ctrlGrp)
+    new("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 6) }, codeBtnRow)
+    local copyCodeBtn = button(codeBtnRow, "Copy Code", UDim2.fromOffset(0, 0), UDim2.new(0.5, -3, 1, 0), C.accentSurface, C.onAccent, 11)
+    local importCodeBtn = button(codeBtnRow, "Import Code", UDim2.fromOffset(0, 0), UDim2.new(0.5, -3, 1, 0), C.raised, C.text, 11)
+    stroke(importCodeBtn, C.border, 1, 0.2)
+    addButtonFeedback(copyCodeBtn)
+    addButtonFeedback(importCodeBtn)
+    addConnection(copyCodeBtn.Activated, function()
+        local payload = buildConfigPayload()
+        if type(payload.webhook) == "table" then payload.webhook.WebhookUrl = "" end
+        local okE, encoded = pcall(function() return "BBP1:" .. HttpService:JSONEncode(payload) end)
+        if okE and encoded then
+            cfgCodeBox.Text = encoded
+            if type(setclipboard) == "function" then pcall(setclipboard, encoded) end
+            showMessage("Config Code copied! (" .. tostring(#encoded) .. " chars)")
+        end
+    end)
+    addConnection(importCodeBtn.Activated, function()
+        local raw = tostring(cfgCodeBox.Text or ""):match("^%s*(.-)%s*$")
+        if raw:sub(1, 5) == "BBP1:" then raw = raw:sub(6) end
+        local okD, dec = pcall(function() return HttpService:JSONDecode(raw) end)
+        if not okD or type(dec) ~= "table" then
+            showMessage("Invalid Config Code")
+            return
+        end
+        S._lastBackupPayload = buildConfigPayload()
+        applyLoadedPayload(dec)
+        if type(UI.applyTheme) == "function" then UI.applyTheme(metaCfg.Theme or "Purple") end
+        repaintAll()
+        onConfigCommit()
+        showMessage("Config Code imported!")
+    end)
+
+    local restoreBtn = button(ctrlGrp, "Restore Previous Config", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 32), C.raised, C.muted, 11)
+    stroke(restoreBtn, C.border, 1, 0.25)
+    addButtonFeedback(restoreBtn)
+    addConnection(restoreBtn.Activated, function()
+        if type(S._lastBackupPayload) ~= "table" then
+            showMessage("No previous backup yet")
+            return
+        end
+        applyLoadedPayload(S._lastBackupPayload)
+        if type(UI.applyTheme) == "function" then UI.applyTheme(metaCfg.Theme or "Purple") end
+        repaintAll()
+        onConfigCommit()
+        showMessage("Restored previous config!")
+    end)
+
+    local unloadBtn = button(ctrlGrp, "Unload Script", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 36), C.raised, C.red, 12)
     unloadBtn.Name = "UnloadScript"
     stroke(unloadBtn, C.red, 1, 0.5)
     addButtonFeedback(unloadBtn)
@@ -8466,28 +8703,105 @@ for i, btn in ipairs(tabButtons) do
     addConnection(btn.Activated, function() selectTab(i) end)
 end
 
+UI.applyTheme = function(themeName)
+    local key = THEME_PRESETS[tostring(themeName or "")] and tostring(themeName) or "Purple"
+    local preset = syncThemePaletteOnly(key)
+    local seq = ColorSequence.new(preset.gradA, preset.gradB)
+
+    for _, entry in ipairs(themeRegistry.gradients) do
+        if entry.grad and entry.grad.Parent then
+            entry.grad.Color = seq
+            local lbl = entry.obj and entry.obj:FindFirstChild("XtBtnLabel")
+            if lbl and entry.grad.Enabled then
+                lbl.TextColor3 = preset.onAccent
+            end
+        end
+    end
+    for _, badge in ipairs(themeRegistry.groupIcons) do
+        if badge and badge.Parent then
+            for _, d in ipairs(badge:GetDescendants()) do
+                if d:IsA("Frame") and d.BackgroundTransparency < 1 then d.BackgroundColor3 = preset.pink
+                elseif d:IsA("UIStroke") then d.Color = preset.pink end
+            end
+        end
+    end
+    for _, vLbl in ipairs(themeRegistry.sliderValues) do
+        if vLbl and vLbl.Parent then vLbl.TextColor3 = preset.focus end
+    end
+    for _, sw in ipairs(themeRegistry.switches) do
+        if sw.dot and sw.dot.Parent and sw.isOn() then
+            sw.dot.BackgroundColor3 = preset.thumbOn
+        end
+    end
+    for _, cb in ipairs(themeRegistry.countBadges) do
+        if cb.bg and cb.bg.Parent then cb.bg.BackgroundColor3 = preset.countBg end
+        if cb.lbl and cb.lbl.Parent then cb.lbl.TextColor3 = preset.focus end
+    end
+    for _, tb in ipairs(themeRegistry.themeButtons) do
+        local active = (tb.key == key)
+        if tb.btn and tb.btn.Parent then
+            tb.btn.BackgroundColor3 = active and preset.accentSurface or C.raised
+        end
+        if tb.stroke and tb.stroke.Parent then
+            tb.stroke.Color = active and preset.pink or C.border
+            tb.stroke.Transparency = active and 0 or 0.25
+        end
+    end
+    if tabIndicator and tabIndicator.Parent then
+        tabIndicator.BackgroundColor3 = preset.pink
+    end
+    if tabButtons[S.currentTab] then
+        tabButtons[S.currentTab].BackgroundColor3 = preset.accentSurface
+    end
+    if tabBadgeRefs[S.currentTab] then
+        for _, d in ipairs(tabBadgeRefs[S.currentTab]:GetDescendants()) do
+            if d:IsA("Frame") and d.BackgroundTransparency < 1 then d.BackgroundColor3 = preset.pink
+            elseif d:IsA("UIStroke") then d.Color = preset.pink end
+        end
+    end
+    if UI.verPill and UI.verPill.Parent then UI.verPill.BackgroundColor3 = preset.accentSurface end
+    if UI.verPillLabel and UI.verPillLabel.Parent then UI.verPillLabel.TextColor3 = preset.focus end
+    if UI.yenLabel and UI.yenLabel.Parent then UI.yenLabel.TextColor3 = preset.focus end
+    if UI.footerGlowGrad and UI.footerGlowGrad.Parent then
+        UI.footerGlowGrad.Color = ColorSequence.new({
+            ColorSequenceKeypoint.new(0, preset.gradA),
+            ColorSequenceKeypoint.new(0.6, preset.gradB),
+            ColorSequenceKeypoint.new(1, preset.focus),
+        })
+    end
+    if UI.pill and UI.pill.Parent then
+        local ps = UI.pill:FindFirstChildOfClass("UIStroke")
+        if ps then ps.Color = preset.pink end
+    end
+end
+
+local function openQuickSearch()
+    if not UI.searchButton then return end
+    local jumpItems = {}
+    for i, title in ipairs(tabTitles) do
+        table.insert(jumpItems, { value = i, label = title, meta = i <= 3 and "FARM" or (i <= 7 and "PLAY" or (i == 8 and "UPGRADE" or "SYSTEM")) })
+    end
+    openDropdown({
+        anchor = UI.searchButton,
+        items = jumpItems,
+        selectedValue = S.currentTab,
+        searchable = true,
+        searchPlaceholder = "Jump to tab…",
+        minWidth = 220,
+        onSelect = function(opt)
+            if opt and tonumber(opt.value) then
+                selectTab(tonumber(opt.value))
+            end
+        end,
+    })
+end
+
 if UI.searchButton then
     addButtonFeedback(UI.searchButton)
-    addConnection(UI.searchButton.Activated, function()
-        local jumpItems = {}
-        for i, title in ipairs(tabTitles) do
-            table.insert(jumpItems, { value = i, label = title, meta = i <= 3 and "FARM" or (i <= 7 and "PLAY" or (i == 8 and "UPGRADE" or "SYSTEM")) })
-        end
-        openDropdown({
-            anchor = UI.searchButton,
-            items = jumpItems,
-            selectedValue = S.currentTab,
-            searchable = true,
-            searchPlaceholder = "Jump to tab…",
-            minWidth = 220,
-            onSelect = function(opt)
-                if opt and tonumber(opt.value) then
-                    selectTab(tonumber(opt.value))
-                end
-            end,
-        })
-    end)
+    addConnection(UI.searchButton.Activated, openQuickSearch)
 end
+
+pcall(UI.applyTheme, metaCfg.Theme or "Purple")
 
 -- ============================================================================
 -- WINDOW VISIBILITY
@@ -8561,6 +8875,8 @@ end)
 addConnection(UserInputService.InputBegan, function(input)
     if input.KeyCode == Enum.KeyCode.Escape and S.activeDropdown then
         closeDropdown()
+    elseif input.KeyCode == Enum.KeyCode.K and (UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) or UserInputService:IsKeyDown(Enum.KeyCode.RightControl)) and S.visible and not UserInputService:GetFocusedTextBox() then
+        openQuickSearch()
     elseif input.KeyCode == Enum.KeyCode.RightControl and not UserInputService:GetFocusedTextBox() then
         setVisible(not S.visible)
     end

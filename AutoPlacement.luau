@@ -2579,7 +2579,12 @@ function AutoPlace.Step(cfg)
     local terrain = workspace:FindFirstChild("_terrain")
     local ground, hill = getTerrainFolders(core)
     local arena = workspace:FindFirstChild("_arena")
-    local arenaRouteSig = arena and (tostring(arena:GetAttribute("_open_doors") or "") .. "|" .. tostring(#tostring(arena:GetAttribute("_routes") or ""))) or nil
+    local arenaRouteSig = arena and (
+        tostring(arena:GetAttribute("_layout_seed") or "")
+        .. "|" .. tostring(arena:GetAttribute("_open_doors") or "")
+        .. "|" .. tostring(#tostring(arena:GetAttribute("_routes") or ""))
+        .. "|" .. tostring(#tostring(arena:GetAttribute("_cover") or ""))
+    ) or nil
     local arenaRouteChanged = (arena ~= nil) and (state.arenaRouteSig ~= arenaRouteSig)
     local dataFolder = workspace:FindFirstChild("_DATA")
     local gameFinished = dataFolder and dataFolder:FindFirstChild("GameFinished")

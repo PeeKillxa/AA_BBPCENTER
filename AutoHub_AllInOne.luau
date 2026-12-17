@@ -9336,7 +9336,12 @@ function AutoPlace.Step(cfg)
     local terrain = workspace:FindFirstChild("_terrain")
     local ground, hill = getTerrainFolders(core)
     local arena = workspace:FindFirstChild("_arena")
-    local arenaRouteSig = arena and (tostring(arena:GetAttribute("_open_doors") or "") .. "|" .. tostring(#tostring(arena:GetAttribute("_routes") or ""))) or nil
+    local arenaRouteSig = arena and (
+        tostring(arena:GetAttribute("_layout_seed") or "")
+        .. "|" .. tostring(arena:GetAttribute("_open_doors") or "")
+        .. "|" .. tostring(#tostring(arena:GetAttribute("_routes") or ""))
+        .. "|" .. tostring(#tostring(arena:GetAttribute("_cover") or ""))
+    ) or nil
     local arenaRouteChanged = (arena ~= nil) and (state.arenaRouteSig ~= arenaRouteSig)
     local dataFolder = workspace:FindFirstChild("_DATA")
     local gameFinished = dataFolder and dataFolder:FindFirstChild("GameFinished")
@@ -19998,105 +20003,124 @@ local function stepStadiumMatch(cfg, remotes)
         -- B4. Auto Move Units (arena_move_unit) toward active zombie clusters when units are idle/out of range
         if cfg.AutoStadiumMoveUnits and not cfg.DryRun and remotes.ArenaMoveUnit and curWave >= 1 and now >= (state.nextStadiumMoveAt or 0) then
             state.nextStadiumMoveAt = now + 5.0
-            local unitsFolder = workspace:FindFirstChild("_UNITS")
-            local enemies, myDps, allPlayerPositions = {}, {}, {}
-            if unitsFolder then
-                for _, u in ipairs(unitsFolder:GetChildren()) do
-                    local st = u:FindFirstChild("_stats")
-                    local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
-                    local okP, piv = pcall(function() return u:GetPivot().Position end)
-                    if okP and typeof(piv) == "Vector3" then
-                        if not (plr and plr.Value) then
-                            table.insert(enemies, piv)
-                        else
-                            table.insert(allPlayerPositions, { model = u, pos = piv })
-                            if plr.Value == LocalPlayer or tostring(plr.Value) == LocalPlayer.Name then
-                                local idObj = st and st:FindFirstChild("id")
-                                local uid = idObj and tostring(idObj.Value or ""):lower() or ""
-                                local isFarm = uid:find("bulma", 1, true) or uid:find("speedwagon", 1, true) or uid:find("takoda", 1, true)
-                                local rngObj = st and st:FindFirstChild("range")
-                                local rng = (rngObj and rngObj:IsA("ValueBase") and tonumber(rngObj.Value)) or 22
-                                local unitDef = data and data.UnitsData and data.UnitsData[uid] or nil
-                                if not isFarm then
-                                    table.insert(myDps, { model = u, pos = piv, range = rng, def = unitDef })
+            local movesLeft = tonumber(LocalPlayer:GetAttribute("_arena_moves"))
+            if movesLeft ~= nil and movesLeft <= 0 then
+                -- 0 move charges remaining -> skip cleanly
+            else
+                local CollectionService_AE = game:GetService("CollectionService")
+                local arenaMoveCore = data and data.Loader and type(data.Loader.load_core_service) == "function"
+                    and select(2, pcall(data.Loader.load_core_service, nil, "ArenaMoveCore")) or nil
+                local unitsFolder = workspace:FindFirstChild("_UNITS")
+                local enemies, myDps, allPlayerPositions = {}, {}, {}
+                if unitsFolder then
+                    for _, u in ipairs(unitsFolder:GetChildren()) do
+                        local st = u:FindFirstChild("_stats")
+                        local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
+                        local okP, piv = pcall(function() return u:GetPivot().Position end)
+                        if okP and typeof(piv) == "Vector3" then
+                            if not (plr and plr.Value) then
+                                table.insert(enemies, piv)
+                            else
+                                table.insert(allPlayerPositions, { model = u, pos = piv })
+                                if (plr.Value == LocalPlayer or tostring(plr.Value) == LocalPlayer.Name)
+                                    and not u:GetAttribute("_arena_move_queued")
+                                    and u:GetAttribute("_defense_level") == nil
+                                    and not CollectionService_AE:HasTag(u, "minion_units")
+                                    and not CollectionService_AE:HasTag(u, "dying_units") then
+                                    local canMove = true
+                                    if type(arenaMoveCore) == "table" and type(arenaMoveCore.can_move_unit) == "function" then
+                                        local okCM, cmRes = pcall(arenaMoveCore.can_move_unit, u, LocalPlayer)
+                                        if okCM then canMove = (cmRes == true) end
+                                    end
+                                    if canMove then
+                                        local idObj = st and st:FindFirstChild("id")
+                                        local uid = idObj and tostring(idObj.Value or ""):lower() or ""
+                                        local isFarm = uid:find("bulma", 1, true) or uid:find("speedwagon", 1, true) or uid:find("takoda", 1, true)
+                                        local rngObj = st and st:FindFirstChild("range")
+                                        local rng = (rngObj and rngObj:IsA("ValueBase") and tonumber(rngObj.Value)) or 22
+                                        local unitDef = data and data.UnitsData and data.UnitsData[uid] or nil
+                                        if not isFarm then
+                                            table.insert(myDps, { model = u, pos = piv, range = rng, def = unitDef })
+                                        end
+                                    end
                                 end
                             end
                         end
                     end
                 end
-            end
-            local minEn = math.max(1, math.floor(tonumber(cfg.StadiumMoveMinEnemies) or 3))
-            if #enemies >= minEn and #myDps > 0 then
-                local cx, cy, cz = 0, 0, 0
-                for _, ep in ipairs(enemies) do cx += ep.X; cy += ep.Y; cz += ep.Z end
-                local centroid = Vector3.new(cx / #enemies, cy / #enemies, cz / #enemies)
-                local pc = data and data.PlacementCore
-                local utilMod = data and data.Util
-                state.stadiumMoveFailUntil = state.stadiumMoveFailUntil or setmetatable({}, { __mode = "k" })
-                for _, d in ipairs(myDps) do
-                    if (state.stadiumMoveFailUntil[d.model] or 0) > now then continue end
-                    local inRange = false
-                    for _, ep in ipairs(enemies) do
-                        if (Vector3.new(ep.X - d.pos.X, 0, ep.Z - d.pos.Z)).Magnitude <= (d.range + 2) then
-                            inRange = true
-                            break
+                local minEn = math.max(1, math.floor(tonumber(cfg.StadiumMoveMinEnemies) or 3))
+                if #enemies >= minEn and #myDps > 0 then
+                    local cx, cy, cz = 0, 0, 0
+                    for _, ep in ipairs(enemies) do cx += ep.X; cy += ep.Y; cz += ep.Z end
+                    local centroid = Vector3.new(cx / #enemies, cy / #enemies, cz / #enemies)
+                    local pc = data and data.PlacementCore
+                    local utilMod = data and data.Util
+                    state.stadiumMoveFailUntil = state.stadiumMoveFailUntil or setmetatable({}, { __mode = "k" })
+                    for _, d in ipairs(myDps) do
+                        if (state.stadiumMoveFailUntil[d.model] or 0) > now then continue end
+                        local inRange = false
+                        for _, ep in ipairs(enemies) do
+                            if (Vector3.new(ep.X - d.pos.X, 0, ep.Z - d.pos.Z)).Magnitude <= (d.range + 2) then
+                                inRange = true
+                                break
+                            end
                         end
-                    end
-                    if not inRange then
-                        local dir = Vector3.new(centroid.X - d.pos.X, 0, centroid.Z - d.pos.Z)
-                        if dir.Magnitude > 8 then
-                            local baseTarget = centroid - dir.Unit * math.min(10, d.range * 0.55)
-                            local offsets = {
-                                Vector3.zero,
-                                Vector3.new(3, 0, 0), Vector3.new(-3, 0, 0), Vector3.new(0, 0, 3), Vector3.new(0, 0, -3),
-                                Vector3.new(5, 0, 5), Vector3.new(-5, 0, 5), Vector3.new(5, 0, -5), Vector3.new(-5, 0, -5),
-                            }
-                            local chosenCF = nil
-                            for _, off in ipairs(offsets) do
-                                local candPos = baseTarget + off
-                                local hit = (pc and type(pc.raycast) == "function")
-                                    and select(2, pcall(pc.raycast, Vector3.new(candPos.X, d.pos.Y + 40, candPos.Z), Vector3.new(0, -100, 0))) or nil
-                                if hit and hit.Instance then
-                                    local gp = Vector3.new(candPos.X, hit.Position.Y, candPos.Z)
-                                    local okHit = true
-                                    if d.def and pc and type(pc.is_valid_raycast_hit) == "function" then
-                                        local okV, vRes = pcall(pc.is_valid_raycast_hit, hit.Instance, d.def)
-                                        if okV and vRes == false then okHit = false end
-                                    end
-                                    if okHit and pc and type(pc.arena_spot_ok) == "function" then
-                                        local okA, aRes = pcall(pc.arena_spot_ok, gp)
-                                        if okA and aRes == false then okHit = false end
-                                    end
-                                    if okHit then
-                                        local clear = true
-                                        for _, op in ipairs(allPlayerPositions) do
-                                            if op.model ~= d.model and math.abs(op.pos.Y - gp.Y) < 4.5 then
-                                                local dx, dz = op.pos.X - gp.X, op.pos.Z - gp.Z
-                                                if (dx * dx + dz * dz) < (2.5 * 2.5) then
-                                                    clear = false
-                                                    break
+                        if not inRange then
+                            local dir = Vector3.new(centroid.X - d.pos.X, 0, centroid.Z - d.pos.Z)
+                            if dir.Magnitude > 8 then
+                                local baseTarget = centroid - dir.Unit * math.min(10, d.range * 0.55)
+                                local offsets = {
+                                    Vector3.zero,
+                                    Vector3.new(3, 0, 0), Vector3.new(-3, 0, 0), Vector3.new(0, 0, 3), Vector3.new(0, 0, -3),
+                                    Vector3.new(5, 0, 5), Vector3.new(-5, 0, 5), Vector3.new(5, 0, -5), Vector3.new(-5, 0, -5),
+                                }
+                                local chosenCF = nil
+                                for _, off in ipairs(offsets) do
+                                    local candPos = baseTarget + off
+                                    local hit = (pc and type(pc.raycast) == "function")
+                                        and select(2, pcall(pc.raycast, Vector3.new(candPos.X, d.pos.Y + 40, candPos.Z), Vector3.new(0, -100, 0))) or nil
+                                    if hit and hit.Instance then
+                                        local gp = Vector3.new(candPos.X, hit.Position.Y, candPos.Z)
+                                        local okHit = true
+                                        if d.def and pc and type(pc.is_valid_raycast_hit) == "function" then
+                                            local okV, vRes = pcall(pc.is_valid_raycast_hit, hit.Instance, d.def)
+                                            if okV and vRes == false then okHit = false end
+                                        end
+                                        if okHit and pc and type(pc.arena_spot_ok) == "function" then
+                                            local okA, aRes = pcall(pc.arena_spot_ok, gp)
+                                            if okA and aRes == false then okHit = false end
+                                        end
+                                        if okHit then
+                                            local clear = true
+                                            for _, op in ipairs(allPlayerPositions) do
+                                                if op.model ~= d.model and math.abs(op.pos.Y - gp.Y) < 4.5 then
+                                                    local dx, dz = op.pos.X - gp.X, op.pos.Z - gp.Z
+                                                    if (dx * dx + dz * dz) < (2.5 * 2.5) then
+                                                        clear = false
+                                                        break
+                                                    end
                                                 end
                                             end
-                                        end
-                                        if clear then
-                                            local lookDir = Vector3.new(centroid.X - gp.X, 0, centroid.Z - gp.Z)
-                                            lookDir = lookDir.Magnitude > 0.05 and lookDir.Unit or Vector3.new(0, 0, -1)
-                                            chosenCF = (utilMod and type(utilMod.CFramePLV) == "function")
-                                                and utilMod.CFramePLV(gp, lookDir)
-                                                or CFrame.lookAt(gp, gp + lookDir)
-                                            break
+                                            if clear then
+                                                local lookDir = Vector3.new(centroid.X - gp.X, 0, centroid.Z - gp.Z)
+                                                lookDir = lookDir.Magnitude > 0.05 and lookDir.Unit or Vector3.new(0, 0, -1)
+                                                chosenCF = (utilMod and type(utilMod.CFramePLV) == "function")
+                                                    and utilMod.CFramePLV(gp, lookDir)
+                                                    or CFrame.lookAt(gp, gp + lookDir)
+                                                break
+                                            end
                                         end
                                     end
                                 end
-                            end
-                            if chosenCF then
-                                local okM, resM = invokeRemote(remotes.ArenaMoveUnit, d.model, chosenCF)
-                                if okM and resM ~= false and resM ~= nil then
-                                    state.stadiumStatus = "Moved Unit -> Zombies (" .. tostring(#enemies) .. ")"
-                                    break
-                                else
-                                    -- Out of moves (0/5) or rejected -> back off this unit for 20s so we never spam errors!
-                                    state.stadiumMoveFailUntil[d.model] = now + 20.0
+                                if chosenCF then
+                                    local okM, resM = invokeRemote(remotes.ArenaMoveUnit, d.model, chosenCF)
+                                    if okM and resM ~= false and resM ~= nil then
+                                        state.stadiumStatus = "Moved Unit -> Zombies (" .. tostring(#enemies) .. ")"
+                                        break
+                                    else
+                                        -- Out of moves (0/5) or rejected -> back off this unit for 20s so we never spam errors!
+                                        state.stadiumMoveFailUntil[d.model] = now + 20.0
+                                    end
                                 end
                             end
                         end

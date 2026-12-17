@@ -9464,7 +9464,7 @@ local WEB_CONTROL_URL = tostring(
     ENV._AP_WEB_CONTROL_URL
         or "https://exclude-seeing-terminology-canal.trycloudflare.com/api/remote"
 )
-local WEB_POLL_INTERVAL = 4
+local WEB_POLL_INTERVAL = 8
 
 local function getWebHttpFn()
     if type(request) == "function" then return request end
@@ -9583,6 +9583,9 @@ local function runWebQuickAction(actionName)
     elseif actionName == "rejoin_lobby" then
         showMessage("Web: teleporting to Lobby")
         pcall(function()
+            if type(ENV._AP_PREPARE_TELEPORT) == "function" then
+                ENV._AP_PREPARE_TELEPORT(15)
+            end
             game:GetService("TeleportService"):Teleport(8304191830, LocalPlayer)
         end)
     elseif actionName == "save_config" then
@@ -9610,6 +9613,9 @@ local pendingWebAckIds = {}
 local function sendWebHeartbeat()
     local httpFn = getWebHttpFn()
     if not httpFn or S.disposed then return false end
+    if ENV._AP_TELEPORTING or os.clock() < (tonumber(ENV._AP_HTTP_PAUSE_UNTIL) or 0) then
+        return false
+    end
 
     local inLobby = AutoMain and type(AutoMain.IsLobby) == "function" and AutoMain.IsLobby() or (game.PlaceId == 8304191830)
     local payload = {
@@ -9639,6 +9645,7 @@ local function sendWebHeartbeat()
         ack_ids = pendingWebAckIds,
     }
 
+    ENV._AP_HTTP_INFLIGHT = (tonumber(ENV._AP_HTTP_INFLIGHT) or 0) + 1
     local okReq, res = pcall(function()
         return httpFn({
             Url = WEB_CONTROL_URL,
@@ -9647,6 +9654,7 @@ local function sendWebHeartbeat()
             Body = HttpService:JSONEncode(payload),
         })
     end)
+    ENV._AP_HTTP_INFLIGHT = math.max(0, (tonumber(ENV._AP_HTTP_INFLIGHT) or 1) - 1)
     if not okReq or type(res) ~= "table" then
         return false
     end

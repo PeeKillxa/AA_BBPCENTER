@@ -564,10 +564,29 @@ end
 local DEFAULT_HUB_URL = "https://raw.githubusercontent.com/PeeKillxa/AA_BBPCENTER/main/AutoHub_AllInOne.luau"
 local CDN_HUB_URL     = "https://cdn.jsdelivr.net/gh/PeeKillxa/AA_BBPCENTER@main/AutoHub_AllInOne.luau"
 
+ENV._AP_HUB_BOOTING = true
+ENV._AP_TELEPORTING = false
+ENV._AP_HTTP_PAUSE_UNTIL = 0
+ENV._AP_HTTP_INFLIGHT = tonumber(ENV._AP_HTTP_INFLIGHT) or 0
+
+-- Teleport-safe HTTP gate: pauses all outbound request()/HttpGet() calls and drains in-flight
+-- worker threads BEFORE a server teleport tears down the old lua_State (prevents executor UAF crashes).
+ENV._AP_PREPARE_TELEPORT = function(pauseSecs)
+    local dur = tonumber(pauseSecs) or 15
+    local target = os.clock() + dur
+    if (tonumber(ENV._AP_HTTP_PAUSE_UNTIL) or 0) < target then
+        ENV._AP_HTTP_PAUSE_UNTIL = target
+    end
+    local deadline = os.clock() + 3.0
+    while (tonumber(ENV._AP_HTTP_INFLIGHT) or 0) > 0 and os.clock() < deadline do
+        task.wait(0.05)
+    end
+end
+
 local function buildReloadSnippet()
     if type(ENV._AP_HUB_URL) == "string" and ENV._AP_HUB_URL ~= "" then
         return string.format(
-            "getgenv()._AP_HUB_URL = %q; task.delay(1.5, function() loadstring(game:HttpGet(%q))() end)",
+            "getgenv()._AP_HUB_URL = %q; task.delay(3.5, function() local g = getgenv and getgenv() or _G; if g._AP_HUB_BOOTING or g._AP_UI_CLEANUP or g._APL_UI_CLEANUP then return end; loadstring(game:HttpGet(%q))() end)",
             ENV._AP_HUB_URL, ENV._AP_HUB_URL
         )
     end
@@ -580,14 +599,14 @@ local function buildReloadSnippet()
         }) do
             if isfile(path) then
                 return string.format(
-                    "task.delay(1.5, function() if isfile and isfile(%q) then loadstring(readfile(%q))() end end)",
+                    "task.delay(3.5, function() local g = getgenv and getgenv() or _G; if g._AP_HUB_BOOTING or g._AP_UI_CLEANUP or g._APL_UI_CLEANUP then return end; if isfile and isfile(%q) then loadstring(readfile(%q))() end end)",
                     path, path
                 )
             end
         end
     end
     return string.format(
-        "task.delay(1.5, function() local ok, b = pcall(game.HttpGet, game, %q); if not ok or type(b) ~= 'string' or #b < 100 then b = game:HttpGet(%q) end; loadstring(b)() end)",
+        "task.delay(3.5, function() local g = getgenv and getgenv() or _G; if g._AP_HUB_BOOTING or g._AP_UI_CLEANUP or g._APL_UI_CLEANUP then return end; local ok, b = pcall(game.HttpGet, game, %q); if not ok or type(b) ~= 'string' or #b < 100 then b = game:HttpGet(%q) end; loadstring(b)() end)",
         DEFAULT_HUB_URL, CDN_HUB_URL
     )
 end
@@ -613,11 +632,21 @@ end
 
 if not ENV._AP_TELEPORT_HOOKED then
     ENV._AP_TELEPORT_HOOKED = true
+    local lastQueuedAt = 0
     LocalPlayer.OnTeleport:Connect(function(teleportState)
         if teleportState == Enum.TeleportState.Started or teleportState == Enum.TeleportState.InProgress then
-            if isTeleportAutoloadEnabled() then
+            ENV._AP_TELEPORTING = true
+            local pUntil = os.clock() + 20
+            if (tonumber(ENV._AP_HTTP_PAUSE_UNTIL) or 0) < pUntil then
+                ENV._AP_HTTP_PAUSE_UNTIL = pUntil
+            end
+            if isTeleportAutoloadEnabled() and (os.clock() - lastQueuedAt) >= 4.0 then
+                lastQueuedAt = os.clock()
                 queueReloadNow()
             end
+        elseif teleportState == Enum.TeleportState.Failed then
+            ENV._AP_TELEPORTING = false
+            ENV._AP_HTTP_PAUSE_UNTIL = 0
         end
     end)
 end
@@ -6745,6 +6774,7 @@ showToast("BBP Center APL Hub loaded!")
         bootSetProgress(0.92, "Launching BBP APL UI (2/2)...")
         assert(loadstring(SRC_APL_UI, "@APL_UI.luau"))(LOGO_BASE64)
     end, debug.traceback)
+    ENV._AP_HUB_BOOTING = false
     if okBoot then
         bootSetStep(4, "done", "2/2 Loaded")
         bootFinish(true, "Anime Pixel Legends ready!")
@@ -10423,8 +10453,23 @@ local function isRateLimitText(v)
         or low:find("rate limit", 1, true) ~= nil
 end
 
+local TELEPORT_TRIGGER_REMOTES = {
+    teleport_back_to_lobby = true,
+    request_start_game = true,
+    start_lobby = true,
+    request_matchmaking = true,
+    open_portal_level_new = true,
+    use_portal = true,
+    set_game_finished_vote = true,
+    arena_lobby_enter = true,
+    arena_lobby_leave = true,
+}
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    if TELEPORT_TRIGGER_REMOTES[remote.Name] and type(ENV._AP_PREPARE_TELEPORT) == "function" then
+        pcall(ENV._AP_PREPARE_TELEPORT, 15)
+    end
     local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
     if inLobby then
         local now = os.clock()
@@ -12483,6 +12528,9 @@ local function returnToLobby(cfg, remotes, label)
     local ok = act(cfg, label or "Return Lobby", remotes.BackToLobby)
     if not cfg.DryRun and not ok then
         pcall(function()
+            if type(ENV._AP_PREPARE_TELEPORT) == "function" then
+                ENV._AP_PREPARE_TELEPORT(15)
+            end
             TeleportService:Teleport(LOBBY_PLACE_ID, LocalPlayer)
         end)
     end
@@ -15674,18 +15722,23 @@ local function postPayload(url, payload)
     if not reqFn then
         return false, "Executor HTTP request() unavailable"
     end
+    if type(ENV) == "table" and ENV._AP_TELEPORTING then
+        return false, "Skipped during teleport", false
+    end
     local okJson, body = pcall(function()
         return HttpService:JSONEncode(payload)
     end)
     if not okJson then
         return false, "JSON encode err: " .. tostring(body)
     end
+    if type(ENV) == "table" then ENV._AP_HTTP_INFLIGHT = (tonumber(ENV._AP_HTTP_INFLIGHT) or 0) + 1 end
     local ok, res = pcall(reqFn, {
         Url = url:match("^%s*(.-)%s*$"),
         Method = "POST",
         Headers = { ["Content-Type"] = "application/json" },
         Body = body,
     })
+    if type(ENV) == "table" then ENV._AP_HTTP_INFLIGHT = math.max(0, (tonumber(ENV._AP_HTTP_INFLIGHT) or 1) - 1) end
     if not ok then
         return false, tostring(res), false
     end
@@ -16453,15 +16506,18 @@ function AutoWebhook.NotifyDailyQuestsComplete(summaryText)
             timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
         } },
     }
+    if type(ENV) == "table" and ENV._AP_TELEPORTING then return false end
     pcall(function()
         local reqFn = (type(syn) == "table" and syn.request) or request or http_request or (type(http) == "table" and http.request)
         if type(reqFn) == "function" then
-            reqFn({
+            if type(ENV) == "table" then ENV._AP_HTTP_INFLIGHT = (tonumber(ENV._AP_HTTP_INFLIGHT) or 0) + 1 end
+            pcall(reqFn, {
                 Url = url,
                 Method = "POST",
                 Headers = { ["Content-Type"] = "application/json" },
                 Body = HttpService:JSONEncode(payload),
             })
+            if type(ENV) == "table" then ENV._AP_HTTP_INFLIGHT = math.max(0, (tonumber(ENV._AP_HTTP_INFLIGHT) or 1) - 1) end
         end
     end)
     return true
@@ -18041,8 +18097,31 @@ local function isRateLimitText(v)
         or low:find("rate limit", 1, true) ~= nil
 end
 
+local TELEPORT_TRIGGER_REMOTES = {
+    arena_lobby_enter = true,
+    arena_lobby_switch = true,
+    arena_lobby_leave = true,
+    open_arena_portal = true,
+    open_magician_rematch = true,
+    teleport_back_to_lobby = true,
+    request_start_game = true,
+    start_lobby = true,
+    request_matchmaking = true,
+    request_start_infinite_tower_from_game = true,
+    open_infinite_tower_portal = true,
+    open_portal_level_new = true,
+    use_portal = true,
+    dungeon_start = true,
+    dungeon_enter_room = true,
+    dungeon_quit = true,
+    set_game_finished_vote = true,
+}
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    if TELEPORT_TRIGGER_REMOTES[remote.Name] and type(ENV._AP_PREPARE_TELEPORT) == "function" then
+        pcall(ENV._AP_PREPARE_TELEPORT, 15)
+    end
     local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
     if inLobby then
         local now = os.clock()
@@ -30812,7 +30891,7 @@ local WEB_CONTROL_URL = tostring(
     ENV._AP_WEB_CONTROL_URL
         or "https://exclude-seeing-terminology-canal.trycloudflare.com/api/remote"
 )
-local WEB_POLL_INTERVAL = 4
+local WEB_POLL_INTERVAL = 8
 
 local function getWebHttpFn()
     if type(request) == "function" then return request end
@@ -30931,6 +31010,9 @@ local function runWebQuickAction(actionName)
     elseif actionName == "rejoin_lobby" then
         showMessage("Web: teleporting to Lobby")
         pcall(function()
+            if type(ENV._AP_PREPARE_TELEPORT) == "function" then
+                ENV._AP_PREPARE_TELEPORT(15)
+            end
             game:GetService("TeleportService"):Teleport(8304191830, LocalPlayer)
         end)
     elseif actionName == "save_config" then
@@ -30958,6 +31040,9 @@ local pendingWebAckIds = {}
 local function sendWebHeartbeat()
     local httpFn = getWebHttpFn()
     if not httpFn or S.disposed then return false end
+    if ENV._AP_TELEPORTING or os.clock() < (tonumber(ENV._AP_HTTP_PAUSE_UNTIL) or 0) then
+        return false
+    end
 
     local inLobby = AutoMain and type(AutoMain.IsLobby) == "function" and AutoMain.IsLobby() or (game.PlaceId == 8304191830)
     local payload = {
@@ -30987,6 +31072,7 @@ local function sendWebHeartbeat()
         ack_ids = pendingWebAckIds,
     }
 
+    ENV._AP_HTTP_INFLIGHT = (tonumber(ENV._AP_HTTP_INFLIGHT) or 0) + 1
     local okReq, res = pcall(function()
         return httpFn({
             Url = WEB_CONTROL_URL,
@@ -30995,6 +31081,7 @@ local function sendWebHeartbeat()
             Body = HttpService:JSONEncode(payload),
         })
     end)
+    ENV._AP_HTTP_INFLIGHT = math.max(0, (tonumber(ENV._AP_HTTP_INFLIGHT) or 1) - 1)
     if not okReq or type(res) ~= "table" then
         return false
     end
@@ -31164,6 +31251,7 @@ end
         bootSetProgress(0.95, "Launching BBP Center UI (8/8)...")
         assert(loadstring(SRC_UI, "@AutoPlacement_UI.luau"))(LOGO_BASE64)
     end, debug.traceback)
+    ENV._AP_HUB_BOOTING = false
     if okBoot then
         bootSetStep(4, "done", "8/8 Loaded")
         bootFinish(true, "Anime Adventures ready!")

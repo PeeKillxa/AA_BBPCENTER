@@ -243,8 +243,23 @@ local function isRateLimitText(v)
         or low:find("rate limit", 1, true) ~= nil
 end
 
+local TELEPORT_TRIGGER_REMOTES = {
+    teleport_back_to_lobby = true,
+    request_start_game = true,
+    start_lobby = true,
+    request_matchmaking = true,
+    open_portal_level_new = true,
+    use_portal = true,
+    set_game_finished_vote = true,
+    arena_lobby_enter = true,
+    arena_lobby_leave = true,
+}
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    if TELEPORT_TRIGGER_REMOTES[remote.Name] and type(ENV._AP_PREPARE_TELEPORT) == "function" then
+        pcall(ENV._AP_PREPARE_TELEPORT, 15)
+    end
     local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
     if inLobby then
         local now = os.clock()
@@ -2303,6 +2318,9 @@ local function returnToLobby(cfg, remotes, label)
     local ok = act(cfg, label or "Return Lobby", remotes.BackToLobby)
     if not cfg.DryRun and not ok then
         pcall(function()
+            if type(ENV._AP_PREPARE_TELEPORT) == "function" then
+                ENV._AP_PREPARE_TELEPORT(15)
+            end
             TeleportService:Teleport(LOBBY_PLACE_ID, LocalPlayer)
         end)
     end

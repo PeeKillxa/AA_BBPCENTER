@@ -212,8 +212,31 @@ local function isRateLimitText(v)
         or low:find("rate limit", 1, true) ~= nil
 end
 
+local TELEPORT_TRIGGER_REMOTES = {
+    arena_lobby_enter = true,
+    arena_lobby_switch = true,
+    arena_lobby_leave = true,
+    open_arena_portal = true,
+    open_magician_rematch = true,
+    teleport_back_to_lobby = true,
+    request_start_game = true,
+    start_lobby = true,
+    request_matchmaking = true,
+    request_start_infinite_tower_from_game = true,
+    open_infinite_tower_portal = true,
+    open_portal_level_new = true,
+    use_portal = true,
+    dungeon_start = true,
+    dungeon_enter_room = true,
+    dungeon_quit = true,
+    set_game_finished_vote = true,
+}
+
 local function invokeRemote(remote, ...)
     if not remote then return false, "remote_missing" end
+    if TELEPORT_TRIGGER_REMOTES[remote.Name] and type(ENV._AP_PREPARE_TELEPORT) == "function" then
+        pcall(ENV._AP_PREPARE_TELEPORT, 15)
+    end
     local inLobby = (game.PlaceId == LOBBY_PLACE_ID) or (workspace:FindFirstChild("_BASES") == nil)
     if inLobby then
         local now = os.clock()

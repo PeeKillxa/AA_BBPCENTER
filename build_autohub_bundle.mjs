@@ -594,10 +594,29 @@ end
 local DEFAULT_HUB_URL = "https://raw.githubusercontent.com/PeeKillxa/AA_BBPCENTER/main/AutoHub_AllInOne.luau"
 local CDN_HUB_URL     = "https://cdn.jsdelivr.net/gh/PeeKillxa/AA_BBPCENTER@main/AutoHub_AllInOne.luau"
 
+ENV._AP_HUB_BOOTING = true
+ENV._AP_TELEPORTING = false
+ENV._AP_HTTP_PAUSE_UNTIL = 0
+ENV._AP_HTTP_INFLIGHT = tonumber(ENV._AP_HTTP_INFLIGHT) or 0
+
+-- Teleport-safe HTTP gate: pauses all outbound request()/HttpGet() calls and drains in-flight
+-- worker threads BEFORE a server teleport tears down the old lua_State (prevents executor UAF crashes).
+ENV._AP_PREPARE_TELEPORT = function(pauseSecs)
+    local dur = tonumber(pauseSecs) or 15
+    local target = os.clock() + dur
+    if (tonumber(ENV._AP_HTTP_PAUSE_UNTIL) or 0) < target then
+        ENV._AP_HTTP_PAUSE_UNTIL = target
+    end
+    local deadline = os.clock() + 3.0
+    while (tonumber(ENV._AP_HTTP_INFLIGHT) or 0) > 0 and os.clock() < deadline do
+        task.wait(0.05)
+    end
+end
+
 local function buildReloadSnippet()
     if type(ENV._AP_HUB_URL) == "string" and ENV._AP_HUB_URL ~= "" then
         return string.format(
-            "getgenv()._AP_HUB_URL = %q; task.delay(1.5, function() loadstring(game:HttpGet(%q))() end)",
+            "getgenv()._AP_HUB_URL = %q; task.delay(3.5, function() local g = getgenv and getgenv() or _G; if g._AP_HUB_BOOTING or g._AP_UI_CLEANUP or g._APL_UI_CLEANUP then return end; loadstring(game:HttpGet(%q))() end)",
             ENV._AP_HUB_URL, ENV._AP_HUB_URL
         )
     end
@@ -610,14 +629,14 @@ local function buildReloadSnippet()
         }) do
             if isfile(path) then
                 return string.format(
-                    "task.delay(1.5, function() if isfile and isfile(%q) then loadstring(readfile(%q))() end end)",
+                    "task.delay(3.5, function() local g = getgenv and getgenv() or _G; if g._AP_HUB_BOOTING or g._AP_UI_CLEANUP or g._APL_UI_CLEANUP then return end; if isfile and isfile(%q) then loadstring(readfile(%q))() end end)",
                     path, path
                 )
             end
         end
     end
     return string.format(
-        "task.delay(1.5, function() local ok, b = pcall(game.HttpGet, game, %q); if not ok or type(b) ~= 'string' or #b < 100 then b = game:HttpGet(%q) end; loadstring(b)() end)",
+        "task.delay(3.5, function() local g = getgenv and getgenv() or _G; if g._AP_HUB_BOOTING or g._AP_UI_CLEANUP or g._APL_UI_CLEANUP then return end; local ok, b = pcall(game.HttpGet, game, %q); if not ok or type(b) ~= 'string' or #b < 100 then b = game:HttpGet(%q) end; loadstring(b)() end)",
         DEFAULT_HUB_URL, CDN_HUB_URL
     )
 end
@@ -643,11 +662,21 @@ end
 
 if not ENV._AP_TELEPORT_HOOKED then
     ENV._AP_TELEPORT_HOOKED = true
+    local lastQueuedAt = 0
     LocalPlayer.OnTeleport:Connect(function(teleportState)
         if teleportState == Enum.TeleportState.Started or teleportState == Enum.TeleportState.InProgress then
-            if isTeleportAutoloadEnabled() then
+            ENV._AP_TELEPORTING = true
+            local pUntil = os.clock() + 20
+            if (tonumber(ENV._AP_HTTP_PAUSE_UNTIL) or 0) < pUntil then
+                ENV._AP_HTTP_PAUSE_UNTIL = pUntil
+            end
+            if isTeleportAutoloadEnabled() and (os.clock() - lastQueuedAt) >= 4.0 then
+                lastQueuedAt = os.clock()
                 queueReloadNow()
             end
+        elseif teleportState == Enum.TeleportState.Failed then
+            ENV._AP_TELEPORTING = false
+            ENV._AP_HTTP_PAUSE_UNTIL = 0
         end
     end)
 end
@@ -672,6 +701,7 @@ if isAPL then
         bootSetProgress(0.92, "Launching BBP APL UI (2/2)...")
         assert(loadstring(SRC_APL_UI, "@APL_UI.luau"))(LOGO_BASE64)
     end, debug.traceback)
+    ENV._AP_HUB_BOOTING = false
     if okBoot then
         bootSetStep(4, "done", "2/2 Loaded")
         bootFinish(true, "Anime Pixel Legends ready!")
@@ -721,6 +751,7 @@ else
         bootSetProgress(0.95, "Launching BBP Center UI (8/8)...")
         assert(loadstring(SRC_UI, "@AutoPlacement_UI.luau"))(LOGO_BASE64)
     end, debug.traceback)
+    ENV._AP_HUB_BOOTING = false
     if okBoot then
         bootSetStep(4, "done", "8/8 Loaded")
         bootFinish(true, "Anime Adventures ready!")

@@ -1018,18 +1018,23 @@ local function postPayload(url, payload)
     if not reqFn then
         return false, "Executor HTTP request() unavailable"
     end
+    if type(ENV) == "table" and ENV._AP_TELEPORTING then
+        return false, "Skipped during teleport", false
+    end
     local okJson, body = pcall(function()
         return HttpService:JSONEncode(payload)
     end)
     if not okJson then
         return false, "JSON encode err: " .. tostring(body)
     end
+    if type(ENV) == "table" then ENV._AP_HTTP_INFLIGHT = (tonumber(ENV._AP_HTTP_INFLIGHT) or 0) + 1 end
     local ok, res = pcall(reqFn, {
         Url = url:match("^%s*(.-)%s*$"),
         Method = "POST",
         Headers = { ["Content-Type"] = "application/json" },
         Body = body,
     })
+    if type(ENV) == "table" then ENV._AP_HTTP_INFLIGHT = math.max(0, (tonumber(ENV._AP_HTTP_INFLIGHT) or 1) - 1) end
     if not ok then
         return false, tostring(res), false
     end
@@ -1797,15 +1802,18 @@ function AutoWebhook.NotifyDailyQuestsComplete(summaryText)
             timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
         } },
     }
+    if type(ENV) == "table" and ENV._AP_TELEPORTING then return false end
     pcall(function()
         local reqFn = (type(syn) == "table" and syn.request) or request or http_request or (type(http) == "table" and http.request)
         if type(reqFn) == "function" then
-            reqFn({
+            if type(ENV) == "table" then ENV._AP_HTTP_INFLIGHT = (tonumber(ENV._AP_HTTP_INFLIGHT) or 0) + 1 end
+            pcall(reqFn, {
                 Url = url,
                 Method = "POST",
                 Headers = { ["Content-Type"] = "application/json" },
                 Body = HttpService:JSONEncode(payload),
             })
+            if type(ENV) == "table" then ENV._AP_HTTP_INFLIGHT = math.max(0, (tonumber(ENV._AP_HTTP_INFLIGHT) or 1) - 1) end
         end
     end)
     return true

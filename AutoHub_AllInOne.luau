@@ -7613,6 +7613,9 @@ function AutoPlace.ScanMap(cfg)
         list = list,
         groundCount = groundCount,
         hillCount = hillCount,
+        isArena = isArena == true,
+        arenaBase = arenaBase,
+        arenaKeepOut = arenaKeepOut or 9.0,
     }
     if #list == 0 then
         return nil
@@ -7928,6 +7931,23 @@ local function resolveAnchorForUnit(unitEntry, cfg, ss, placed, countByLane)
         end
     end
 
+    -- 3.5 Heaven's Stadium 360-degree Base-Ring Defense Formation!
+    -- In laneless Stadium arenas (4-10 open doors from all directions), every zombie converges on _base_centre.
+    -- Cluster all DPS units tightly around _base_centre (11-24 studs) so EVERY unit covers ALL doors (5x-10x effective DPS!),
+    -- and place bulky Farms (Bulma/Speedwagon) cleanly outside the DPS ring (32-55 studs) so they never steal base slots!
+    if ss.isArena and ss.arenaBase and not forcedLane then
+        return {
+            lane = targetLane,
+            t = 0.92,
+            anchorPt = ss.arenaBase,
+            pointMode = true,
+            lockLane = false,
+            arenaRing = true,
+            arenaKeepOut = ss.arenaKeepOut or 9.0,
+            source = unitEntry and unitEntry.isFarm and "arena_farm_outer" or "arena_base_ring",
+        }
+    end
+
     -- 4. Units On A Lane -> Lane %, or Unit's Custom Path -> Advanced Lanes -> Auto Place Path
     local lanePct = cfg.LanePaths and (cfg.LanePaths[targetLane] or cfg.LanePaths[tostring(targetLane)])
     local targetT
@@ -7967,13 +7987,21 @@ function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane, overrideAnc
     local bestSpot, bestScore = nil, math.huge
     local nowSpot = os.clock()
 
-    local radiiToTry = unitEntry.isFarm
-        and { cfg.SpotMaxWidth, math.huge }
-        or { cfg.AreaRadius, cfg.AreaRadius * 1.75, math.huge }
+    local isArenaRing = resolved.arenaRing == true
+    local radiiToTry
+    if isArenaRing then
+        radiiToTry = unitEntry.isFarm
+            and { 60, math.huge }
+            or { math.max(cfg.AreaRadius or 18, 26), 44, math.huge }
+    else
+        radiiToTry = unitEntry.isFarm
+            and { cfg.SpotMaxWidth, math.huge }
+            or { cfg.AreaRadius, cfg.AreaRadius * 1.75, math.huge }
+    end
 
     for _, searchR in ipairs(radiiToTry) do
         for _, spot in ipairs(ss.list) do
-            local laneOk = (spot.k == targetLane) or (searchR == math.huge and not resolved.lockLane)
+            local laneOk = isArenaRing or (spot.k == targetLane) or (searchR == math.huge and not resolved.lockLane)
             local spotBlocked = (state.badSpots[spot.i] or 0) > nowSpot
             if laneOk and not spotBlocked then
                 local validSurface = isValidHit(core, spot.inst, def, placeAnywhere)
@@ -7989,7 +8017,26 @@ function AutoPlace.PickBestSpot(unitEntry, cfg, placed, countByLane, overrideAnc
 
                     if inRadius then
                         local score
-                        if unitEntry.isFarm then
+                        if isArenaRing then
+                            local keepOut = resolved.arenaKeepOut or 9.0
+                            if unitEntry.isFarm then
+                                -- Place farms cleanly outside the 30-stud DPS base ring (ideal ~36 studs from base)
+                                local propPenalty = (spot.isValidGround == true) and 0 or (spot.isValidHill == true and 400 or 1000)
+                                local innerPenalty = (dAnchor < 30) and ((30 - dAnchor) * 25) or 0
+                                score = propPenalty + innerPenalty + math.abs(dAnchor - 38) * 1.5
+                            else
+                                -- Pack DPS tightly around _base_centre (ideal ~keepOut + 3 = 12-22 studs) so EVERY unit covers ALL 360° doors!
+                                local surfacePenalty = 0
+                                if placeAnywhere and not spot.isValidGround and not spot.isValidHill then
+                                    surfacePenalty += 500
+                                end
+                                if def.hybrid_placement then
+                                    if cfg.HybridPreferHill and spot.surface ~= "hill" then surfacePenalty += 4
+                                    elseif not cfg.HybridPreferHill and spot.surface ~= "ground" then surfacePenalty += 4 end
+                                end
+                                score = dAnchor * 3.0 + math.min(spot.off, 16) * 0.25 + surfacePenalty
+                            end
+                        elseif unitEntry.isFarm then
                             -- Strongly prefer real GroundRaycastParts even when PlaceAnywhere is enabled (avoid unplaceable edge cliffs/props!)
                             local propPenalty = (spot.isValidGround == true) and 0 or (spot.isValidHill == true and 400 or 1000)
                             score = propPenalty + (resolved.pointMode and dAnchor * 0.4 or 0) - spot.off + math.abs(spot.t - targetT) * 2
@@ -8043,10 +8090,14 @@ local function handleMatchVotes(core, cfg)
         end
     end
     if cfg.AutoSkip and core.VoteSkipHordeRF and (now - (state.lastVoteHorde or 0)) >= 2.0 then
-        local hordeGui = pgui:FindFirstChild("_HordeVote")
-        if hordeGui and hordeGui.Enabled then
-            state.lastVoteHorde = now
-            invokeRemote(core.VoteSkipHordeRF)
+        -- In Heaven's Stadium (_arena), let AutoEvents' dedicated AutoStadiumSkipHorde toggle control Horde Skipping
+        -- so turning AutoStadiumSkipHorde OFF actually prevents lethal horde flooding on high floors (F150-200)!
+        if not workspace:FindFirstChild("_arena") then
+            local hordeGui = pgui:FindFirstChild("_HordeVote")
+            if hordeGui and hordeGui.Enabled then
+                state.lastVoteHorde = now
+                invokeRemote(core.VoteSkipHordeRF)
+            end
         end
     end
 end

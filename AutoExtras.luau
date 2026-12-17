@@ -26,7 +26,8 @@ end
 local AutoExtras = {}
 
 local DEFAULT_JOIN_PRIORITY = {
-    "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+    "Farm Reroll", "Daily Challenge", "Daily Quests", "Challenge",
+    "Heaven's Stadium", "Summer Hunt", "Dungeon",
     "Misty Village", "Event Tower", "Raid", "Artifact Stage",
     "Legend Stages", "Portals", "Infinity Mansion", "Relics",
     "Evolve", "Worthiness", "Cursed Womb", "Story",
@@ -35,6 +36,22 @@ local DEFAULT_JOIN_PRIORITY = {
 local DEFAULT_CONFIG = {
     TickRate = 0.6,
     DryRun = false,
+
+    -- Daily Quests Runner
+    AutoDailyQuests = false,
+    DQ_ClaimDone = true,
+    DQ_PlayStory = true,
+    DQ_PlayChallenge = true,
+    DQ_PlayWave = true,
+    DQ_PlaySummon = true,
+    DQ_PlayMultiplayer = false,
+    DQ_PlayKills = false,
+    DQ_Banner = "Legacy",
+
+    -- Farm Rerolls (7-Step Daily Route)
+    AutoFarmRerolls = false,
+    FarmRerollsSacredTreasure = false,
+    FarmRerollsSkipSteps = {}, -- [stepNumber 1..7] = true
 
     -- Progression
     AutoRelics = false,
@@ -188,6 +205,15 @@ local function getRemotes()
         SellUnit = r("sell_unit_ingame"),
         UseActive = r("use_active_attack"),
         BackToLobby = r("teleport_back_to_lobby"),
+        RedeemQuest = r("redeem_quest"),
+        BuyFromBanner = r("buy_from_banner"),
+        BuyGamblerShop = r("buy_madoka_shop_item"),
+        BuyMerchant = r("buy_travelling_merchant_item"),
+        Matchmaking = r("request_matchmaking"),
+        JoinLobby = r("request_join_lobby"),
+        LockLevel = r("request_lock_level"),
+        StartGame = r("request_start_game") or r("start_lobby"),
+        DungeonStart = r("dungeon_start"),
     }
 end
 
@@ -457,6 +483,270 @@ local function playMacroInMatch(cfg, remotes)
     state.status = "Macro Finished (" .. state.stepTotal .. ")"
 end
 
+function AutoExtras.EnsureTeamForMode(modeName)
+    local cfg = state.cfg
+    if not cfg or not cfg.AutoTeamSwap or cfg.DryRun then return false end
+    local teamMap = type(cfg.TeamByMode) == "table" and cfg.TeamByMode or {}
+    local rawSlot = teamMap[tostring(modeName or "")]
+    if not rawSlot or rawSlot == "Keep" or rawSlot == "" then return false end
+    local slotNum = tonumber(tostring(rawSlot):match("%d+"))
+    if not slotNum or slotNum < 1 or slotNum > 6 then return false end
+    if state.lastLoadedTeamSlot == slotNum and (os.clock() - (state.lastLoadedTeamAt or 0)) < 15 then
+        return true
+    end
+    local remotes = getRemotes()
+    if not remotes.LoadTeam then return false end
+    state.status = "Team Swap -> Slot " .. tostring(slotNum) .. " (" .. tostring(modeName) .. ")"
+    local ok = invokeRemote(remotes.LoadTeam, slotNum)
+    if ok then
+        state.lastLoadedTeamSlot = slotNum
+        state.lastLoadedTeamAt = os.clock()
+        task.wait(0.35)
+    end
+    return ok
+end
+
+local function inspectDailyQuests()
+    local sess = getSession()
+    local qh = sess and sess.profile_data and sess.profile_data.quest_handler
+    local qs = type(qh) == "table" and qh.quests or nil
+    if type(qs) ~= "table" then return { allDone = false, pending = {}, claimable = {}, completeQuest = nil } end
+    local pending, claimable = {}, {}
+    local completeQuest = nil
+    for uuid, q in pairs(qs) do
+        if type(q) == "table" and q.quest_type == "daily" then
+            local qi = type(q.quest_info) == "table" and q.quest_info or {}
+            local qc = type(qi.quest_class) == "table" and qi.quest_class or {}
+            local cls = tostring(qc.class or "")
+            local goal = tonumber(qc.amount) or 1
+            local prog = type(q.quest_progress) == "table" and (tonumber(q.quest_progress.amount) or 0) or 0
+            local entry = {
+                uuid = uuid,
+                id = tostring(qi.id or ""),
+                name = tostring(qi.quest_name or cls),
+                class = cls,
+                prog = prog,
+                goal = goal,
+                done = (prog >= goal),
+            }
+            if cls == "daily_complete" or entry.name:lower():find("daily quests complete", 1, true) then
+                completeQuest = entry
+            elseif entry.done then
+                table.insert(claimable, entry)
+            else
+                table.insert(pending, entry)
+            end
+        end
+    end
+    local allDone = (#pending == 0 and #claimable == 0)
+    return { allDone = allDone, pending = pending, claimable = claimable, completeQuest = completeQuest }
+end
+
+local function setExtrasModeReady(modeName, isReady)
+    if type(ENV) == "table" then
+        ENV._AA_MODE_READY = type(ENV._AA_MODE_READY) == "table" and ENV._AA_MODE_READY or {}
+        ENV._AA_MODE_READY[modeName] = (isReady == true)
+    end
+end
+
+local function stepDailyQuests(cfg, remotes)
+    if not cfg.AutoDailyQuests then
+        setExtrasModeReady("Daily Quests", false)
+        return false
+    end
+    local dq = inspectDailyQuests()
+    -- 1. Claim completed daily quests
+    if cfg.DQ_ClaimDone ~= false and not cfg.DryRun and remotes.RedeemQuest then
+        for _, c in ipairs(dq.claimable) do
+            state.status = "DQ Claim: " .. c.name
+            invokeRemote(remotes.RedeemQuest, c.uuid)
+            task.wait(0.4)
+        end
+        if dq.completeQuest and dq.completeQuest.done then
+            invokeRemote(remotes.RedeemQuest, dq.completeQuest.uuid)
+            task.wait(0.4)
+        end
+    end
+
+    if dq.allDone then
+        setExtrasModeReady("Daily Quests", false)
+        state.dqStatus = "All Done!"
+        local aw = type(ENV) == "table" and ENV._AW_ENGINE or nil
+        if type(aw) == "table" and type(aw.NotifyDailyQuestsComplete) == "function" then
+            pcall(aw.NotifyDailyQuestsComplete, "Daily Quests Complete! All daily quests claimed.")
+        end
+        return false
+    end
+
+    -- 2. Execute first playable pending quest
+    for _, q in ipairs(dq.pending) do
+        local cls = q.class:lower()
+        if cls:find("summon", 1, true) and cfg.DQ_PlaySummon ~= false and remotes.BuyFromBanner and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Summon (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            local need = math.max(1, q.goal - q.prog)
+            invokeRemote(remotes.BuyFromBanner, cfg.DQ_Banner or "Legacy", "gems", need >= 10 and 10 or 1)
+            return true
+        elseif cls:find("story", 1, true) and cfg.DQ_PlayStory ~= false and remotes.Matchmaking and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Story (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            AutoExtras.EnsureTeamForMode("Story")
+            invokeRemote(remotes.Matchmaking, "namek_level_1")
+            return true
+        elseif cls:find("challenge", 1, true) and cfg.DQ_PlayChallenge ~= false and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Challenge (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            if remotes.Matchmaking then invokeRemote(remotes.Matchmaking, "__challenge") end
+            return true
+        elseif (cls:find("wave", 1, true) or cls:find("infinite", 1, true)) and cfg.DQ_PlayWave ~= false and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Waves (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            if remotes.Matchmaking then invokeRemote(remotes.Matchmaking, "namek_infinite") end
+            return true
+        elseif cls:find("multiplayer", 1, true) and cfg.DQ_PlayMultiplayer == true and remotes.Matchmaking and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Multiplayer (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            invokeRemote(remotes.Matchmaking, "__challenge")
+            return true
+        elseif cls:find("kill", 1, true) and cfg.DQ_PlayKills == true and remotes.Matchmaking and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Kills (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            invokeRemote(remotes.Matchmaking, "namek_infinite")
+            return true
+        end
+    end
+    setExtrasModeReady("Daily Quests", false)
+    state.dqStatus = "Waiting (" .. tostring(#dq.pending) .. " skipped)"
+    return false
+end
+
+local function stepFarmRerolls(cfg, remotes)
+    if not cfg.AutoFarmRerolls then
+        setExtrasModeReady("Farm Reroll", false)
+        return false
+    end
+    local skip = type(cfg.FarmRerollsSkipSteps) == "table" and cfg.FarmRerollsSkipSteps or {}
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local am = type(ENV) == "table" and ENV._AM_ENGINE or nil
+
+    -- Step 1: Daily Challenge
+    if not skip[1] and not skip["1"] then
+        local dcCleared = (type(ENV) == "table" and ENV._AMAIN_DAILY_CLEARED_DAY == getUtcServerDayKey())
+        if not dcCleared and remotes.Matchmaking and not cfg.DryRun then
+            setExtrasModeReady("Farm Reroll", true)
+            state.frStatus = "1/7 Daily Challenge"
+            state.status = "Farm Reroll: " .. state.frStatus
+            AutoExtras.EnsureTeamForMode("Daily Challenge")
+            invokeRemote(remotes.Matchmaking, "__daily_challenge")
+            return true
+        end
+    end
+
+    -- Step 2: Daily Quests
+    if not skip[2] and not skip["2"] then
+        local dq = inspectDailyQuests()
+        if not dq.allDone then
+            setExtrasModeReady("Farm Reroll", true)
+            state.frStatus = "2/7 Daily Quests"
+            local dqCfg = deepCopy(cfg)
+            dqCfg.AutoDailyQuests = true
+            if stepDailyQuests(dqCfg, remotes) then return true end
+        end
+    end
+
+    -- Step 3: Gambler's Shop (buy Dungeon Keys + Star Remnants with Sacred Treasures)
+    if not skip[3] and not skip["3"] and remotes.BuyGamblerShop and not cfg.DryRun then
+        local wheels = tonumber(norm.shibuya_wheel) or 0
+        if wheels >= 10 and not state.frGamblerDone then
+            state.frGamblerDone = true
+            state.frStatus = "3/7 Gambler's Shop"
+            state.status = "Farm Reroll: " .. state.frStatus
+            invokeRemote(remotes.BuyGamblerShop, "dungeon_key")
+            task.wait(0.4)
+            if wheels >= 55 then invokeRemote(remotes.BuyGamblerShop, "star_remnant_limited_1") end
+            return true
+        end
+    end
+
+    -- Step 4: Traveling Merchant (buy Star Remnants)
+    if not skip[4] and not skip["4"] and remotes.BuyMerchant and not cfg.DryRun and not state.frMerchantDone then
+        local data = loadGameData()
+        local tm = data.TravellingMerchantServiceClient
+        local stock = type(tm) == "table" and tm.shop_items_for_sale or nil
+        if type(stock) == "table" then
+            state.frMerchantDone = true
+            for k, it in pairs(stock) do
+                local id = type(it) == "table" and tostring(it.id or k) or tostring(k)
+                if id:lower():find("star_remnant", 1, true) then
+                    state.frStatus = "4/7 Merchant Remnants"
+                    state.status = "Farm Reroll: " .. state.frStatus
+                    invokeRemote(remotes.BuyMerchant, k)
+                    return true
+                end
+            end
+        end
+    end
+
+    -- Step 5: Dungeon (burn all Dungeon Keys)
+    if not skip[5] and not skip["5"] then
+        local dKeys = tonumber(norm.dungeon_key) or 0
+        local dData = sess and sess.profile_data and sess.profile_data.dungeon_data
+        local dStarted = type(dData) == "table" and (dData._started == true or dData.active == true)
+        if (dKeys > 0 or dStarted) and remotes.DungeonStart and not cfg.DryRun then
+            setExtrasModeReady("Farm Reroll", true)
+            state.frStatus = "5/7 Dungeon (" .. tostring(dKeys) .. " keys)"
+            state.status = "Farm Reroll: " .. state.frStatus
+            AutoExtras.EnsureTeamForMode("Dungeon")
+            if not dStarted then invokeRemote(remotes.DungeonStart) end
+            return true
+        end
+    end
+
+    -- Step 6: Sacred Treasure (Shibuya Infinite) if enabled
+    if cfg.FarmRerollsSacredTreasure and not skip[6] and not skip["6"] and remotes.Matchmaking and not cfg.DryRun then
+        local wheels = tonumber(norm.shibuya_wheel) or 0
+        if wheels < 55 then
+            setExtrasModeReady("Farm Reroll", true)
+            state.frStatus = "6/7 Sacred Treasure (" .. tostring(wheels) .. "/55)"
+            state.status = "Farm Reroll: " .. state.frStatus
+            invokeRemote(remotes.Matchmaking, "shibuya_infinite")
+            return true
+        end
+    end
+
+    -- Step 7: Summer Hunt (Pearls)
+    if not skip[7] and not skip["7"] and remotes.Matchmaking and not cfg.DryRun then
+        setExtrasModeReady("Farm Reroll", true)
+        state.frStatus = "7/7 Summer Hunt"
+        state.status = "Farm Reroll: " .. state.frStatus
+        AutoExtras.EnsureTeamForMode("Summer Hunt")
+        invokeRemote(remotes.Matchmaking, "summer2_event")
+        return true
+    end
+
+    setExtrasModeReady("Farm Reroll", false)
+    state.frStatus = "Route Complete (Resets 07:00)"
+    return false
+end
+
+function AutoExtras.GetDailyQuestStatus()
+    local dq = inspectDailyQuests()
+    return {
+        allDone = dq.allDone,
+        pendingCount = #dq.pending,
+        claimableCount = #dq.claimable,
+        status = state.dqStatus or (dq.allDone and "All Done!" or (#dq.pending .. " left")),
+        farmRerollStatus = state.frStatus or "Off",
+    }
+end
+
 function AutoExtras.Step(userCfg)
     local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
     local remotes = getRemotes()
@@ -465,6 +755,8 @@ function AutoExtras.Step(userCfg)
         local day = getUtcServerDayKey()
         if day ~= state.lastDay then
             state.lastDay = day
+            state.frGamblerDone = false
+            state.frMerchantDone = false
             if not cfg.DryRun then invokeRemote(remotes.BackToLobby) end
             return
         end
@@ -472,6 +764,12 @@ function AutoExtras.Step(userCfg)
 
     if AutoExtras.IsLobby() then
         stepProgressionLobby(cfg, remotes)
+        if os.clock() >= (state.nextDqStepAt or 0) then
+            state.nextDqStepAt = os.clock() + 3.5
+            if not stepFarmRerolls(cfg, remotes) then
+                stepDailyQuests(cfg, remotes)
+            end
+        end
     else
         playMacroInMatch(cfg, remotes)
     end

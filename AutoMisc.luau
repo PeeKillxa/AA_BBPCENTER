@@ -44,6 +44,12 @@ local DEFAULT_CONFIG = {
     AutoClaimBattlepass = false,
     AutoClaimDailyReward = false,
     AutoClaimLevelRewards = false,
+    AutoClaimHolidayCalendar = false,
+
+    -- Gambler's Shop (Sacred Treasure -> Dungeon Key / Star Remnant / Capsule)
+    AutoBuyGamblerShop = false,
+    GamblerShopItems = { dungeon_key = true, star_remnant_limited_1 = true },
+    KeepSacredTreasures = 0,
 
     -- Codes
     CodeInput = "",
@@ -197,8 +203,11 @@ local function getRemotes()
         ClaimBattlepass = r("claim_battlepass_rewards"),
         ClaimDailyReward = r("claim_daily_reward"),
         ClaimLevelRewards = r("claim_player_level_rewards"),
+        ClaimHolidayCalendar = r("claim_christmas_calendar_reward"),
+        GetHolidayCalendar = r("get_christmas_calendar_available_day"),
         RedeemCode = r("redeem_code"),
         BuyGoldShop = r("buy_gold_shop_item"),
+        BuyGamblerShop = r("buy_madoka_shop_item"),
         BuyFromBanner = r("buy_from_banner"),
         SellUnits = r("sell_units"),
         SellSkins = r("sell_skins") or r("sell_unique_items"),
@@ -642,6 +651,13 @@ local function stepQuests(cfg, remotes)
     if cfg.AutoClaimLevelRewards and not cfg.DryRun then
         state.status = "Claim Level Rewards"
         if not questCall(remotes.ClaimLevelRewards) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+            state.nextQuestAt = os.clock() + 8.0
+            return
+        end
+    end
+    if cfg.AutoClaimHolidayCalendar and not cfg.DryRun and remotes.ClaimHolidayCalendar then
+        state.status = "Claim Holiday Calendar"
+        if not questCall(remotes.ClaimHolidayCalendar) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
             state.nextQuestAt = os.clock() + 8.0
             return
         end
@@ -1110,6 +1126,45 @@ local function stepSellSkins(cfg, remotes)
     end
 end
 
+local function stepGamblerShop(cfg, remotes)
+    if not cfg.AutoBuyGamblerShop or cfg.DryRun then return end
+    if not remotes.BuyGamblerShop then return end
+    if os.clock() < (state.nextGamblerAt or 0) then return end
+    state.nextGamblerAt = os.clock() + 8.0
+
+    local data = loadGameData()
+    local sess = getSession()
+    local madoka = data.Loader and type(data.Loader.load_client_service) == "function"
+        and select(2, pcall(data.Loader.load_client_service, nil, "MadokaShopServiceClient")) or nil
+    local items = (type(madoka) == "table" and type(madoka.shop_items_for_sale) == "table") and madoka.shop_items_for_sale or nil
+    if not items then return end
+
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local wheels = tonumber(norm.shibuya_wheel) or 0
+    local keep = math.max(0, math.floor(tonumber(cfg.KeepSacredTreasures) or 0))
+    local wanted = type(cfg.GamblerShopItems) == "table" and cfg.GamblerShopItems or {}
+    local anyWanted = next(wanted) ~= nil
+
+    state.triedGamblerSlot = state.triedGamblerSlot or {}
+    for slotKey, entry in pairs(items) do
+        if type(entry) == "table" and not state.triedGamblerSlot[slotKey] then
+            local id = tostring(entry.id or slotKey)
+            local want = (not anyWanted) or wanted[slotKey] == true or wanted[id] == true
+            local cost = type(entry.item_cost) == "table" and (tonumber(entry.item_cost.amount) or 0) or 0
+            local stock = tonumber(entry.stock) or 1
+            if want and stock > 0 and cost > 0 and (wheels - cost) >= keep then
+                state.status = "Gambler Shop: Buy " .. id
+                local ok = invokeRemote(remotes.BuyGamblerShop, slotKey)
+                state.triedGamblerSlot[slotKey] = true
+                if ok then
+                    state.nextGamblerAt = os.clock() + 1.5
+                    return
+                end
+            end
+        end
+    end
+end
+
 function AutoMisc.Step(userCfg)
     local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
     local remotes = getRemotes()
@@ -1118,6 +1173,7 @@ function AutoMisc.Step(userCfg)
     if AutoMisc.IsLobby() then
         stepQuests(cfg, remotes)
         stepGoldShop(cfg, remotes)
+        stepGamblerShop(cfg, remotes)
         stepSummon(cfg, remotes)
         stepSellUnits(cfg, remotes)
         stepSellSkins(cfg, remotes)
@@ -1125,6 +1181,7 @@ function AutoMisc.Step(userCfg)
         state.lobbyQuestsDone = false
         state.questWaitSince = 0
         state.triedGoldShopSlot = {}
+        state.triedGamblerSlot = {}
         ENV._AMISC_QUESTS_PENDING = false
     end
 end

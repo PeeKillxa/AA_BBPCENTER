@@ -42,6 +42,7 @@ local DEFAULT_CONFIG = {
     SendOnDefeat = true,
     PingOnRareDrop = true,
     SendOnDungeonChest = true,
+    SendOnDailyQuestsComplete = true,
 }
 
 local state = {
@@ -1770,6 +1771,44 @@ function AutoWebhook.Stop()
         pcall(function() state.dropConn:Disconnect() end)
         state.dropConn = nil
     end
+end
+
+function AutoWebhook.NotifyDailyQuestsComplete(summaryText)
+    local cfg = state.cfg or DEFAULT_CONFIG
+    if not cfg.Enabled or cfg.SendOnDailyQuestsComplete == false then return false end
+    local url = tostring(cfg.WebhookUrl or ""):match("^%s*(.-)%s*$")
+    if url == "" then return false end
+    local dayKey = os.date("!%Y-%m-%d")
+    if state.lastDqNotifiedDay == dayKey then return false end
+    state.lastDqNotifiedDay = dayKey
+    local playerName = cfg.HideUsername and "Hidden" or (LocalPlayer and LocalPlayer.Name or "Player")
+    local payload = {
+        username = "BBP Center · Anime Adventures",
+        avatar_url = BBP_LOGO_URL,
+        embeds = { {
+            title = "✅ Daily Quests Complete!",
+            description = tostring(summaryText or "All daily quests have been completed and claimed."),
+            color = 2278750,
+            fields = {
+                { name = "Account", value = playerName, inline = true },
+                { name = "Day (UTC)", value = dayKey, inline = true },
+            },
+            footer = { text = "BBP Center · AA" },
+            timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+        } },
+    }
+    pcall(function()
+        local reqFn = (type(syn) == "table" and syn.request) or request or http_request or (type(http) == "table" and http.request)
+        if type(reqFn) == "function" then
+            reqFn({
+                Url = url,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = HttpService:JSONEncode(payload),
+            })
+        end
+    end)
+    return true
 end
 
 if type(ENV) == "table" then

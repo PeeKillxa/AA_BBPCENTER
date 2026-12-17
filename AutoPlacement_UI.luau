@@ -204,6 +204,11 @@ local function makeDefaultPlaceCfg()
         LeakAheadPct = 0.08,
         LeakAttackers = {},
         SmartFarmUpgrade = false,
+        AutoPlayMode = "Manual",
+        SmartPlayStyle = "Balanced",
+        PlaceFirst = "Script Decides",
+        ActivePreset = "Default",
+        AutoEquipPresetUnits = false,
         AutoUseAbilities = false,
         AntiPunishments = false,
         ShowNextPlacement = false,
@@ -255,6 +260,10 @@ local function makeDefaultMainCfg()
         PortalMinTier = 0,
         PortalMaxTier = 0,
         PortalHighFirst = true,
+        PortalLanes = {},
+        PortalSkipDebuffs = {},
+        PortalDebuffMinTier = 0,
+        PortalPreferBuffs = {},
         AutoJoinOtherPortals = false,
         JoinMinTier = 0,
         JoinMaxTier = 0,
@@ -262,10 +271,23 @@ local function makeDefaultMainCfg()
         AutoDeletePortals = false,
         PortalDeleteMaxTier = 0,
         PortalDeleteFilter = "",
+        PortalDeleteKeepMin = 0,
+        NextPortalUseCustom = false,
+        NextPortalItemFilter = "",
+        NextPortalMinTier = 0,
+        NextPortalMaxTier = 0,
+        NextPortalHighFirst = true,
+        NextPortalLanes = {},
+        NextPortalSkipDebuffs = {},
         AutoClaimClearRewards = false,
         ArtifactRewardLevelId = "",
         ArtifactRewardDifficulty = "Hard",
         ArtifactRewardIds = {},
+        ArtifactAutoSelectActive = true,
+        ArtifactStopOnGrade = false,
+        ArtifactStopGrade = "SSS",
+        AutoDeleteArtifacts = false,
+        ArtifactDeleteUnderGrade = "B-",
         VoteLoseAtWave = false,
         VoteLoseWave = 15,
         AutoLeaveAtWave = false,
@@ -348,6 +370,7 @@ local function makeDefaultWebhookCfg()
         SendOnDefeat = true,
         PingOnRareDrop = true,
         SendOnDungeonChest = true,
+        SendOnDailyQuestsComplete = true,
     }
 end
 
@@ -360,6 +383,10 @@ local function makeDefaultMiscCfg()
         AutoClaimBattlepass = false,
         AutoClaimDailyReward = false,
         AutoClaimLevelRewards = false,
+        AutoClaimHolidayCalendar = false,
+        AutoBuyGamblerShop = false,
+        GamblerShopItems = { dungeon_key = true, star_remnant_limited_1 = true },
+        KeepSacredTreasures = 0,
         CodeInput = "",
         AutoRedeemAllCodes = false,
         GoldShopItems = {},
@@ -413,6 +440,8 @@ local function makeDefaultEventsCfg()
         RoomScoreWood = 4,
         RoomScoreMoney = 2,
         RoomScoreShop = 1,
+        RoomScoreShrine = 1,
+        RoomLookaheadWeight = 0.9,
         AvoidCurseRooms = true,
         CursesToAvoid = {},
         AvoidMapRooms = false,
@@ -440,6 +469,7 @@ local function makeDefaultEventsCfg()
         StadiumSurvivalFallback = "Fight",
         AutoStadiumElevator = true,
         AutoStadiumNextFloor = true,
+        AutoStadiumRetry = true,
         AutoStadiumSkipHorde = true,
         AutoStadiumHeal = true,
         StadiumHealBelowPct = 70,
@@ -452,7 +482,10 @@ local function makeDefaultEventsCfg()
         AutoStadiumWalls = true,
         AutoStadiumDefenses = true,
         AutoStadiumCharms = true,
+        StadiumCharmMinEnemies = 8,
         AutoStadiumAutoEquipCharms = true,
+        AutoStadiumDeleteCharms = false,
+        StadiumKeepCharmRollPct = 70,
         AutoStadiumShop = true,
         AutoStadiumBuyUpgrades = true,
         AutoStadiumBuyGums = true,
@@ -463,9 +496,21 @@ local function makeDefaultEventsCfg()
     }
 end
 
-local function makeDefaultExtrasCfg()
+    local function makeDefaultExtrasCfg()
     return {
         TickRate = 0.6,
+        AutoDailyQuests = false,
+        DQ_ClaimDone = true,
+        DQ_PlayStory = true,
+        DQ_PlayChallenge = true,
+        DQ_PlayWave = true,
+        DQ_PlaySummon = true,
+        DQ_PlayMultiplayer = false,
+        DQ_PlayKills = false,
+        DQ_Banner = "Legacy",
+        AutoFarmRerolls = false,
+        FarmRerollsSacredTreasure = false,
+        FarmRerollsSkipSteps = {},
         AutoRelics = false,
         RelicsToCraft = {},
         CraftUntilHave = 1,
@@ -4589,6 +4634,17 @@ local function buildMainTab()
     configToggle(owned, "Pick Highest Tier First", nil, "PortalHighFirst")
     tierSelector(owned, "Min Tier", "0 = any tier (T0 auto-allowed)", "PortalMinTier")
     tierSelector(owned, "Max Tier", "0 = unlimited", "PortalMaxTier")
+    makeMultiDropdownCard(owned, "Portal Lanes Filter", "Empty = any lane count (Sky Portals: 1-3 lanes)", function()
+        return {
+            { value = "1", label = "1 Lane" },
+            { value = "2", label = "2 Lanes" },
+            { value = "3", label = "3 Lanes" },
+        }
+    end, function() return mainCfg.PortalLanes end, function(set) mainCfg.PortalLanes = set end, { compact = true, searchable = false })
+    configToggle(owned, "Use Custom Next Portal Filter", "Override tier/order when picking Next Portal in-match", "NextPortalUseCustom")
+    tierSelector(owned, "Next Min Tier", "Used when Custom Next Portal Filter is ON", "NextPortalMinTier")
+    tierSelector(owned, "Next Max Tier", "0 = unlimited", "NextPortalMaxTier")
+    configToggle(owned, "Next Portal Highest First", nil, "NextPortalHighFirst")
     makeTextInputCard(owned, "Name / ID Filter", "Blank matches any portal (synced with Portal Type)",
         function() return mainCfg.PortalItemFilter end,
         function(v)
@@ -4602,6 +4658,10 @@ local function buildMainTab()
     tierSelector(public, "Max Tier", "0 = unlimited", "JoinMaxTier")
     configToggle(cleanup, "Auto Delete Portals", nil, "AutoDeletePortals")
     tierSelector(cleanup, "Max Tier to Delete", "0 = no tier rule", "PortalDeleteMaxTier")
+    makeTextInputCard(cleanup, "Keep At Least N Portals", "0 = delete all matching; e.g. 3 keeps top 3",
+        function() return tostring(mainCfg.PortalDeleteKeepMin or 0) end,
+        function(v) mainCfg.PortalDeleteKeepMin = math.max(0, math.floor(tonumber(v) or 0)) end,
+        compact)
 
     local resultsLeft, resultsRight = makeColumns(results)
     local continueRun = makeGroup(resultsLeft, "ContinueRun", "Continue the run")
@@ -4619,6 +4679,25 @@ local function buildMainTab()
     configToggle(continueRun, "Auto Replay", nil, "AutoReplay")
     configToggle(finish, "Auto Leave After Match", nil, "AutoLeave")
     configToggle(rewards, "Claim First-Clear Rewards", "Claims in the lobby", "AutoClaimClearRewards")
+    configToggle(rewards, "Auto Pick Active Artifact Stage", "Follows the current rotating Artifact stage automatically", "ArtifactAutoSelectActive")
+    configToggle(rewards, "Stop Artifact When Grade Obtained", "Stops Artifact farming once target grade is in bag", "ArtifactStopOnGrade")
+    makeDropdownCard(rewards, "Artifact Target Grade", nil, function()
+        local gs = { "SSS", "SS+", "SS", "S+", "S", "S-", "A+", "A", "A-" }
+        local out = {}
+        for _, g in ipairs(gs) do table.insert(out, { value = g, label = g }) end
+        return out
+    end, function() return tostring(mainCfg.ArtifactStopGrade or "SSS") end, function(opt)
+        mainCfg.ArtifactStopGrade = tostring(opt.value or "SSS")
+    end, { compact = true, searchable = false })
+    configToggle(rewards, "Auto Delete Artifacts Under Grade", "Deletes unequipped artifacts below cutoff grade", "AutoDeleteArtifacts")
+    makeDropdownCard(rewards, "Delete Artifacts Under", nil, function()
+        local gs = { "S", "A+", "A", "A-", "B+", "B", "B-", "C+", "C", "D" }
+        local out = {}
+        for _, g in ipairs(gs) do table.insert(out, { value = g, label = "< " .. g }) end
+        return out
+    end, function() return tostring(mainCfg.ArtifactDeleteUnderGrade or "B-") end, function(opt)
+        mainCfg.ArtifactDeleteUnderGrade = tostring(opt.value or "B-")
+    end, { compact = true, searchable = false })
 end
 
 -- ============================================================================
@@ -4658,6 +4737,35 @@ local function buildPlacementTab()
         function() return placeCfg.AutoPlace end,
         function(v) placeCfg.AutoPlace = v end,
         { compact = true })
+    makeDropdownCard(area, "Auto Play Mode", "Smart auto-tunes Farm/DPS pacing by wave", function()
+        return {
+            { value = "Manual", label = "Manual Settings" },
+            { value = "Smart", label = "Smart Play Style" },
+        }
+    end, function() return tostring(placeCfg.AutoPlayMode or "Manual") end, function(opt)
+        placeCfg.AutoPlayMode = tostring(opt.value or "Manual")
+    end, { compact = true, searchable = false })
+    makeDropdownCard(area, "Smart Play Style", "Used when Auto Play Mode = Smart", function()
+        return {
+            { value = "Balanced", label = "Balanced (1 DPS -> Farms -> DPS)" },
+            { value = "Aggressive", label = "Aggressive (Rush DPS Early)" },
+            { value = "Economy", label = "Economy (Max Farms First)" },
+            { value = "Boss", label = "Boss Focus (Early Eco -> Boss DPS)" },
+        }
+    end, function() return tostring(placeCfg.SmartPlayStyle or "Balanced") end, function(opt)
+        placeCfg.SmartPlayStyle = tostring(opt.value or "Balanced")
+    end, { compact = true, searchable = false })
+    makeDropdownCard(area, "Place First", "Override which role gets placed first", function()
+        return {
+            { value = "Script Decides", label = "Script Decides" },
+            { value = "Farms", label = "Farms First" },
+            { value = "DPS", label = "DPS First" },
+            { value = "Hill", label = "Hill / Hybrid First" },
+            { value = "Ground", label = "Ground First" },
+        }
+    end, function() return tostring(placeCfg.PlaceFirst or "Script Decides") end, function(opt)
+        placeCfg.PlaceFirst = tostring(opt.value or "Script Decides")
+    end, { compact = true, searchable = false })
     slider(area, "Path Position", "TargetPathPos", 0, 1, 0.01, percent)
     slider(area, "Place Area Size", "AreaRadius", 10, 30, 1, function(value)
         return tostring(math.floor(value)) .. " st"
@@ -6857,6 +6965,10 @@ local function buildConfigTab()
         function() return webhookCfg.SendOnDungeonChest ~= false end,
         function(v) webhookCfg.SendOnDungeonChest = v end,
         { compact = true, accent = C.gold })
+    makeToggle(whNotif, "Notify Daily Quests Complete", "แจ้งเตือน Discord เมื่อทำ Daily Quests ครบทุกเควสแล้ว",
+        function() return webhookCfg.SendOnDailyQuestsComplete ~= false end,
+        function(v) webhookCfg.SendOnDailyQuestsComplete = v end,
+        { compact = true, accent = C.green })
 
     local testWhBtn = button(whNotif, "Test Webhook", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 40), C.accentSurface, C.purple, 12)
     testWhBtn.Name = "TestWebhook"
@@ -7449,12 +7561,16 @@ local function buildEventsTab()
     end, { compact = true, searchable = false })
     evToggle(stRunGrp, "Auto Enter Stadium Elevator", "วาร์ปลิฟต์จาก Lobby หลักเข้า Heaven's Stadium อัตโนมัติ", "AutoStadiumElevator", C.cyan)
     evToggle(stRunGrp, "Auto Next Floor / Replay", "จบด่านแล้วกดไปชั้นถัดไป (Climb) หรือเล่นซ้ำ (Fight/Training/Survival) ทันที", "AutoStadiumNextFloor", C.green)
+    evToggle(stRunGrp, "Auto Retry Failed Floor", "แพ้แล้วกดลองใหม่ชั้นเดิมอัตโนมัติ", "AutoStadiumRetry", C.gold)
 
     evToggle(stMatchGrp, "Auto Skip Horde", "กดข้าม Horde (Send Next Horde?) อัตโนมัติเพื่อเคลียร์ไวขึ้น", "AutoStadiumSkipHorde", C.gold)
     evToggle(stMatchGrp, "Auto Place & Repair Free Walls", "วางกำแพงฟรี 4-12 อันขวางดึงทางซอมบี้ตามเส้น _routes + ซ่อมกำแพงที่พัง", "AutoStadiumWalls", C.gold)
     evToggle(stMatchGrp, "Auto Place Stadium Defenses", "วาง Decoy / Pumpkin Mine / Air Cannon / Gummy / Sniper Tower ตามเส้นซอมบี้", "AutoStadiumDefenses", C.purple)
-    evToggle(stMatchGrp, "Auto Use Active Charms", "กดใช้สกิล Charm (เช่น Clockwork Round แช่แข็งซอมบี้) อัตโนมัติเมื่อพร้อม", "AutoStadiumCharms", C.cyan)
+    evToggle(stMatchGrp, "Auto Use Active Charms", "กดใช้สกิล Charm (เช่น Clockwork Round แช่แข็งซอมบี้) อัตโนมัติเมื่อมอนถึงเกณฑ์", "AutoStadiumCharms", C.cyan)
+    evNumInput(stMatchGrp, "Use Charm At Enemies >=", "8", "StadiumCharmMinEnemies")
     evToggle(stMatchGrp, "Auto-Equip Best 3 Charms", "สวม Charm 3 ช่องที่ดีที่สุดอัตโนมัติในล็อบบี้ (Secret > Mythic > Legendary + Roll%)", "AutoStadiumAutoEquipCharms", C.pink)
+    evToggle(stMatchGrp, "Auto Delete Low-Roll Charms", "ลบ Stadium Charm ที่ไม่ได้สวมและ Roll% ต่ำกว่าเกณฑ์อัตโนมัติ", "AutoStadiumDeleteCharms", C.red)
+    evNumInput(stMatchGrp, "Keep Charm Roll >= (%)", "70", "StadiumKeepCharmRollPct")
 
     evToggle(stShopGrp, "Auto Heal HP (Texture Gum)", "ใช้ Texture Gum ฮีล +25% HP อัตโนมัติเมื่อเลือดต่ำกว่าเกณฑ์", "AutoStadiumHeal", C.green)
     evNumInput(stShopGrp, "Heal Below HP (%)", "70", "StadiumHealBelowPct")
@@ -7614,6 +7730,8 @@ local function buildEventsTab()
     evNumInput(dCore, "Score: Wood Chest Room", "4", "RoomScoreWood")
     evNumInput(dCore, "Score: Money Room", "2", "RoomScoreMoney")
     evNumInput(dCore, "Score: Shop Room", "1", "RoomScoreShop")
+    evNumInput(dCore, "Score: Shrine Room", "1", "RoomScoreShrine")
+    evNumInput(dCore, "Lookahead Weight (0.0 - 1.0)", "0.9", "RoomLookaheadWeight")
 
     evToggle(dFilters, "Avoid Curse Rooms", "Penalizes curse rooms when choosing path", "AvoidCurseRooms", C.red)
     makeMultiDropdownCard(dFilters, "Curses To Avoid", "Empty = avoid all curses", function()
@@ -7851,7 +7969,7 @@ local function buildProgressionTab()
     end)
 
     exToggle(tGrp, "Auto Team Swap", "Loads assigned loadout slot per mode in lobby", "AutoTeamSwap", C.cyan)
-    local teamModes = { "Story", "Legend", "Raid", "Challenge", "Summer Hunt", "Dungeon", "Misty Village" }
+    local teamModes = { "Story", "Legend Stages", "Raid", "Artifact Stage", "Infinity Mansion", "Challenge", "Daily Challenge", "Portals", "Summer Hunt", "Dungeon", "Misty Village", "Heaven's Stadium" }
     local selectedTeamMode = "Story"
     makeDropdownCard(tGrp, "Mode", nil, function()
         local out = {}
@@ -7872,6 +7990,11 @@ local function buildProgressionTab()
         extrasCfg.TeamByMode = extrasCfg.TeamByMode or {}
         extrasCfg.TeamByMode[selectedTeamMode] = item.value ~= "" and tonumber(item.value) or nil
     end, { compact = true, searchable = false })
+
+    -- Daily Quests & 7-Step Farm Rerolls Route
+    exToggle(tGrp, "Auto Daily Quests", "วิ่งทำ Daily Quests อัตโนมัติ (Summon/Story/Challenge/Waves) จนครบ Daily Quests Complete!", "AutoDailyQuests", C.green)
+    exToggle(tGrp, "Auto Farm Rerolls (7-Step Route)", "วิ่งรูทฟาร์มโทเคนรีโรล 7 ขั้นตอนอัตโนมัติ (Daily -> DQ -> Gambler -> Merchant -> Dungeon -> Shibuya -> Summer)", "AutoFarmRerolls", C.gold)
+    exToggle(tGrp, "Include Step 6: Sacred Treasure", "เพิ่มขั้นตอนลง Shibuya หา Sacred Treasure เข้าไปในรูท Farm Rerolls", "FarmRerollsSacredTreasure")
 end
 
 -- ============================================================================
@@ -8130,6 +8253,7 @@ local function buildMiscTab()
     miscToggle(qGrp, "Auto Claim Battlepass", "Claims unlocked battlepass tiers", "AutoClaimBattlepass")
     miscToggle(qGrp, "Auto Claim Daily Reward", "Claims daily login reward automatically", "AutoClaimDailyReward")
     miscToggle(qGrp, "Auto Claim Level Rewards", "Claims account level milestone rewards", "AutoClaimLevelRewards")
+    miscToggle(qGrp, "Auto Claim Holiday Calendar", "กดรับรางวัล Holiday / Christmas Calendar อัตโนมัติทุกวัน", "AutoClaimHolidayCalendar", C.pink)
 
     makeTextInputCard(cGrp, "Code", "Enter code...",
         function() return miscCfg.CodeInput end,
@@ -8174,6 +8298,8 @@ local function buildMiscTab()
     end, function() return miscCfg.GoldShopItems end, function(set) miscCfg.GoldShopItems = set end,
     { compact = true, searchable = true })
     miscNumInput(goldGrp, "Keep Gold Minimum", "0", "KeepGold")
+    miscToggle(goldGrp, "Auto Buy Gambler's Shop", "ซื้อ Dungeon Key & Star Remnants จากร้าน Gambler อัตโนมัติด้วย Sacred Treasure", "AutoBuyGamblerShop", C.pink)
+    miscNumInput(goldGrp, "Keep Sacred Treasures", "0", "KeepSacredTreasures")
 
     miscToggle(sumGrp, "Auto Summon", "Pulls on selected banner automatically", "AutoSummon", C.purple)
     makeDropdownCard(sumGrp, "Banner", nil, function()

@@ -66,6 +66,10 @@ local DEFAULT_CONFIG = {
     PortalMinTier = 0,
     PortalMaxTier = 0,
     PortalHighFirst = true,
+    PortalLanes = {}, -- e.g. { ["1"] = true, ["2"] = true } (empty = any)
+    PortalSkipDebuffs = {}, -- e.g. { burst_enemies = true }
+    PortalDebuffMinTier = 0, -- only apply debuff skip for tier >= this (0 = all)
+    PortalPreferBuffs = {}, -- e.g. { lightning_damage = true }
     AutoJoinOtherPortals = false,
     JoinMinTier = 0,
     JoinMaxTier = 0,
@@ -73,12 +77,27 @@ local DEFAULT_CONFIG = {
     AutoDeletePortals = false,
     PortalDeleteMaxTier = 0,
     PortalDeleteFilter = "",
+    PortalDeleteKeepMin = 0, -- keep at least N matching portals in bag
 
-    -- Artifact Clear Rewards
+    -- Independent Next Portal (In-Match) Filters
+    NextPortalUseCustom = false,
+    NextPortalItemFilter = "",
+    NextPortalMinTier = 0,
+    NextPortalMaxTier = 0,
+    NextPortalHighFirst = true,
+    NextPortalLanes = {},
+    NextPortalSkipDebuffs = {},
+
+    -- Artifact Clear Rewards & Smart Grade Manager
     AutoClaimClearRewards = false,
     ArtifactRewardLevelId = "",
     ArtifactRewardDifficulty = "Hard",
     ArtifactRewardIds = {},
+    ArtifactAutoSelectActive = true,
+    ArtifactStopOnGrade = false,
+    ArtifactStopGrade = "SSS",
+    AutoDeleteArtifacts = false,
+    ArtifactDeleteUnderGrade = "B-",
 
     -- In-Match Wave Triggers
     VoteLoseAtWave = false,
@@ -282,6 +301,8 @@ local function getRemotes()
         FinishedVote = r("set_game_finished_vote"),
         BackToLobby = r("teleport_back_to_lobby"),
         DeleteItem = r("delete_unique_item"),
+        DeleteItems = r("delete_unique_items"),
+        GetCurrentArtifacts = r("get_current_artifacts"),
         ClaimClear = r("claim_first_clear_rewards"),
     }
 end
@@ -522,12 +543,33 @@ local function getOwnedPortals()
                 )
                 local rarityRank = PORTAL_RARITY_RANK[rarity:lower()] or 0
                 local rewardScale = tonumber(updData and updData._portal_reward_scale or 1) or 1
+                local lanes = tonumber(updData and updData._lanes or 0) or 0
+                local debuffs = {}
+                local buffs = {}
+                local ctl = updData and updData._ctl
+                if type(ctl) == "table" then
+                    if type(ctl._levelmodifiers) == "table" then
+                        for _, mod in ipairs(ctl._levelmodifiers) do
+                            local mid = type(mod) == "table" and tostring(mod.id or "") or tostring(mod or "")
+                            if mid ~= "" then table.insert(debuffs, mid) end
+                        end
+                    end
+                    if type(ctl._weak_against) == "table" then
+                        for _, wk in ipairs(ctl._weak_against) do
+                            local dt = type(wk) == "table" and tostring(wk.damage_type or "") or tostring(wk or "")
+                            if dt ~= "" then table.insert(buffs, dt) end
+                        end
+                    end
+                end
 
                 table.insert(portals, {
                     uuid = uuid,
                     itemId = iid,
                     name = tostring(displayName),
                     tier = tier,
+                    lanes = lanes,
+                    debuffs = debuffs,
+                    buffs = buffs,
                     levelId = levelId,
                     portalGroup = portalGroup,
                     hideTier = hideTier,
@@ -1005,9 +1047,33 @@ local function pickOwnedPortal(cfg, opts)
         return nil
     end
 
-    local minT = tonumber(cfg.PortalMinTier) or 0
-    local maxT = tonumber(cfg.PortalMaxTier) or 0
-    local filter = tostring(cfg.PortalItemFilter or ""):match("^%s*(.-)%s*$"):lower()
+    local useNextCustom = forReplay and (cfg.NextPortalUseCustom == true)
+    local minT = tonumber(useNextCustom and cfg.NextPortalMinTier or cfg.PortalMinTier) or 0
+    local maxT = tonumber(useNextCustom and cfg.NextPortalMaxTier or cfg.PortalMaxTier) or 0
+    local filter = tostring((useNextCustom and cfg.NextPortalItemFilter or cfg.PortalItemFilter) or ""):match("^%s*(.-)%s*$"):lower()
+    local laneFilter = useNextCustom and cfg.NextPortalLanes or cfg.PortalLanes
+    local skipDebuffs = useNextCustom and cfg.NextPortalSkipDebuffs or cfg.PortalSkipDebuffs
+    local debuffMinTier = tonumber(cfg.PortalDebuffMinTier) or 0
+    local preferBuffs = cfg.PortalPreferBuffs
+
+    local hasLaneFilter = false
+    if type(laneFilter) == "table" then
+        for _, v in pairs(laneFilter) do
+            if v == true then hasLaneFilter = true; break end
+        end
+    end
+    local hasDebuffSkip = false
+    if type(skipDebuffs) == "table" then
+        for _, v in pairs(skipDebuffs) do
+            if v == true then hasDebuffSkip = true; break end
+        end
+    end
+    local hasPreferBuffs = false
+    if type(preferBuffs) == "table" then
+        for _, v in pairs(preferBuffs) do
+            if v == true then hasPreferBuffs = true; break end
+        end
+    end
 
     -- For in-match AutoNextPortal, ignore a leftover cross-group filter (e.g. "Sky Portal" while inside Shibuya Portal)
     -- while still strictly respecting in-group filters (e.g. "Divine Treasure" inside Shibuya group).
@@ -1051,7 +1117,20 @@ local function pickOwnedPortal(cfg, opts)
     for _, p in ipairs(nameMatches) do
         local tierOk = skipTierBounds
             or ((minT <= 0 or p.tier >= minT) and (maxT <= 0 or p.tier <= maxT))
-        if tierOk then
+        local laneOk = true
+        if hasLaneFilter and (tonumber(p.lanes) or 0) > 0 then
+            laneOk = (laneFilter[p.lanes] == true or laneFilter[tostring(p.lanes)] == true)
+        end
+        local debuffOk = true
+        if hasDebuffSkip and (debuffMinTier <= 0 or p.tier >= debuffMinTier) and type(p.debuffs) == "table" then
+            for _, dId in ipairs(p.debuffs) do
+                if skipDebuffs[dId] == true or skipDebuffs[tostring(dId):lower()] == true then
+                    debuffOk = false
+                    break
+                end
+            end
+        end
+        if tierOk and laneOk and debuffOk then
             table.insert(matches, p)
         end
     end
@@ -1067,13 +1146,28 @@ local function pickOwnedPortal(cfg, opts)
         end
     end
 
+    local function portalBuffScore(p)
+        if not hasPreferBuffs or type(p.buffs) ~= "table" then return 0 end
+        local sc = 0
+        for _, bId in ipairs(p.buffs) do
+            if preferBuffs[bId] == true or preferBuffs[tostring(bId):lower()] == true then
+                sc += 1
+            end
+        end
+        return sc
+    end
+
     local deprioritizeUuid = type(opts.deprioritizeUuid) == "string" and opts.deprioritizeUuid ~= "" and opts.deprioritizeUuid or nil
-    local highFirst = (cfg.PortalHighFirst ~= false)
+    local highFirst = useNextCustom and (cfg.NextPortalHighFirst ~= false) or (cfg.PortalHighFirst ~= false)
     table.sort(matches, function(a, b)
         if deprioritizeUuid then
             local ad = (a.uuid == deprioritizeUuid)
             local bd = (b.uuid == deprioritizeUuid)
             if ad ~= bd then return not ad end
+        end
+        if hasPreferBuffs then
+            local ba, bb = portalBuffScore(a), portalBuffScore(b)
+            if ba ~= bb then return ba > bb end
         end
         if a.tier ~= b.tier then
             if highFirst then return a.tier > b.tier end
@@ -1819,26 +1913,148 @@ local function joinNormalPod(cfg, remotes, kind, levelId)
     return true
 end
 
+local ARTIFACT_GRADE_RANK = {
+    ["F"] = 1, ["E-"] = 2, ["E"] = 3, ["E+"] = 4,
+    ["D-"] = 5, ["D"] = 6, ["D+"] = 7,
+    ["C-"] = 8, ["C"] = 9, ["C+"] = 10,
+    ["B-"] = 11, ["B"] = 12, ["B+"] = 13,
+    ["A-"] = 14, ["A"] = 15, ["A+"] = 16,
+    ["S-"] = 17, ["S"] = 18, ["S+"] = 19,
+    ["SS"] = 20, ["SS+"] = 21, ["SSS"] = 22,
+}
+
+local function artifactGradeRank(g)
+    return ARTIFACT_GRADE_RANK[tostring(g or ""):upper()] or 0
+end
+
+local function fetchActiveArtifactStages(remotes)
+    if state.cachedActiveArtifacts and os.clock() < (state.cachedActiveArtifactsAt or 0) + 60 then
+        return state.cachedActiveArtifacts
+    end
+    if not remotes or not remotes.GetCurrentArtifacts then return nil end
+    local ok, res = invokeRemote(remotes.GetCurrentArtifacts)
+    if ok and type(res) == "table" then
+        state.cachedActiveArtifacts = res
+        state.cachedActiveArtifactsAt = os.clock()
+        return res
+    end
+    return state.cachedActiveArtifacts
+end
+
+function AutoMain.GetActiveArtifactStages()
+    local res = fetchActiveArtifactStages(getRemotes())
+    if type(res) ~= "table" then return nil end
+    local nowSec = os.time()
+    local endsAt = tonumber(res.ends_at) or 0
+    return {
+        worldIds = type(res.world_ids) == "table" and res.world_ids or {},
+        bonusWorldIds = type(res.bonus_world_ids) == "table" and res.bonus_world_ids or {},
+        endsAt = endsAt,
+        remainingSec = math.max(0, endsAt - nowSec),
+    }
+end
+
+local function hasArtifactGradeOrBetter(targetGrade)
+    local req = artifactGradeRank(targetGrade)
+    if req <= 0 then return false end
+    local sess = getSession()
+    local inv = sess and sess.inventory and sess.inventory.inventory_profile_data
+    if type(inv) ~= "table" or type(inv.unique_items) ~= "table" then return false end
+    for _, it in ipairs(inv.unique_items) do
+        local ad = type(it) == "table" and type(it._unique_item_data) == "table" and it._unique_item_data._unique_artifact_data
+        if type(ad) == "table" and artifactGradeRank(ad.g) >= req then
+            return true, tostring(it.item_id or ""), tostring(ad.g or "")
+        end
+    end
+    return false
+end
+
+local function stepLobbyArtifacts(cfg, remotes)
+    if not cfg.AutoDeleteArtifacts then return false end
+    if os.clock() < (state.nextArtifactDeleteAt or 0) then return false end
+    local cutoff = artifactGradeRank(cfg.ArtifactDeleteUnderGrade or "B-")
+    if cutoff <= 1 then return false end
+    local sess = getSession()
+    local inv = sess and sess.inventory and sess.inventory.inventory_profile_data
+    if type(inv) ~= "table" or type(inv.unique_items) ~= "table" then return false end
+
+    -- Collect equipped artifact UUIDs so we NEVER delete an equipped artifact
+    local equipped = {}
+    local cpd = sess.collection and sess.collection.collection_profile_data
+    if type(cpd) == "table" and type(cpd.owned_units) == "table" then
+        for _, u in pairs(cpd.owned_units) do
+            if type(u) == "table" then
+                local aid = u._artifact or u.artifact or (type(u._unique_data) == "table" and u._unique_data._artifact)
+                if type(aid) == "string" and aid ~= "" then equipped[aid] = true end
+            end
+        end
+    end
+
+    local toDelete = {}
+    for _, it in ipairs(inv.unique_items) do
+        local uuid = type(it) == "table" and tostring(it.uuid or "") or ""
+        local ad = type(it) == "table" and type(it._unique_item_data) == "table" and it._unique_item_data._unique_artifact_data
+        if uuid ~= "" and type(ad) == "table" and not equipped[uuid] and not state.deletedUuids[uuid] then
+            local rk = artifactGradeRank(ad.g)
+            if rk > 0 and rk < cutoff then
+                table.insert(toDelete, uuid)
+                if #toDelete >= 25 then break end
+            end
+        end
+    end
+    if #toDelete == 0 then
+        state.nextArtifactDeleteAt = os.clock() + 10
+        return false
+    end
+    state.nextArtifactDeleteAt = os.clock() + 3.0
+    for _, u in ipairs(toDelete) do state.deletedUuids[u] = true end
+    if remotes.DeleteItems then
+        act(cfg, "Delete " .. tostring(#toDelete) .. " Artifacts (<" .. tostring(cfg.ArtifactDeleteUnderGrade) .. ")", remotes.DeleteItems, toDelete)
+    elseif remotes.DeleteItem then
+        act(cfg, "Delete Artifact (<" .. tostring(cfg.ArtifactDeleteUnderGrade) .. ")", remotes.DeleteItem, toDelete[1])
+    end
+    return true
+end
+
 local function stepLobbyPortals(cfg, remotes)
     if cfg.AutoDeletePortals and os.clock() >= state.nextPortalDeleteAt then
         local maxDel = tonumber(cfg.PortalDeleteMaxTier) or 0
         local filter = tostring(cfg.PortalDeleteFilter or ""):lower()
+        local keepMin = math.max(0, math.floor(tonumber(cfg.PortalDeleteKeepMin) or 0))
         if maxDel > 0 or filter ~= "" then
             local portals = getOwnedPortals()
+            local candidates = {}
             for _, p in ipairs(portals) do
                 local tierMatch = (maxDel > 0 and p.tier > 0 and p.tier <= maxDel)
                 local filterMatch = (filter ~= "" and (p.itemId:lower():find(filter, 1, true) ~= nil or p.name:lower():find(filter, 1, true) ~= nil))
                 if (maxDel > 0 and filter ~= "" and tierMatch and filterMatch)
                     or (maxDel > 0 and filter == "" and tierMatch)
                     or (maxDel <= 0 and filter ~= "" and filterMatch) then
-                    state.nextPortalDeleteAt = os.clock() + 1.2
-                    state.deletedUuids[p.uuid] = true
-                    act(cfg, "Delete Portal T" .. tostring(p.tier), remotes.DeleteItem, p.uuid)
-                    return true
+                    table.insert(candidates, p)
                 end
+            end
+            -- Sort lowest tier first so if keepMin > 0 we keep the highest tiers
+            table.sort(candidates, function(a, b) return a.tier < b.tier end)
+            local canDelCount = #candidates - keepMin
+            if canDelCount > 0 then
+                local batch = {}
+                for i = 1, math.min(canDelCount, 20) do
+                    local p = candidates[i]
+                    state.deletedUuids[p.uuid] = true
+                    table.insert(batch, p.uuid)
+                end
+                state.nextPortalDeleteAt = os.clock() + 2.0
+                if remotes.DeleteItems and #batch > 1 then
+                    act(cfg, "Delete " .. tostring(#batch) .. " Portals", remotes.DeleteItems, batch)
+                else
+                    act(cfg, "Delete Portal T" .. tostring(candidates[1].tier), remotes.DeleteItem, batch[1])
+                end
+                return true
             end
         end
     end
+
+    if stepLobbyArtifacts(cfg, remotes) then return true end
 
     if cfg.AutoJoinOtherPortals and os.clock() >= state.nextJoinAt then
         local root = lobbyRootForKind("PortalLobby")
@@ -1944,6 +2160,19 @@ end
 
     local kind = winnerKind
     local joinCfg = buildEffectiveCfgForMode(cfg, kind)
+
+    -- Auto Team Swap before joining any mode (via AutoExtras)
+    local aex = type(ENV) == "table" and ENV._AEX_ENGINE or nil
+    if type(aex) == "table" and type(aex.EnsureTeamForMode) == "function" then
+        local modeLabelMap = {
+            Story = "Story", Legend = "Legend Stages", Raid = "Raid",
+            Artifact = "Artifact Stage", Mansion = "Infinity Mansion",
+            Challenge = "Challenge", DailyChallenge = "Daily Challenge",
+            Portal = "Portals",
+        }
+        pcall(aex.EnsureTeamForMode, modeLabelMap[kind] or kind)
+    end
+
     writeLastJoinHint(kind, (kind == "Challenge") and getNormalChallengeKey() or nil)
 
     if kind == "Mansion" then
@@ -1998,7 +2227,26 @@ end
         end
         return
     elseif kind == "Artifact" then
+        if joinCfg.ArtifactStopOnGrade then
+            local got, _, gotGrade = hasArtifactGradeOrBetter(joinCfg.ArtifactStopGrade or "SSS")
+            if got then
+                state.status = "Artifact Goal Reached (" .. tostring(gotGrade) .. ")"
+                return
+            end
+        end
         local levelId = resolveLevelId(joinCfg)
+        if (not levelId or levelId == "" or joinCfg.ArtifactAutoSelectActive ~= false) then
+            local active = AutoMain.GetActiveArtifactStages()
+            if active and type(active.worldIds) == "table" and #active.worldIds > 0 then
+                local isCurrentActive = false
+                for _, wid in ipairs(active.worldIds) do
+                    if wid == levelId then isCurrentActive = true; break end
+                end
+                if not isCurrentActive then
+                    levelId = active.worldIds[1]
+                end
+            end
+        end
         if not levelId then
             state.status = "Missing Artifact LevelId"
             return

@@ -58,17 +58,24 @@ local DEFAULT_CONFIG = {
     RoomScoreWood = 4,
     RoomScoreMoney = 2,
     RoomScoreShop = 1,
+    RoomScoreShrine = 1,
+    RoomLookaheadWeight = 0.9, -- XT-grade 90% lookahead into best child room
     AvoidCurseRooms = true,
     CursesToAvoid = {}, -- set of curse display names/ids -> true
+    CurseScores = {}, -- optional per-curse penalty overrides (e.g. -100, -500)
     AvoidMapRooms = false,
     MapsToAvoid = {}, -- set of map display names -> true
+    MapScores = {}, -- optional per-map penalty overrides
     StopAfterLosses = 0,
     AutoLeaveDungeon = false,
     AutoOpenChests = true,
     OpenChestsAt = {}, -- set of "Room 20" etc.
     AutoBuyDungeonItems = false,
     DungeonItemsToBuy = {}, -- set of item names/ids -> true
+    BuyScores = {}, -- optional per-item buy priority scores (higher = buy first)
     AcceptShrineOffers = false,
+    ShrineCursesToAccept = {}, -- set of allowed shrine curse names/ids (empty = any when AcceptShrineOffers=true)
+    ShrineRewardsToAccept = {}, -- set of wanted shrine reward names/ids (empty = any)
 
     -- Cursed Womb
     AutoFarmKeys = false,
@@ -87,6 +94,7 @@ local DEFAULT_CONFIG = {
     StadiumSurvivalFallback = "Fight", -- Fight | Climb | Wait (when Survival keys == 0 & no open lobbies)
     AutoStadiumElevator = true, -- Auto enter Heaven's Stadium Lobby from Main Lobby
     AutoStadiumNextFloor = true, -- Auto vote replay/next floor after Stadium matches
+    AutoStadiumRetry = true, -- Auto retry failed Stadium floor
     AutoStadiumSkipHorde = true, -- Auto vote_skip_horde on "Send Next Horde?"
     AutoStadiumHeal = true, -- Auto use Texture Gum (use_arena_heal) when HP% <= threshold
     StadiumHealBelowPct = 70,
@@ -97,9 +105,13 @@ local DEFAULT_CONFIG = {
     StadiumBoostMinFloor = 100, -- Only burn Buckets/Teacups in Fight when floor >= this (0 = any)
     StadiumBoostMinWave = 30, -- Only burn Buckets/Teacups in Survival when wave >= this (0 = any)
     AutoStadiumWalls = true, -- Auto place & repair free breakable Arena Walls along zombie routes
+    StadiumWallRepairBelowPct = 50, -- Repair placed walls when HP% drops below this
     AutoStadiumDefenses = true, -- Auto place unlocked Stadium Defenses along active zombie route
     AutoStadiumCharms = true, -- Auto trigger active Stadium Charms (e.g. Clockwork Round freeze)
+    StadiumCharmMinEnemies = 8, -- Only trigger active Stadium Charm when >= N enemies are alive
     AutoStadiumAutoEquipCharms = true, -- Auto equip best 3 Stadium Charms by tier + roll quality
+    AutoStadiumDeleteCharms = false, -- Auto delete unequipped Stadium Charms below roll threshold
+    StadiumKeepCharmRollPct = 70, -- Keep Stadium Charms with roll >= this % (0..100)
     AutoStadiumShop = true, -- Auto spend Stadium Tickets in Stadium Shop
     AutoStadiumBuyUpgrades = true, -- Buy Defense Lv.2-5 & Max Health upgrades automatically
     AutoStadiumBuyGums = true, -- Restock Texture Gum up to StadiumKeepGums
@@ -738,21 +750,34 @@ local function scoreDungeonRoom(c, cfg, data, types)
     if tMap[types.TREASURE] then score += (tonumber(cfg.RoomScoreWood) or 4) end
     if tMap[types.MONEY] then score += (tonumber(cfg.RoomScoreMoney) or 2) end
     if tMap[types.SHOP] then score += (tonumber(cfg.RoomScoreShop) or 1) end
+    if tMap[types.SHRINE] then score += (tonumber(cfg.RoomScoreShrine) or 1) end
     if tMap[types.CURSE] then
         local curseVal = tMap[types.CURSE]
         local curseId = type(curseVal) == "table" and curseVal.id or nil
         local curseDef = curseId and data.DungeonServiceCore and data.DungeonServiceCore.ITEMS and data.DungeonServiceCore.ITEMS[curseId]
         local curseName = (type(curseDef) == "table" and curseDef.name) or tostring(curseId or "")
-        local noList = type(cfg.CursesToAvoid) ~= "table" or next(cfg.CursesToAvoid) == nil
-        if cfg.AvoidCurseRooms and (noList or cfg.CursesToAvoid[curseName] or (curseId and cfg.CursesToAvoid[curseId])) then
-            score -= 10000
+        local customPen = type(cfg.CurseScores) == "table" and (tonumber(cfg.CurseScores[curseName]) or (curseId and tonumber(cfg.CurseScores[curseId]))) or nil
+        if customPen then
+            score += customPen
+        else
+            local noList = type(cfg.CursesToAvoid) ~= "table" or next(cfg.CursesToAvoid) == nil
+            if cfg.AvoidCurseRooms and (noList or cfg.CursesToAvoid[curseName] or (curseId and cfg.CursesToAvoid[curseId])) then
+                score -= 10000
+            end
         end
     end
     local mapId = type(c._l) == "table" and c._l.map or nil
     local locName = type(c._l) == "table" and c._l._location_name or nil
     local mapDefName = mapId and data.Maps and data.Maps[mapId] and data.Maps[mapId].name or nil
     local baseName = normalizeMapBaseName(mapDefName or locName or "")
-    if cfg.AvoidMapRooms and type(cfg.MapsToAvoid) == "table" then
+    local mapCustomPen = type(cfg.MapScores) == "table" and (
+        (mapId and tonumber(cfg.MapScores[mapId]))
+        or (mapDefName and tonumber(cfg.MapScores[mapDefName]))
+        or (baseName ~= "" and tonumber(cfg.MapScores[baseName]))
+    ) or nil
+    if mapCustomPen then
+        score += mapCustomPen
+    elseif cfg.AvoidMapRooms and type(cfg.MapsToAvoid) == "table" then
         if (mapId and cfg.MapsToAvoid[mapId])
             or (mapDefName and cfg.MapsToAvoid[mapDefName])
             or (locName and cfg.MapsToAvoid[locName])
@@ -995,7 +1020,29 @@ local function stepDungeon(cfg, remotes)
             end
             return
         elseif curShop._t == types.SHRINE then
+            local accept = false
             if cfg.AcceptShrineOffers then
+                accept = true
+                local curseFilter = type(cfg.ShrineCursesToAccept) == "table" and next(cfg.ShrineCursesToAccept) ~= nil
+                local rewardFilter = type(cfg.ShrineRewardsToAccept) == "table" and next(cfg.ShrineRewardsToAccept) ~= nil
+                if curseFilter and curShop.curse then
+                    local cid = type(curShop.curse) == "table" and tostring(curShop.curse.id or "") or tostring(curShop.curse)
+                    local cDef = cid ~= "" and dsc and dsc.ITEMS and dsc.ITEMS[cid]
+                    local cName = (type(cDef) == "table" and cDef.name) or cid
+                    if not (cfg.ShrineCursesToAccept[cid] or cfg.ShrineCursesToAccept[cName]) then
+                        accept = false
+                    end
+                end
+                if accept and rewardFilter and curShop.reward then
+                    local rid = type(curShop.reward) == "table" and tostring(curShop.reward.id or "") or tostring(curShop.reward)
+                    local rDef = rid ~= "" and dsc and dsc.ITEMS and dsc.ITEMS[rid]
+                    local rName = (type(rDef) == "table" and rDef.name) or rid
+                    if not (cfg.ShrineRewardsToAccept[rid] or cfg.ShrineRewardsToAccept[rName]) then
+                        accept = false
+                    end
+                end
+            end
+            if accept then
                 state.status = "Dungeon Accept Shrine"
                 if not cfg.DryRun then
                     invokeRemote(remotes.DungeonShrine)
@@ -1085,7 +1132,8 @@ local function stepDungeon(cfg, remotes)
                         end
                     end
                     if bestNext then
-                        score += bestNext * 0.1
+                        local w = tonumber(cfg.RoomLookaheadWeight) or 0.9
+                        score += bestNext * w
                     end
                 end
                 if score > bestScore then
@@ -1547,6 +1595,46 @@ local function stepStadiumLobby(cfg, remotes)
         end
     end
 
+    -- 2b. Auto Delete low-roll unequipped Stadium Charms
+    if cfg.AutoStadiumDeleteCharms and not cfg.DryRun and os.clock() >= (state.nextStadiumCharmDelAt or 0) then
+        state.nextStadiumCharmDelAt = os.clock() + 12.0
+        local _, sessD = getStadiumContext()
+        local invD = sessD and sessD.inventory and sessD.inventory.inventory_profile_data
+        local haD = sessD and sessD.profile_data and sessD.profile_data._heavens_arena
+        local eqMap = {}
+        if type(haD) == "table" and type(haD.equipped_charms) == "table" then
+            for _, uid in pairs(haD.equipped_charms) do
+                if type(uid) == "string" and uid ~= "" then eqMap[uid] = true end
+            end
+        end
+        local minPct = math.clamp(tonumber(cfg.StadiumKeepCharmRollPct) or 70, 0, 100) / 100
+        local delBatch = {}
+        if type(invD) == "table" and type(invD.unique_items) == "table" then
+            for _, it in ipairs(invD.unique_items) do
+                local ac = type(it) == "table" and type(it._unique_item_data) == "table" and it._unique_item_data._arena_charm
+                local uid = type(it) == "table" and tostring(it.uuid or "") or ""
+                if type(ac) == "table" and uid ~= "" and not eqMap[uid] then
+                    local roll = tonumber(ac.r) or 0
+                    if roll < minPct then
+                        table.insert(delBatch, uid)
+                        if #delBatch >= 20 then break end
+                    end
+                end
+            end
+        end
+        if #delBatch > 0 then
+            local ep = ReplicatedStorage:FindFirstChild("endpoints")
+            ep = ep and ep:FindFirstChild("client_to_server")
+            local delRem = ep and ep:FindFirstChild("delete_unique_items")
+            if delRem then
+                invokeRemote(delRem, delBatch)
+                state.stadiumStatus = "Deleted " .. tostring(#delBatch) .. " Low Charms"
+                state.status = "Stadium: " .. state.stadiumStatus
+                return
+            end
+        end
+    end
+
     -- 2. Check Weekly Survival Leaderboard Rewards once per lobby visit
     if cfg.AutoStadiumSurvivalRewards ~= false and not state.stadiumBoardChecked and remotes.ArenaSurvivalBoard and remotes.ArenaSurvivalClaim and not cfg.DryRun then
         state.stadiumBoardChecked = true
@@ -1794,19 +1882,20 @@ local function stepStadiumMatch(cfg, remotes)
 
     -- B. Active Match Utilities (Active Charms + Stadium Defenses)
     if not isFin then
-        -- B1. Auto Use Active Stadium Charms (e.g. Clockwork Round freeze)
+        -- B1. Auto Use Active Stadium Charms (e.g. Clockwork Round freeze when >= StadiumCharmMinEnemies alive)
         if cfg.AutoStadiumCharms ~= false and not cfg.DryRun and remotes.ArenaCharmActive and curWave >= 1 and now >= state.nextStadiumCharmAt then
             state.nextStadiumCharmAt = now + 2.2
-            local hasEnemy = false
+            local enemyCount = 0
             local unitsFolder = workspace:FindFirstChild("_UNITS")
             if unitsFolder then
                 for _, u in ipairs(unitsFolder:GetChildren()) do
                     local st = u:FindFirstChild("_stats")
                     local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
-                    if not (plr and plr.Value) then hasEnemy = true; break end
+                    if not (plr and plr.Value) then enemyCount += 1 end
                 end
             end
-            if hasEnemy then
+            local minEnemies = math.max(1, math.floor(tonumber(cfg.StadiumCharmMinEnemies) or 8))
+            if enemyCount >= minEnemies then
                 local readyMap = (data.GUIService and type(data.GUIService._arena_charm_ready) == "table") and data.GUIService._arena_charm_ready or {}
                 local srvNow = workspace:GetServerTimeNow()
                 local charmsGui = pgui and pgui:FindFirstChild("ArenaCharms")

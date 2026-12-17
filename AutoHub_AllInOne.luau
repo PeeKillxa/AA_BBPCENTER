@@ -6804,6 +6804,11 @@ local DEFAULT_CONFIG = {
     MinRoadOffset = 3.0,
     PlaceFarms = true,
     AutoPlace = true,
+    AutoPlayMode = "Manual", -- Manual | Smart
+    SmartPlayStyle = "Balanced", -- Balanced | Aggressive | Economy | Boss
+    PlaceFirst = "Script Decides", -- Script Decides | Farms | DPS | Hill | Ground
+    ActivePreset = "Default",
+    AutoEquipPresetUnits = false,
     FarmsBeforeAttackers = false,
     HybridPreferHill = false,
     FaceRoad = true,
@@ -7667,8 +7672,24 @@ local function getEquippedSlots(core, cfg)
             end
         end
     end
+    local placeFirst = tostring(cfg.PlaceFirst or "Script Decides")
+    local function isHillUnit(u)
+        local d = u.def
+        if type(d) ~= "table" then return false end
+        return d.hill_unit == true or d.hybrid_placement == true or tostring(d.placement_type or ""):lower():find("hill", 1, true) ~= nil
+    end
     table.sort(result, function(a, b)
-        if cfg.FarmsBeforeAttackers and a.isFarm ~= b.isFarm then
+        if placeFirst == "Farms" and a.isFarm ~= b.isFarm then
+            return a.isFarm
+        elseif placeFirst == "DPS" and a.isFarm ~= b.isFarm then
+            return not a.isFarm
+        elseif placeFirst == "Hill" then
+            local ah, bh = (not a.isFarm) and isHillUnit(a), (not b.isFarm) and isHillUnit(b)
+            if ah ~= bh then return ah end
+        elseif placeFirst == "Ground" then
+            local ag, bg = (not a.isFarm) and (not isHillUnit(a)), (not b.isFarm) and (not isHillUnit(b))
+            if ag ~= bg then return ag end
+        elseif cfg.FarmsBeforeAttackers and a.isFarm ~= b.isFarm then
             return a.isFarm
         end
         if a.order ~= b.order then
@@ -9379,14 +9400,40 @@ function AutoPlace.Step(cfg)
     end
 
     local myAttackers = 0
+    local myFarms = 0
     for _, u in ipairs(placed) do
-        if u.isMine and u.model and not u.isFarm then
-            myAttackers += 1
+        if u.isMine and u.model then
+            if u.isFarm then myFarms += 1 else myAttackers += 1 end
         end
     end
     local curWave = AutoPlace.GetWave()
     local farmsSoldOut = state.soldFarms or (cfg.AutoSellFarmsAtWave == true and curWave >= (tonumber(cfg.SellFarmsWave) or 15))
     local allowFarms = (cfg.PlaceFarms ~= false) and not farmsSoldOut
+
+    -- Smart Play Style dynamic overlay (does not mutate saved user config)
+    if tostring(cfg.AutoPlayMode or "Manual") == "Smart" then
+        local style = tostring(cfg.SmartPlayStyle or "Balanced")
+        local eff = {}
+        for k, v in pairs(cfg) do eff[k] = v end
+        if style == "Aggressive" then
+            eff.FarmsBeforeAttackers = (myAttackers >= 2)
+            eff.UpgradeFarmsFirst = (myAttackers >= 3 and curWave >= 4)
+            eff.SmartFarmUpgrade = true
+        elseif style == "Economy" then
+            eff.FarmsBeforeAttackers = (myAttackers >= 1 or curWave <= 1)
+            eff.UpgradeFarmsFirst = true
+            eff.SmartFarmUpgrade = true
+        elseif style == "Boss" then
+            eff.FarmsBeforeAttackers = (myAttackers >= 1 and curWave <= 6)
+            eff.UpgradeFarmsFirst = (curWave <= 8)
+            eff.SmartFarmUpgrade = true
+        else -- Balanced
+            eff.FarmsBeforeAttackers = (myAttackers >= 1)
+            eff.UpgradeFarmsFirst = true
+            eff.SmartFarmUpgrade = true
+        end
+        cfg = eff
+    end
 
     local hasUnplacedFarm = false
     if cfg.AutoPlace ~= false and allowFarms and cfg.FarmsBeforeAttackers then
@@ -9799,6 +9846,114 @@ function AutoPlace.Stop()
     end
 end
 
+-- =========================================================================
+-- Auto Play Presets & Preset Team Auto-Equip
+-- =========================================================================
+local HttpService_AP = game:GetService("HttpService")
+local PRESETS_FILE = "AutoHub_AP_Presets.json"
+local presetsCache = nil
+
+local function loadPresetsDisk()
+    if type(presetsCache) == "table" then return presetsCache end
+    presetsCache = {}
+    if type(readfile) == "function" and (type(isfile) ~= "function" or isfile(PRESETS_FILE)) then
+        local ok, raw = pcall(readfile, PRESETS_FILE)
+        if ok and type(raw) == "string" and #raw > 2 then
+            local okJ, dec = pcall(function() return HttpService_AP:JSONDecode(raw) end)
+            if okJ and type(dec) == "table" then presetsCache = dec end
+        end
+    end
+    return presetsCache
+end
+
+local function savePresetsDisk()
+    if type(writefile) == "function" and type(presetsCache) == "table" then
+        pcall(function() writefile(PRESETS_FILE, HttpService_AP:JSONEncode(presetsCache)) end)
+    end
+end
+
+function AutoPlace.ListPresets()
+    local map = loadPresetsDisk()
+    local out = {}
+    for name in pairs(map) do table.insert(out, name) end
+    table.sort(out)
+    return out
+end
+
+function AutoPlace.GetPreset(name)
+    local map = loadPresetsDisk()
+    return map[tostring(name or "")]
+end
+
+function AutoPlace.SavePreset(name, cfgToSave, saveCurrentTeam)
+    name = tostring(name or ""):match("^%s*(.-)%s*$")
+    if name == "" then return false, "empty_name" end
+    local map = loadPresetsDisk()
+    local entry = type(map[name]) == "table" and map[name] or {}
+    local snap = {}
+    local srcCfg = type(cfgToSave) == "table" and cfgToSave or (state.cfg or DEFAULT_CONFIG)
+    for k, v in pairs(srcCfg) do
+        if type(v) == "boolean" or type(v) == "number" or type(v) == "string" or type(v) == "table" then
+            snap[k] = v
+        end
+    end
+    entry.config = snap
+    if saveCurrentTeam then
+        local teamUuids = {}
+        pcall(function()
+            local core = loadCore()
+            local eq = getEquippedUnits(core, DEFAULT_CONFIG)
+            for _, u in ipairs(eq) do
+                if u.uuid and u.uuid ~= "" then table.insert(teamUuids, u.uuid) end
+            end
+        end)
+        entry.team = teamUuids
+    end
+    map[name] = entry
+    savePresetsDisk()
+    return true, entry
+end
+
+function AutoPlace.DeletePreset(name)
+    local map = loadPresetsDisk()
+    if not map[tostring(name or "")] then return false end
+    map[tostring(name or "")] = nil
+    savePresetsDisk()
+    return true
+end
+
+function AutoPlace.EquipPresetTeam(name)
+    local map = loadPresetsDisk()
+    local entry = map[tostring(name or "")]
+    if type(entry) ~= "table" or type(entry.team) ~= "table" or #entry.team == 0 then
+        return false, "no_team_saved"
+    end
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local unequipAll = ep and ep:FindFirstChild("unequip_all")
+    local equipUnit = ep and ep:FindFirstChild("equip_unit")
+    if not equipUnit then return false, "remote_missing" end
+    if unequipAll then pcall(function() unequipAll:InvokeServer() end); task.wait(0.25) end
+    local okCount = 0
+    for _, uuid in ipairs(entry.team) do
+        local ok = pcall(function() equipUnit:InvokeServer(uuid) end)
+        if ok then okCount += 1 end
+        task.wait(0.15)
+    end
+    return okCount > 0, okCount
+end
+
+function AutoPlace.LoadPreset(name, equipTeam)
+    local map = loadPresetsDisk()
+    local entry = map[tostring(name or "")]
+    if type(entry) ~= "table" or type(entry.config) ~= "table" then return false, "not_found" end
+    AutoPlace.SetConfig(entry.config)
+    if equipTeam or entry.config.AutoEquipPresetUnits == true then
+        pcall(AutoPlace.EquipPresetTeam, name)
+    end
+    return true, entry.config
+end
+
 if type(getgenv) == "function" then
     pcall(function()
         local g = getgenv()
@@ -9878,6 +10033,10 @@ local DEFAULT_CONFIG = {
     PortalMinTier = 0,
     PortalMaxTier = 0,
     PortalHighFirst = true,
+    PortalLanes = {}, -- e.g. { ["1"] = true, ["2"] = true } (empty = any)
+    PortalSkipDebuffs = {}, -- e.g. { burst_enemies = true }
+    PortalDebuffMinTier = 0, -- only apply debuff skip for tier >= this (0 = all)
+    PortalPreferBuffs = {}, -- e.g. { lightning_damage = true }
     AutoJoinOtherPortals = false,
     JoinMinTier = 0,
     JoinMaxTier = 0,
@@ -9885,12 +10044,27 @@ local DEFAULT_CONFIG = {
     AutoDeletePortals = false,
     PortalDeleteMaxTier = 0,
     PortalDeleteFilter = "",
+    PortalDeleteKeepMin = 0, -- keep at least N matching portals in bag
 
-    -- Artifact Clear Rewards
+    -- Independent Next Portal (In-Match) Filters
+    NextPortalUseCustom = false,
+    NextPortalItemFilter = "",
+    NextPortalMinTier = 0,
+    NextPortalMaxTier = 0,
+    NextPortalHighFirst = true,
+    NextPortalLanes = {},
+    NextPortalSkipDebuffs = {},
+
+    -- Artifact Clear Rewards & Smart Grade Manager
     AutoClaimClearRewards = false,
     ArtifactRewardLevelId = "",
     ArtifactRewardDifficulty = "Hard",
     ArtifactRewardIds = {},
+    ArtifactAutoSelectActive = true,
+    ArtifactStopOnGrade = false,
+    ArtifactStopGrade = "SSS",
+    AutoDeleteArtifacts = false,
+    ArtifactDeleteUnderGrade = "B-",
 
     -- In-Match Wave Triggers
     VoteLoseAtWave = false,
@@ -10094,6 +10268,8 @@ local function getRemotes()
         FinishedVote = r("set_game_finished_vote"),
         BackToLobby = r("teleport_back_to_lobby"),
         DeleteItem = r("delete_unique_item"),
+        DeleteItems = r("delete_unique_items"),
+        GetCurrentArtifacts = r("get_current_artifacts"),
         ClaimClear = r("claim_first_clear_rewards"),
     }
 end
@@ -10334,12 +10510,33 @@ local function getOwnedPortals()
                 )
                 local rarityRank = PORTAL_RARITY_RANK[rarity:lower()] or 0
                 local rewardScale = tonumber(updData and updData._portal_reward_scale or 1) or 1
+                local lanes = tonumber(updData and updData._lanes or 0) or 0
+                local debuffs = {}
+                local buffs = {}
+                local ctl = updData and updData._ctl
+                if type(ctl) == "table" then
+                    if type(ctl._levelmodifiers) == "table" then
+                        for _, mod in ipairs(ctl._levelmodifiers) do
+                            local mid = type(mod) == "table" and tostring(mod.id or "") or tostring(mod or "")
+                            if mid ~= "" then table.insert(debuffs, mid) end
+                        end
+                    end
+                    if type(ctl._weak_against) == "table" then
+                        for _, wk in ipairs(ctl._weak_against) do
+                            local dt = type(wk) == "table" and tostring(wk.damage_type or "") or tostring(wk or "")
+                            if dt ~= "" then table.insert(buffs, dt) end
+                        end
+                    end
+                end
 
                 table.insert(portals, {
                     uuid = uuid,
                     itemId = iid,
                     name = tostring(displayName),
                     tier = tier,
+                    lanes = lanes,
+                    debuffs = debuffs,
+                    buffs = buffs,
                     levelId = levelId,
                     portalGroup = portalGroup,
                     hideTier = hideTier,
@@ -10817,9 +11014,33 @@ local function pickOwnedPortal(cfg, opts)
         return nil
     end
 
-    local minT = tonumber(cfg.PortalMinTier) or 0
-    local maxT = tonumber(cfg.PortalMaxTier) or 0
-    local filter = tostring(cfg.PortalItemFilter or ""):match("^%s*(.-)%s*$"):lower()
+    local useNextCustom = forReplay and (cfg.NextPortalUseCustom == true)
+    local minT = tonumber(useNextCustom and cfg.NextPortalMinTier or cfg.PortalMinTier) or 0
+    local maxT = tonumber(useNextCustom and cfg.NextPortalMaxTier or cfg.PortalMaxTier) or 0
+    local filter = tostring((useNextCustom and cfg.NextPortalItemFilter or cfg.PortalItemFilter) or ""):match("^%s*(.-)%s*$"):lower()
+    local laneFilter = useNextCustom and cfg.NextPortalLanes or cfg.PortalLanes
+    local skipDebuffs = useNextCustom and cfg.NextPortalSkipDebuffs or cfg.PortalSkipDebuffs
+    local debuffMinTier = tonumber(cfg.PortalDebuffMinTier) or 0
+    local preferBuffs = cfg.PortalPreferBuffs
+
+    local hasLaneFilter = false
+    if type(laneFilter) == "table" then
+        for _, v in pairs(laneFilter) do
+            if v == true then hasLaneFilter = true; break end
+        end
+    end
+    local hasDebuffSkip = false
+    if type(skipDebuffs) == "table" then
+        for _, v in pairs(skipDebuffs) do
+            if v == true then hasDebuffSkip = true; break end
+        end
+    end
+    local hasPreferBuffs = false
+    if type(preferBuffs) == "table" then
+        for _, v in pairs(preferBuffs) do
+            if v == true then hasPreferBuffs = true; break end
+        end
+    end
 
     -- For in-match AutoNextPortal, ignore a leftover cross-group filter (e.g. "Sky Portal" while inside Shibuya Portal)
     -- while still strictly respecting in-group filters (e.g. "Divine Treasure" inside Shibuya group).
@@ -10863,7 +11084,20 @@ local function pickOwnedPortal(cfg, opts)
     for _, p in ipairs(nameMatches) do
         local tierOk = skipTierBounds
             or ((minT <= 0 or p.tier >= minT) and (maxT <= 0 or p.tier <= maxT))
-        if tierOk then
+        local laneOk = true
+        if hasLaneFilter and (tonumber(p.lanes) or 0) > 0 then
+            laneOk = (laneFilter[p.lanes] == true or laneFilter[tostring(p.lanes)] == true)
+        end
+        local debuffOk = true
+        if hasDebuffSkip and (debuffMinTier <= 0 or p.tier >= debuffMinTier) and type(p.debuffs) == "table" then
+            for _, dId in ipairs(p.debuffs) do
+                if skipDebuffs[dId] == true or skipDebuffs[tostring(dId):lower()] == true then
+                    debuffOk = false
+                    break
+                end
+            end
+        end
+        if tierOk and laneOk and debuffOk then
             table.insert(matches, p)
         end
     end
@@ -10879,13 +11113,28 @@ local function pickOwnedPortal(cfg, opts)
         end
     end
 
+    local function portalBuffScore(p)
+        if not hasPreferBuffs or type(p.buffs) ~= "table" then return 0 end
+        local sc = 0
+        for _, bId in ipairs(p.buffs) do
+            if preferBuffs[bId] == true or preferBuffs[tostring(bId):lower()] == true then
+                sc += 1
+            end
+        end
+        return sc
+    end
+
     local deprioritizeUuid = type(opts.deprioritizeUuid) == "string" and opts.deprioritizeUuid ~= "" and opts.deprioritizeUuid or nil
-    local highFirst = (cfg.PortalHighFirst ~= false)
+    local highFirst = useNextCustom and (cfg.NextPortalHighFirst ~= false) or (cfg.PortalHighFirst ~= false)
     table.sort(matches, function(a, b)
         if deprioritizeUuid then
             local ad = (a.uuid == deprioritizeUuid)
             local bd = (b.uuid == deprioritizeUuid)
             if ad ~= bd then return not ad end
+        end
+        if hasPreferBuffs then
+            local ba, bb = portalBuffScore(a), portalBuffScore(b)
+            if ba ~= bb then return ba > bb end
         end
         if a.tier ~= b.tier then
             if highFirst then return a.tier > b.tier end
@@ -11631,26 +11880,148 @@ local function joinNormalPod(cfg, remotes, kind, levelId)
     return true
 end
 
+local ARTIFACT_GRADE_RANK = {
+    ["F"] = 1, ["E-"] = 2, ["E"] = 3, ["E+"] = 4,
+    ["D-"] = 5, ["D"] = 6, ["D+"] = 7,
+    ["C-"] = 8, ["C"] = 9, ["C+"] = 10,
+    ["B-"] = 11, ["B"] = 12, ["B+"] = 13,
+    ["A-"] = 14, ["A"] = 15, ["A+"] = 16,
+    ["S-"] = 17, ["S"] = 18, ["S+"] = 19,
+    ["SS"] = 20, ["SS+"] = 21, ["SSS"] = 22,
+}
+
+local function artifactGradeRank(g)
+    return ARTIFACT_GRADE_RANK[tostring(g or ""):upper()] or 0
+end
+
+local function fetchActiveArtifactStages(remotes)
+    if state.cachedActiveArtifacts and os.clock() < (state.cachedActiveArtifactsAt or 0) + 60 then
+        return state.cachedActiveArtifacts
+    end
+    if not remotes or not remotes.GetCurrentArtifacts then return nil end
+    local ok, res = invokeRemote(remotes.GetCurrentArtifacts)
+    if ok and type(res) == "table" then
+        state.cachedActiveArtifacts = res
+        state.cachedActiveArtifactsAt = os.clock()
+        return res
+    end
+    return state.cachedActiveArtifacts
+end
+
+function AutoMain.GetActiveArtifactStages()
+    local res = fetchActiveArtifactStages(getRemotes())
+    if type(res) ~= "table" then return nil end
+    local nowSec = os.time()
+    local endsAt = tonumber(res.ends_at) or 0
+    return {
+        worldIds = type(res.world_ids) == "table" and res.world_ids or {},
+        bonusWorldIds = type(res.bonus_world_ids) == "table" and res.bonus_world_ids or {},
+        endsAt = endsAt,
+        remainingSec = math.max(0, endsAt - nowSec),
+    }
+end
+
+local function hasArtifactGradeOrBetter(targetGrade)
+    local req = artifactGradeRank(targetGrade)
+    if req <= 0 then return false end
+    local sess = getSession()
+    local inv = sess and sess.inventory and sess.inventory.inventory_profile_data
+    if type(inv) ~= "table" or type(inv.unique_items) ~= "table" then return false end
+    for _, it in ipairs(inv.unique_items) do
+        local ad = type(it) == "table" and type(it._unique_item_data) == "table" and it._unique_item_data._unique_artifact_data
+        if type(ad) == "table" and artifactGradeRank(ad.g) >= req then
+            return true, tostring(it.item_id or ""), tostring(ad.g or "")
+        end
+    end
+    return false
+end
+
+local function stepLobbyArtifacts(cfg, remotes)
+    if not cfg.AutoDeleteArtifacts then return false end
+    if os.clock() < (state.nextArtifactDeleteAt or 0) then return false end
+    local cutoff = artifactGradeRank(cfg.ArtifactDeleteUnderGrade or "B-")
+    if cutoff <= 1 then return false end
+    local sess = getSession()
+    local inv = sess and sess.inventory and sess.inventory.inventory_profile_data
+    if type(inv) ~= "table" or type(inv.unique_items) ~= "table" then return false end
+
+    -- Collect equipped artifact UUIDs so we NEVER delete an equipped artifact
+    local equipped = {}
+    local cpd = sess.collection and sess.collection.collection_profile_data
+    if type(cpd) == "table" and type(cpd.owned_units) == "table" then
+        for _, u in pairs(cpd.owned_units) do
+            if type(u) == "table" then
+                local aid = u._artifact or u.artifact or (type(u._unique_data) == "table" and u._unique_data._artifact)
+                if type(aid) == "string" and aid ~= "" then equipped[aid] = true end
+            end
+        end
+    end
+
+    local toDelete = {}
+    for _, it in ipairs(inv.unique_items) do
+        local uuid = type(it) == "table" and tostring(it.uuid or "") or ""
+        local ad = type(it) == "table" and type(it._unique_item_data) == "table" and it._unique_item_data._unique_artifact_data
+        if uuid ~= "" and type(ad) == "table" and not equipped[uuid] and not state.deletedUuids[uuid] then
+            local rk = artifactGradeRank(ad.g)
+            if rk > 0 and rk < cutoff then
+                table.insert(toDelete, uuid)
+                if #toDelete >= 25 then break end
+            end
+        end
+    end
+    if #toDelete == 0 then
+        state.nextArtifactDeleteAt = os.clock() + 10
+        return false
+    end
+    state.nextArtifactDeleteAt = os.clock() + 3.0
+    for _, u in ipairs(toDelete) do state.deletedUuids[u] = true end
+    if remotes.DeleteItems then
+        act(cfg, "Delete " .. tostring(#toDelete) .. " Artifacts (<" .. tostring(cfg.ArtifactDeleteUnderGrade) .. ")", remotes.DeleteItems, toDelete)
+    elseif remotes.DeleteItem then
+        act(cfg, "Delete Artifact (<" .. tostring(cfg.ArtifactDeleteUnderGrade) .. ")", remotes.DeleteItem, toDelete[1])
+    end
+    return true
+end
+
 local function stepLobbyPortals(cfg, remotes)
     if cfg.AutoDeletePortals and os.clock() >= state.nextPortalDeleteAt then
         local maxDel = tonumber(cfg.PortalDeleteMaxTier) or 0
         local filter = tostring(cfg.PortalDeleteFilter or ""):lower()
+        local keepMin = math.max(0, math.floor(tonumber(cfg.PortalDeleteKeepMin) or 0))
         if maxDel > 0 or filter ~= "" then
             local portals = getOwnedPortals()
+            local candidates = {}
             for _, p in ipairs(portals) do
                 local tierMatch = (maxDel > 0 and p.tier > 0 and p.tier <= maxDel)
                 local filterMatch = (filter ~= "" and (p.itemId:lower():find(filter, 1, true) ~= nil or p.name:lower():find(filter, 1, true) ~= nil))
                 if (maxDel > 0 and filter ~= "" and tierMatch and filterMatch)
                     or (maxDel > 0 and filter == "" and tierMatch)
                     or (maxDel <= 0 and filter ~= "" and filterMatch) then
-                    state.nextPortalDeleteAt = os.clock() + 1.2
-                    state.deletedUuids[p.uuid] = true
-                    act(cfg, "Delete Portal T" .. tostring(p.tier), remotes.DeleteItem, p.uuid)
-                    return true
+                    table.insert(candidates, p)
                 end
+            end
+            -- Sort lowest tier first so if keepMin > 0 we keep the highest tiers
+            table.sort(candidates, function(a, b) return a.tier < b.tier end)
+            local canDelCount = #candidates - keepMin
+            if canDelCount > 0 then
+                local batch = {}
+                for i = 1, math.min(canDelCount, 20) do
+                    local p = candidates[i]
+                    state.deletedUuids[p.uuid] = true
+                    table.insert(batch, p.uuid)
+                end
+                state.nextPortalDeleteAt = os.clock() + 2.0
+                if remotes.DeleteItems and #batch > 1 then
+                    act(cfg, "Delete " .. tostring(#batch) .. " Portals", remotes.DeleteItems, batch)
+                else
+                    act(cfg, "Delete Portal T" .. tostring(candidates[1].tier), remotes.DeleteItem, batch[1])
+                end
+                return true
             end
         end
     end
+
+    if stepLobbyArtifacts(cfg, remotes) then return true end
 
     if cfg.AutoJoinOtherPortals and os.clock() >= state.nextJoinAt then
         local root = lobbyRootForKind("PortalLobby")
@@ -11756,6 +12127,19 @@ end
 
     local kind = winnerKind
     local joinCfg = buildEffectiveCfgForMode(cfg, kind)
+
+    -- Auto Team Swap before joining any mode (via AutoExtras)
+    local aex = type(ENV) == "table" and ENV._AEX_ENGINE or nil
+    if type(aex) == "table" and type(aex.EnsureTeamForMode) == "function" then
+        local modeLabelMap = {
+            Story = "Story", Legend = "Legend Stages", Raid = "Raid",
+            Artifact = "Artifact Stage", Mansion = "Infinity Mansion",
+            Challenge = "Challenge", DailyChallenge = "Daily Challenge",
+            Portal = "Portals",
+        }
+        pcall(aex.EnsureTeamForMode, modeLabelMap[kind] or kind)
+    end
+
     writeLastJoinHint(kind, (kind == "Challenge") and getNormalChallengeKey() or nil)
 
     if kind == "Mansion" then
@@ -11810,7 +12194,26 @@ end
         end
         return
     elseif kind == "Artifact" then
+        if joinCfg.ArtifactStopOnGrade then
+            local got, _, gotGrade = hasArtifactGradeOrBetter(joinCfg.ArtifactStopGrade or "SSS")
+            if got then
+                state.status = "Artifact Goal Reached (" .. tostring(gotGrade) .. ")"
+                return
+            end
+        end
         local levelId = resolveLevelId(joinCfg)
+        if (not levelId or levelId == "" or joinCfg.ArtifactAutoSelectActive ~= false) then
+            local active = AutoMain.GetActiveArtifactStages()
+            if active and type(active.worldIds) == "table" and #active.worldIds > 0 then
+                local isCurrentActive = false
+                for _, wid in ipairs(active.worldIds) do
+                    if wid == levelId then isCurrentActive = true; break end
+                end
+                if not isCurrentActive then
+                    levelId = active.worldIds[1]
+                end
+            end
+        end
         if not levelId then
             state.status = "Missing Artifact LevelId"
             return
@@ -14080,6 +14483,7 @@ local DEFAULT_CONFIG = {
     SendOnDefeat = true,
     PingOnRareDrop = true,
     SendOnDungeonChest = true,
+    SendOnDailyQuestsComplete = true,
 }
 
 local state = {
@@ -15810,6 +16214,44 @@ function AutoWebhook.Stop()
     end
 end
 
+function AutoWebhook.NotifyDailyQuestsComplete(summaryText)
+    local cfg = state.cfg or DEFAULT_CONFIG
+    if not cfg.Enabled or cfg.SendOnDailyQuestsComplete == false then return false end
+    local url = tostring(cfg.WebhookUrl or ""):match("^%s*(.-)%s*$")
+    if url == "" then return false end
+    local dayKey = os.date("!%Y-%m-%d")
+    if state.lastDqNotifiedDay == dayKey then return false end
+    state.lastDqNotifiedDay = dayKey
+    local playerName = cfg.HideUsername and "Hidden" or (LocalPlayer and LocalPlayer.Name or "Player")
+    local payload = {
+        username = "BBP Center · Anime Adventures",
+        avatar_url = BBP_LOGO_URL,
+        embeds = { {
+            title = "✅ Daily Quests Complete!",
+            description = tostring(summaryText or "All daily quests have been completed and claimed."),
+            color = 2278750,
+            fields = {
+                { name = "Account", value = playerName, inline = true },
+                { name = "Day (UTC)", value = dayKey, inline = true },
+            },
+            footer = { text = "BBP Center · AA" },
+            timestamp = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+        } },
+    }
+    pcall(function()
+        local reqFn = (type(syn) == "table" and syn.request) or request or http_request or (type(http) == "table" and http.request)
+        if type(reqFn) == "function" then
+            reqFn({
+                Url = url,
+                Method = "POST",
+                Headers = { ["Content-Type"] = "application/json" },
+                Body = HttpService:JSONEncode(payload),
+            })
+        end
+    end)
+    return true
+end
+
 if type(ENV) == "table" then
     ENV._AW_ENGINE = AutoWebhook
 end
@@ -15864,6 +16306,12 @@ local DEFAULT_CONFIG = {
     AutoClaimBattlepass = false,
     AutoClaimDailyReward = false,
     AutoClaimLevelRewards = false,
+    AutoClaimHolidayCalendar = false,
+
+    -- Gambler's Shop (Sacred Treasure -> Dungeon Key / Star Remnant / Capsule)
+    AutoBuyGamblerShop = false,
+    GamblerShopItems = { dungeon_key = true, star_remnant_limited_1 = true },
+    KeepSacredTreasures = 0,
 
     -- Codes
     CodeInput = "",
@@ -16017,8 +16465,11 @@ local function getRemotes()
         ClaimBattlepass = r("claim_battlepass_rewards"),
         ClaimDailyReward = r("claim_daily_reward"),
         ClaimLevelRewards = r("claim_player_level_rewards"),
+        ClaimHolidayCalendar = r("claim_christmas_calendar_reward"),
+        GetHolidayCalendar = r("get_christmas_calendar_available_day"),
         RedeemCode = r("redeem_code"),
         BuyGoldShop = r("buy_gold_shop_item"),
+        BuyGamblerShop = r("buy_madoka_shop_item"),
         BuyFromBanner = r("buy_from_banner"),
         SellUnits = r("sell_units"),
         SellSkins = r("sell_skins") or r("sell_unique_items"),
@@ -16462,6 +16913,13 @@ local function stepQuests(cfg, remotes)
     if cfg.AutoClaimLevelRewards and not cfg.DryRun then
         state.status = "Claim Level Rewards"
         if not questCall(remotes.ClaimLevelRewards) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
+            state.nextQuestAt = os.clock() + 8.0
+            return
+        end
+    end
+    if cfg.AutoClaimHolidayCalendar and not cfg.DryRun and remotes.ClaimHolidayCalendar then
+        state.status = "Claim Holiday Calendar"
+        if not questCall(remotes.ClaimHolidayCalendar) and os.clock() < (tonumber(ENV._AA_RATE_LIMIT_UNTIL) or 0) then
             state.nextQuestAt = os.clock() + 8.0
             return
         end
@@ -16930,6 +17388,45 @@ local function stepSellSkins(cfg, remotes)
     end
 end
 
+local function stepGamblerShop(cfg, remotes)
+    if not cfg.AutoBuyGamblerShop or cfg.DryRun then return end
+    if not remotes.BuyGamblerShop then return end
+    if os.clock() < (state.nextGamblerAt or 0) then return end
+    state.nextGamblerAt = os.clock() + 8.0
+
+    local data = loadGameData()
+    local sess = getSession()
+    local madoka = data.Loader and type(data.Loader.load_client_service) == "function"
+        and select(2, pcall(data.Loader.load_client_service, nil, "MadokaShopServiceClient")) or nil
+    local items = (type(madoka) == "table" and type(madoka.shop_items_for_sale) == "table") and madoka.shop_items_for_sale or nil
+    if not items then return end
+
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local wheels = tonumber(norm.shibuya_wheel) or 0
+    local keep = math.max(0, math.floor(tonumber(cfg.KeepSacredTreasures) or 0))
+    local wanted = type(cfg.GamblerShopItems) == "table" and cfg.GamblerShopItems or {}
+    local anyWanted = next(wanted) ~= nil
+
+    state.triedGamblerSlot = state.triedGamblerSlot or {}
+    for slotKey, entry in pairs(items) do
+        if type(entry) == "table" and not state.triedGamblerSlot[slotKey] then
+            local id = tostring(entry.id or slotKey)
+            local want = (not anyWanted) or wanted[slotKey] == true or wanted[id] == true
+            local cost = type(entry.item_cost) == "table" and (tonumber(entry.item_cost.amount) or 0) or 0
+            local stock = tonumber(entry.stock) or 1
+            if want and stock > 0 and cost > 0 and (wheels - cost) >= keep then
+                state.status = "Gambler Shop: Buy " .. id
+                local ok = invokeRemote(remotes.BuyGamblerShop, slotKey)
+                state.triedGamblerSlot[slotKey] = true
+                if ok then
+                    state.nextGamblerAt = os.clock() + 1.5
+                    return
+                end
+            end
+        end
+    end
+end
+
 function AutoMisc.Step(userCfg)
     local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
     local remotes = getRemotes()
@@ -16938,6 +17435,7 @@ function AutoMisc.Step(userCfg)
     if AutoMisc.IsLobby() then
         stepQuests(cfg, remotes)
         stepGoldShop(cfg, remotes)
+        stepGamblerShop(cfg, remotes)
         stepSummon(cfg, remotes)
         stepSellUnits(cfg, remotes)
         stepSellSkins(cfg, remotes)
@@ -16945,6 +17443,7 @@ function AutoMisc.Step(userCfg)
         state.lobbyQuestsDone = false
         state.questWaitSince = 0
         state.triedGoldShopSlot = {}
+        state.triedGamblerSlot = {}
         ENV._AMISC_QUESTS_PENDING = false
     end
 end
@@ -17100,17 +17599,24 @@ local DEFAULT_CONFIG = {
     RoomScoreWood = 4,
     RoomScoreMoney = 2,
     RoomScoreShop = 1,
+    RoomScoreShrine = 1,
+    RoomLookaheadWeight = 0.9, -- XT-grade 90% lookahead into best child room
     AvoidCurseRooms = true,
     CursesToAvoid = {}, -- set of curse display names/ids -> true
+    CurseScores = {}, -- optional per-curse penalty overrides (e.g. -100, -500)
     AvoidMapRooms = false,
     MapsToAvoid = {}, -- set of map display names -> true
+    MapScores = {}, -- optional per-map penalty overrides
     StopAfterLosses = 0,
     AutoLeaveDungeon = false,
     AutoOpenChests = true,
     OpenChestsAt = {}, -- set of "Room 20" etc.
     AutoBuyDungeonItems = false,
     DungeonItemsToBuy = {}, -- set of item names/ids -> true
+    BuyScores = {}, -- optional per-item buy priority scores (higher = buy first)
     AcceptShrineOffers = false,
+    ShrineCursesToAccept = {}, -- set of allowed shrine curse names/ids (empty = any when AcceptShrineOffers=true)
+    ShrineRewardsToAccept = {}, -- set of wanted shrine reward names/ids (empty = any)
 
     -- Cursed Womb
     AutoFarmKeys = false,
@@ -17129,6 +17635,7 @@ local DEFAULT_CONFIG = {
     StadiumSurvivalFallback = "Fight", -- Fight | Climb | Wait (when Survival keys == 0 & no open lobbies)
     AutoStadiumElevator = true, -- Auto enter Heaven's Stadium Lobby from Main Lobby
     AutoStadiumNextFloor = true, -- Auto vote replay/next floor after Stadium matches
+    AutoStadiumRetry = true, -- Auto retry failed Stadium floor
     AutoStadiumSkipHorde = true, -- Auto vote_skip_horde on "Send Next Horde?"
     AutoStadiumHeal = true, -- Auto use Texture Gum (use_arena_heal) when HP% <= threshold
     StadiumHealBelowPct = 70,
@@ -17139,9 +17646,13 @@ local DEFAULT_CONFIG = {
     StadiumBoostMinFloor = 100, -- Only burn Buckets/Teacups in Fight when floor >= this (0 = any)
     StadiumBoostMinWave = 30, -- Only burn Buckets/Teacups in Survival when wave >= this (0 = any)
     AutoStadiumWalls = true, -- Auto place & repair free breakable Arena Walls along zombie routes
+    StadiumWallRepairBelowPct = 50, -- Repair placed walls when HP% drops below this
     AutoStadiumDefenses = true, -- Auto place unlocked Stadium Defenses along active zombie route
     AutoStadiumCharms = true, -- Auto trigger active Stadium Charms (e.g. Clockwork Round freeze)
+    StadiumCharmMinEnemies = 8, -- Only trigger active Stadium Charm when >= N enemies are alive
     AutoStadiumAutoEquipCharms = true, -- Auto equip best 3 Stadium Charms by tier + roll quality
+    AutoStadiumDeleteCharms = false, -- Auto delete unequipped Stadium Charms below roll threshold
+    StadiumKeepCharmRollPct = 70, -- Keep Stadium Charms with roll >= this % (0..100)
     AutoStadiumShop = true, -- Auto spend Stadium Tickets in Stadium Shop
     AutoStadiumBuyUpgrades = true, -- Buy Defense Lv.2-5 & Max Health upgrades automatically
     AutoStadiumBuyGums = true, -- Restock Texture Gum up to StadiumKeepGums
@@ -17780,21 +18291,34 @@ local function scoreDungeonRoom(c, cfg, data, types)
     if tMap[types.TREASURE] then score += (tonumber(cfg.RoomScoreWood) or 4) end
     if tMap[types.MONEY] then score += (tonumber(cfg.RoomScoreMoney) or 2) end
     if tMap[types.SHOP] then score += (tonumber(cfg.RoomScoreShop) or 1) end
+    if tMap[types.SHRINE] then score += (tonumber(cfg.RoomScoreShrine) or 1) end
     if tMap[types.CURSE] then
         local curseVal = tMap[types.CURSE]
         local curseId = type(curseVal) == "table" and curseVal.id or nil
         local curseDef = curseId and data.DungeonServiceCore and data.DungeonServiceCore.ITEMS and data.DungeonServiceCore.ITEMS[curseId]
         local curseName = (type(curseDef) == "table" and curseDef.name) or tostring(curseId or "")
-        local noList = type(cfg.CursesToAvoid) ~= "table" or next(cfg.CursesToAvoid) == nil
-        if cfg.AvoidCurseRooms and (noList or cfg.CursesToAvoid[curseName] or (curseId and cfg.CursesToAvoid[curseId])) then
-            score -= 10000
+        local customPen = type(cfg.CurseScores) == "table" and (tonumber(cfg.CurseScores[curseName]) or (curseId and tonumber(cfg.CurseScores[curseId]))) or nil
+        if customPen then
+            score += customPen
+        else
+            local noList = type(cfg.CursesToAvoid) ~= "table" or next(cfg.CursesToAvoid) == nil
+            if cfg.AvoidCurseRooms and (noList or cfg.CursesToAvoid[curseName] or (curseId and cfg.CursesToAvoid[curseId])) then
+                score -= 10000
+            end
         end
     end
     local mapId = type(c._l) == "table" and c._l.map or nil
     local locName = type(c._l) == "table" and c._l._location_name or nil
     local mapDefName = mapId and data.Maps and data.Maps[mapId] and data.Maps[mapId].name or nil
     local baseName = normalizeMapBaseName(mapDefName or locName or "")
-    if cfg.AvoidMapRooms and type(cfg.MapsToAvoid) == "table" then
+    local mapCustomPen = type(cfg.MapScores) == "table" and (
+        (mapId and tonumber(cfg.MapScores[mapId]))
+        or (mapDefName and tonumber(cfg.MapScores[mapDefName]))
+        or (baseName ~= "" and tonumber(cfg.MapScores[baseName]))
+    ) or nil
+    if mapCustomPen then
+        score += mapCustomPen
+    elseif cfg.AvoidMapRooms and type(cfg.MapsToAvoid) == "table" then
         if (mapId and cfg.MapsToAvoid[mapId])
             or (mapDefName and cfg.MapsToAvoid[mapDefName])
             or (locName and cfg.MapsToAvoid[locName])
@@ -18037,7 +18561,29 @@ local function stepDungeon(cfg, remotes)
             end
             return
         elseif curShop._t == types.SHRINE then
+            local accept = false
             if cfg.AcceptShrineOffers then
+                accept = true
+                local curseFilter = type(cfg.ShrineCursesToAccept) == "table" and next(cfg.ShrineCursesToAccept) ~= nil
+                local rewardFilter = type(cfg.ShrineRewardsToAccept) == "table" and next(cfg.ShrineRewardsToAccept) ~= nil
+                if curseFilter and curShop.curse then
+                    local cid = type(curShop.curse) == "table" and tostring(curShop.curse.id or "") or tostring(curShop.curse)
+                    local cDef = cid ~= "" and dsc and dsc.ITEMS and dsc.ITEMS[cid]
+                    local cName = (type(cDef) == "table" and cDef.name) or cid
+                    if not (cfg.ShrineCursesToAccept[cid] or cfg.ShrineCursesToAccept[cName]) then
+                        accept = false
+                    end
+                end
+                if accept and rewardFilter and curShop.reward then
+                    local rid = type(curShop.reward) == "table" and tostring(curShop.reward.id or "") or tostring(curShop.reward)
+                    local rDef = rid ~= "" and dsc and dsc.ITEMS and dsc.ITEMS[rid]
+                    local rName = (type(rDef) == "table" and rDef.name) or rid
+                    if not (cfg.ShrineRewardsToAccept[rid] or cfg.ShrineRewardsToAccept[rName]) then
+                        accept = false
+                    end
+                end
+            end
+            if accept then
                 state.status = "Dungeon Accept Shrine"
                 if not cfg.DryRun then
                     invokeRemote(remotes.DungeonShrine)
@@ -18127,7 +18673,8 @@ local function stepDungeon(cfg, remotes)
                         end
                     end
                     if bestNext then
-                        score += bestNext * 0.1
+                        local w = tonumber(cfg.RoomLookaheadWeight) or 0.9
+                        score += bestNext * w
                     end
                 end
                 if score > bestScore then
@@ -18589,6 +19136,46 @@ local function stepStadiumLobby(cfg, remotes)
         end
     end
 
+    -- 2b. Auto Delete low-roll unequipped Stadium Charms
+    if cfg.AutoStadiumDeleteCharms and not cfg.DryRun and os.clock() >= (state.nextStadiumCharmDelAt or 0) then
+        state.nextStadiumCharmDelAt = os.clock() + 12.0
+        local _, sessD = getStadiumContext()
+        local invD = sessD and sessD.inventory and sessD.inventory.inventory_profile_data
+        local haD = sessD and sessD.profile_data and sessD.profile_data._heavens_arena
+        local eqMap = {}
+        if type(haD) == "table" and type(haD.equipped_charms) == "table" then
+            for _, uid in pairs(haD.equipped_charms) do
+                if type(uid) == "string" and uid ~= "" then eqMap[uid] = true end
+            end
+        end
+        local minPct = math.clamp(tonumber(cfg.StadiumKeepCharmRollPct) or 70, 0, 100) / 100
+        local delBatch = {}
+        if type(invD) == "table" and type(invD.unique_items) == "table" then
+            for _, it in ipairs(invD.unique_items) do
+                local ac = type(it) == "table" and type(it._unique_item_data) == "table" and it._unique_item_data._arena_charm
+                local uid = type(it) == "table" and tostring(it.uuid or "") or ""
+                if type(ac) == "table" and uid ~= "" and not eqMap[uid] then
+                    local roll = tonumber(ac.r) or 0
+                    if roll < minPct then
+                        table.insert(delBatch, uid)
+                        if #delBatch >= 20 then break end
+                    end
+                end
+            end
+        end
+        if #delBatch > 0 then
+            local ep = ReplicatedStorage:FindFirstChild("endpoints")
+            ep = ep and ep:FindFirstChild("client_to_server")
+            local delRem = ep and ep:FindFirstChild("delete_unique_items")
+            if delRem then
+                invokeRemote(delRem, delBatch)
+                state.stadiumStatus = "Deleted " .. tostring(#delBatch) .. " Low Charms"
+                state.status = "Stadium: " .. state.stadiumStatus
+                return
+            end
+        end
+    end
+
     -- 2. Check Weekly Survival Leaderboard Rewards once per lobby visit
     if cfg.AutoStadiumSurvivalRewards ~= false and not state.stadiumBoardChecked and remotes.ArenaSurvivalBoard and remotes.ArenaSurvivalClaim and not cfg.DryRun then
         state.stadiumBoardChecked = true
@@ -18836,19 +19423,20 @@ local function stepStadiumMatch(cfg, remotes)
 
     -- B. Active Match Utilities (Active Charms + Stadium Defenses)
     if not isFin then
-        -- B1. Auto Use Active Stadium Charms (e.g. Clockwork Round freeze)
+        -- B1. Auto Use Active Stadium Charms (e.g. Clockwork Round freeze when >= StadiumCharmMinEnemies alive)
         if cfg.AutoStadiumCharms ~= false and not cfg.DryRun and remotes.ArenaCharmActive and curWave >= 1 and now >= state.nextStadiumCharmAt then
             state.nextStadiumCharmAt = now + 2.2
-            local hasEnemy = false
+            local enemyCount = 0
             local unitsFolder = workspace:FindFirstChild("_UNITS")
             if unitsFolder then
                 for _, u in ipairs(unitsFolder:GetChildren()) do
                     local st = u:FindFirstChild("_stats")
                     local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
-                    if not (plr and plr.Value) then hasEnemy = true; break end
+                    if not (plr and plr.Value) then enemyCount += 1 end
                 end
             end
-            if hasEnemy then
+            local minEnemies = math.max(1, math.floor(tonumber(cfg.StadiumCharmMinEnemies) or 8))
+            if enemyCount >= minEnemies then
                 local readyMap = (data.GUIService and type(data.GUIService._arena_charm_ready) == "table") and data.GUIService._arena_charm_ready or {}
                 local srvNow = workspace:GetServerTimeNow()
                 local charmsGui = pgui and pgui:FindFirstChild("ArenaCharms")
@@ -19340,7 +19928,8 @@ end
 local AutoExtras = {}
 
 local DEFAULT_JOIN_PRIORITY = {
-    "Daily Challenge", "Challenge", "Summer Hunt", "Dungeon",
+    "Farm Reroll", "Daily Challenge", "Daily Quests", "Challenge",
+    "Heaven's Stadium", "Summer Hunt", "Dungeon",
     "Misty Village", "Event Tower", "Raid", "Artifact Stage",
     "Legend Stages", "Portals", "Infinity Mansion", "Relics",
     "Evolve", "Worthiness", "Cursed Womb", "Story",
@@ -19349,6 +19938,22 @@ local DEFAULT_JOIN_PRIORITY = {
 local DEFAULT_CONFIG = {
     TickRate = 0.6,
     DryRun = false,
+
+    -- Daily Quests Runner
+    AutoDailyQuests = false,
+    DQ_ClaimDone = true,
+    DQ_PlayStory = true,
+    DQ_PlayChallenge = true,
+    DQ_PlayWave = true,
+    DQ_PlaySummon = true,
+    DQ_PlayMultiplayer = false,
+    DQ_PlayKills = false,
+    DQ_Banner = "Legacy",
+
+    -- Farm Rerolls (7-Step Daily Route)
+    AutoFarmRerolls = false,
+    FarmRerollsSacredTreasure = false,
+    FarmRerollsSkipSteps = {}, -- [stepNumber 1..7] = true
 
     -- Progression
     AutoRelics = false,
@@ -19502,6 +20107,15 @@ local function getRemotes()
         SellUnit = r("sell_unit_ingame"),
         UseActive = r("use_active_attack"),
         BackToLobby = r("teleport_back_to_lobby"),
+        RedeemQuest = r("redeem_quest"),
+        BuyFromBanner = r("buy_from_banner"),
+        BuyGamblerShop = r("buy_madoka_shop_item"),
+        BuyMerchant = r("buy_travelling_merchant_item"),
+        Matchmaking = r("request_matchmaking"),
+        JoinLobby = r("request_join_lobby"),
+        LockLevel = r("request_lock_level"),
+        StartGame = r("request_start_game") or r("start_lobby"),
+        DungeonStart = r("dungeon_start"),
     }
 end
 
@@ -19771,6 +20385,270 @@ local function playMacroInMatch(cfg, remotes)
     state.status = "Macro Finished (" .. state.stepTotal .. ")"
 end
 
+function AutoExtras.EnsureTeamForMode(modeName)
+    local cfg = state.cfg
+    if not cfg or not cfg.AutoTeamSwap or cfg.DryRun then return false end
+    local teamMap = type(cfg.TeamByMode) == "table" and cfg.TeamByMode or {}
+    local rawSlot = teamMap[tostring(modeName or "")]
+    if not rawSlot or rawSlot == "Keep" or rawSlot == "" then return false end
+    local slotNum = tonumber(tostring(rawSlot):match("%d+"))
+    if not slotNum or slotNum < 1 or slotNum > 6 then return false end
+    if state.lastLoadedTeamSlot == slotNum and (os.clock() - (state.lastLoadedTeamAt or 0)) < 15 then
+        return true
+    end
+    local remotes = getRemotes()
+    if not remotes.LoadTeam then return false end
+    state.status = "Team Swap -> Slot " .. tostring(slotNum) .. " (" .. tostring(modeName) .. ")"
+    local ok = invokeRemote(remotes.LoadTeam, slotNum)
+    if ok then
+        state.lastLoadedTeamSlot = slotNum
+        state.lastLoadedTeamAt = os.clock()
+        task.wait(0.35)
+    end
+    return ok
+end
+
+local function inspectDailyQuests()
+    local sess = getSession()
+    local qh = sess and sess.profile_data and sess.profile_data.quest_handler
+    local qs = type(qh) == "table" and qh.quests or nil
+    if type(qs) ~= "table" then return { allDone = false, pending = {}, claimable = {}, completeQuest = nil } end
+    local pending, claimable = {}, {}
+    local completeQuest = nil
+    for uuid, q in pairs(qs) do
+        if type(q) == "table" and q.quest_type == "daily" then
+            local qi = type(q.quest_info) == "table" and q.quest_info or {}
+            local qc = type(qi.quest_class) == "table" and qi.quest_class or {}
+            local cls = tostring(qc.class or "")
+            local goal = tonumber(qc.amount) or 1
+            local prog = type(q.quest_progress) == "table" and (tonumber(q.quest_progress.amount) or 0) or 0
+            local entry = {
+                uuid = uuid,
+                id = tostring(qi.id or ""),
+                name = tostring(qi.quest_name or cls),
+                class = cls,
+                prog = prog,
+                goal = goal,
+                done = (prog >= goal),
+            }
+            if cls == "daily_complete" or entry.name:lower():find("daily quests complete", 1, true) then
+                completeQuest = entry
+            elseif entry.done then
+                table.insert(claimable, entry)
+            else
+                table.insert(pending, entry)
+            end
+        end
+    end
+    local allDone = (#pending == 0 and #claimable == 0)
+    return { allDone = allDone, pending = pending, claimable = claimable, completeQuest = completeQuest }
+end
+
+local function setExtrasModeReady(modeName, isReady)
+    if type(ENV) == "table" then
+        ENV._AA_MODE_READY = type(ENV._AA_MODE_READY) == "table" and ENV._AA_MODE_READY or {}
+        ENV._AA_MODE_READY[modeName] = (isReady == true)
+    end
+end
+
+local function stepDailyQuests(cfg, remotes)
+    if not cfg.AutoDailyQuests then
+        setExtrasModeReady("Daily Quests", false)
+        return false
+    end
+    local dq = inspectDailyQuests()
+    -- 1. Claim completed daily quests
+    if cfg.DQ_ClaimDone ~= false and not cfg.DryRun and remotes.RedeemQuest then
+        for _, c in ipairs(dq.claimable) do
+            state.status = "DQ Claim: " .. c.name
+            invokeRemote(remotes.RedeemQuest, c.uuid)
+            task.wait(0.4)
+        end
+        if dq.completeQuest and dq.completeQuest.done then
+            invokeRemote(remotes.RedeemQuest, dq.completeQuest.uuid)
+            task.wait(0.4)
+        end
+    end
+
+    if dq.allDone then
+        setExtrasModeReady("Daily Quests", false)
+        state.dqStatus = "All Done!"
+        local aw = type(ENV) == "table" and ENV._AW_ENGINE or nil
+        if type(aw) == "table" and type(aw.NotifyDailyQuestsComplete) == "function" then
+            pcall(aw.NotifyDailyQuestsComplete, "Daily Quests Complete! All daily quests claimed.")
+        end
+        return false
+    end
+
+    -- 2. Execute first playable pending quest
+    for _, q in ipairs(dq.pending) do
+        local cls = q.class:lower()
+        if cls:find("summon", 1, true) and cfg.DQ_PlaySummon ~= false and remotes.BuyFromBanner and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Summon (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            local need = math.max(1, q.goal - q.prog)
+            invokeRemote(remotes.BuyFromBanner, cfg.DQ_Banner or "Legacy", "gems", need >= 10 and 10 or 1)
+            return true
+        elseif cls:find("story", 1, true) and cfg.DQ_PlayStory ~= false and remotes.Matchmaking and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Story (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            AutoExtras.EnsureTeamForMode("Story")
+            invokeRemote(remotes.Matchmaking, "namek_level_1")
+            return true
+        elseif cls:find("challenge", 1, true) and cfg.DQ_PlayChallenge ~= false and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Challenge (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            if remotes.Matchmaking then invokeRemote(remotes.Matchmaking, "__challenge") end
+            return true
+        elseif (cls:find("wave", 1, true) or cls:find("infinite", 1, true)) and cfg.DQ_PlayWave ~= false and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Waves (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            if remotes.Matchmaking then invokeRemote(remotes.Matchmaking, "namek_infinite") end
+            return true
+        elseif cls:find("multiplayer", 1, true) and cfg.DQ_PlayMultiplayer == true and remotes.Matchmaking and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Multiplayer (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            invokeRemote(remotes.Matchmaking, "__challenge")
+            return true
+        elseif cls:find("kill", 1, true) and cfg.DQ_PlayKills == true and remotes.Matchmaking and not cfg.DryRun then
+            setExtrasModeReady("Daily Quests", true)
+            state.dqStatus = string.format("Kills (%d/%d)", q.prog, q.goal)
+            state.status = "DQ: " .. state.dqStatus
+            invokeRemote(remotes.Matchmaking, "namek_infinite")
+            return true
+        end
+    end
+    setExtrasModeReady("Daily Quests", false)
+    state.dqStatus = "Waiting (" .. tostring(#dq.pending) .. " skipped)"
+    return false
+end
+
+local function stepFarmRerolls(cfg, remotes)
+    if not cfg.AutoFarmRerolls then
+        setExtrasModeReady("Farm Reroll", false)
+        return false
+    end
+    local skip = type(cfg.FarmRerollsSkipSteps) == "table" and cfg.FarmRerollsSkipSteps or {}
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or {}
+    local am = type(ENV) == "table" and ENV._AM_ENGINE or nil
+
+    -- Step 1: Daily Challenge
+    if not skip[1] and not skip["1"] then
+        local dcCleared = (type(ENV) == "table" and ENV._AMAIN_DAILY_CLEARED_DAY == getUtcServerDayKey())
+        if not dcCleared and remotes.Matchmaking and not cfg.DryRun then
+            setExtrasModeReady("Farm Reroll", true)
+            state.frStatus = "1/7 Daily Challenge"
+            state.status = "Farm Reroll: " .. state.frStatus
+            AutoExtras.EnsureTeamForMode("Daily Challenge")
+            invokeRemote(remotes.Matchmaking, "__daily_challenge")
+            return true
+        end
+    end
+
+    -- Step 2: Daily Quests
+    if not skip[2] and not skip["2"] then
+        local dq = inspectDailyQuests()
+        if not dq.allDone then
+            setExtrasModeReady("Farm Reroll", true)
+            state.frStatus = "2/7 Daily Quests"
+            local dqCfg = deepCopy(cfg)
+            dqCfg.AutoDailyQuests = true
+            if stepDailyQuests(dqCfg, remotes) then return true end
+        end
+    end
+
+    -- Step 3: Gambler's Shop (buy Dungeon Keys + Star Remnants with Sacred Treasures)
+    if not skip[3] and not skip["3"] and remotes.BuyGamblerShop and not cfg.DryRun then
+        local wheels = tonumber(norm.shibuya_wheel) or 0
+        if wheels >= 10 and not state.frGamblerDone then
+            state.frGamblerDone = true
+            state.frStatus = "3/7 Gambler's Shop"
+            state.status = "Farm Reroll: " .. state.frStatus
+            invokeRemote(remotes.BuyGamblerShop, "dungeon_key")
+            task.wait(0.4)
+            if wheels >= 55 then invokeRemote(remotes.BuyGamblerShop, "star_remnant_limited_1") end
+            return true
+        end
+    end
+
+    -- Step 4: Traveling Merchant (buy Star Remnants)
+    if not skip[4] and not skip["4"] and remotes.BuyMerchant and not cfg.DryRun and not state.frMerchantDone then
+        local data = loadGameData()
+        local tm = data.TravellingMerchantServiceClient
+        local stock = type(tm) == "table" and tm.shop_items_for_sale or nil
+        if type(stock) == "table" then
+            state.frMerchantDone = true
+            for k, it in pairs(stock) do
+                local id = type(it) == "table" and tostring(it.id or k) or tostring(k)
+                if id:lower():find("star_remnant", 1, true) then
+                    state.frStatus = "4/7 Merchant Remnants"
+                    state.status = "Farm Reroll: " .. state.frStatus
+                    invokeRemote(remotes.BuyMerchant, k)
+                    return true
+                end
+            end
+        end
+    end
+
+    -- Step 5: Dungeon (burn all Dungeon Keys)
+    if not skip[5] and not skip["5"] then
+        local dKeys = tonumber(norm.dungeon_key) or 0
+        local dData = sess and sess.profile_data and sess.profile_data.dungeon_data
+        local dStarted = type(dData) == "table" and (dData._started == true or dData.active == true)
+        if (dKeys > 0 or dStarted) and remotes.DungeonStart and not cfg.DryRun then
+            setExtrasModeReady("Farm Reroll", true)
+            state.frStatus = "5/7 Dungeon (" .. tostring(dKeys) .. " keys)"
+            state.status = "Farm Reroll: " .. state.frStatus
+            AutoExtras.EnsureTeamForMode("Dungeon")
+            if not dStarted then invokeRemote(remotes.DungeonStart) end
+            return true
+        end
+    end
+
+    -- Step 6: Sacred Treasure (Shibuya Infinite) if enabled
+    if cfg.FarmRerollsSacredTreasure and not skip[6] and not skip["6"] and remotes.Matchmaking and not cfg.DryRun then
+        local wheels = tonumber(norm.shibuya_wheel) or 0
+        if wheels < 55 then
+            setExtrasModeReady("Farm Reroll", true)
+            state.frStatus = "6/7 Sacred Treasure (" .. tostring(wheels) .. "/55)"
+            state.status = "Farm Reroll: " .. state.frStatus
+            invokeRemote(remotes.Matchmaking, "shibuya_infinite")
+            return true
+        end
+    end
+
+    -- Step 7: Summer Hunt (Pearls)
+    if not skip[7] and not skip["7"] and remotes.Matchmaking and not cfg.DryRun then
+        setExtrasModeReady("Farm Reroll", true)
+        state.frStatus = "7/7 Summer Hunt"
+        state.status = "Farm Reroll: " .. state.frStatus
+        AutoExtras.EnsureTeamForMode("Summer Hunt")
+        invokeRemote(remotes.Matchmaking, "summer2_event")
+        return true
+    end
+
+    setExtrasModeReady("Farm Reroll", false)
+    state.frStatus = "Route Complete (Resets 07:00)"
+    return false
+end
+
+function AutoExtras.GetDailyQuestStatus()
+    local dq = inspectDailyQuests()
+    return {
+        allDone = dq.allDone,
+        pendingCount = #dq.pending,
+        claimableCount = #dq.claimable,
+        status = state.dqStatus or (dq.allDone and "All Done!" or (#dq.pending .. " left")),
+        farmRerollStatus = state.frStatus or "Off",
+    }
+end
+
 function AutoExtras.Step(userCfg)
     local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
     local remotes = getRemotes()
@@ -19779,6 +20657,8 @@ function AutoExtras.Step(userCfg)
         local day = getUtcServerDayKey()
         if day ~= state.lastDay then
             state.lastDay = day
+            state.frGamblerDone = false
+            state.frMerchantDone = false
             if not cfg.DryRun then invokeRemote(remotes.BackToLobby) end
             return
         end
@@ -19786,6 +20666,12 @@ function AutoExtras.Step(userCfg)
 
     if AutoExtras.IsLobby() then
         stepProgressionLobby(cfg, remotes)
+        if os.clock() >= (state.nextDqStepAt or 0) then
+            state.nextDqStepAt = os.clock() + 3.5
+            if not stepFarmRerolls(cfg, remotes) then
+                stepDailyQuests(cfg, remotes)
+            end
+        end
     else
         playMacroInMatch(cfg, remotes)
     end
@@ -20048,6 +20934,11 @@ local function makeDefaultPlaceCfg()
         LeakAheadPct = 0.08,
         LeakAttackers = {},
         SmartFarmUpgrade = false,
+        AutoPlayMode = "Manual",
+        SmartPlayStyle = "Balanced",
+        PlaceFirst = "Script Decides",
+        ActivePreset = "Default",
+        AutoEquipPresetUnits = false,
         AutoUseAbilities = false,
         AntiPunishments = false,
         ShowNextPlacement = false,
@@ -20099,6 +20990,10 @@ local function makeDefaultMainCfg()
         PortalMinTier = 0,
         PortalMaxTier = 0,
         PortalHighFirst = true,
+        PortalLanes = {},
+        PortalSkipDebuffs = {},
+        PortalDebuffMinTier = 0,
+        PortalPreferBuffs = {},
         AutoJoinOtherPortals = false,
         JoinMinTier = 0,
         JoinMaxTier = 0,
@@ -20106,10 +21001,23 @@ local function makeDefaultMainCfg()
         AutoDeletePortals = false,
         PortalDeleteMaxTier = 0,
         PortalDeleteFilter = "",
+        PortalDeleteKeepMin = 0,
+        NextPortalUseCustom = false,
+        NextPortalItemFilter = "",
+        NextPortalMinTier = 0,
+        NextPortalMaxTier = 0,
+        NextPortalHighFirst = true,
+        NextPortalLanes = {},
+        NextPortalSkipDebuffs = {},
         AutoClaimClearRewards = false,
         ArtifactRewardLevelId = "",
         ArtifactRewardDifficulty = "Hard",
         ArtifactRewardIds = {},
+        ArtifactAutoSelectActive = true,
+        ArtifactStopOnGrade = false,
+        ArtifactStopGrade = "SSS",
+        AutoDeleteArtifacts = false,
+        ArtifactDeleteUnderGrade = "B-",
         VoteLoseAtWave = false,
         VoteLoseWave = 15,
         AutoLeaveAtWave = false,
@@ -20192,6 +21100,7 @@ local function makeDefaultWebhookCfg()
         SendOnDefeat = true,
         PingOnRareDrop = true,
         SendOnDungeonChest = true,
+        SendOnDailyQuestsComplete = true,
     }
 end
 
@@ -20204,6 +21113,10 @@ local function makeDefaultMiscCfg()
         AutoClaimBattlepass = false,
         AutoClaimDailyReward = false,
         AutoClaimLevelRewards = false,
+        AutoClaimHolidayCalendar = false,
+        AutoBuyGamblerShop = false,
+        GamblerShopItems = { dungeon_key = true, star_remnant_limited_1 = true },
+        KeepSacredTreasures = 0,
         CodeInput = "",
         AutoRedeemAllCodes = false,
         GoldShopItems = {},
@@ -20257,6 +21170,8 @@ local function makeDefaultEventsCfg()
         RoomScoreWood = 4,
         RoomScoreMoney = 2,
         RoomScoreShop = 1,
+        RoomScoreShrine = 1,
+        RoomLookaheadWeight = 0.9,
         AvoidCurseRooms = true,
         CursesToAvoid = {},
         AvoidMapRooms = false,
@@ -20284,6 +21199,7 @@ local function makeDefaultEventsCfg()
         StadiumSurvivalFallback = "Fight",
         AutoStadiumElevator = true,
         AutoStadiumNextFloor = true,
+        AutoStadiumRetry = true,
         AutoStadiumSkipHorde = true,
         AutoStadiumHeal = true,
         StadiumHealBelowPct = 70,
@@ -20296,7 +21212,10 @@ local function makeDefaultEventsCfg()
         AutoStadiumWalls = true,
         AutoStadiumDefenses = true,
         AutoStadiumCharms = true,
+        StadiumCharmMinEnemies = 8,
         AutoStadiumAutoEquipCharms = true,
+        AutoStadiumDeleteCharms = false,
+        StadiumKeepCharmRollPct = 70,
         AutoStadiumShop = true,
         AutoStadiumBuyUpgrades = true,
         AutoStadiumBuyGums = true,
@@ -20307,9 +21226,21 @@ local function makeDefaultEventsCfg()
     }
 end
 
-local function makeDefaultExtrasCfg()
+    local function makeDefaultExtrasCfg()
     return {
         TickRate = 0.6,
+        AutoDailyQuests = false,
+        DQ_ClaimDone = true,
+        DQ_PlayStory = true,
+        DQ_PlayChallenge = true,
+        DQ_PlayWave = true,
+        DQ_PlaySummon = true,
+        DQ_PlayMultiplayer = false,
+        DQ_PlayKills = false,
+        DQ_Banner = "Legacy",
+        AutoFarmRerolls = false,
+        FarmRerollsSacredTreasure = false,
+        FarmRerollsSkipSteps = {},
         AutoRelics = false,
         RelicsToCraft = {},
         CraftUntilHave = 1,
@@ -24433,6 +25364,17 @@ local function buildMainTab()
     configToggle(owned, "Pick Highest Tier First", nil, "PortalHighFirst")
     tierSelector(owned, "Min Tier", "0 = any tier (T0 auto-allowed)", "PortalMinTier")
     tierSelector(owned, "Max Tier", "0 = unlimited", "PortalMaxTier")
+    makeMultiDropdownCard(owned, "Portal Lanes Filter", "Empty = any lane count (Sky Portals: 1-3 lanes)", function()
+        return {
+            { value = "1", label = "1 Lane" },
+            { value = "2", label = "2 Lanes" },
+            { value = "3", label = "3 Lanes" },
+        }
+    end, function() return mainCfg.PortalLanes end, function(set) mainCfg.PortalLanes = set end, { compact = true, searchable = false })
+    configToggle(owned, "Use Custom Next Portal Filter", "Override tier/order when picking Next Portal in-match", "NextPortalUseCustom")
+    tierSelector(owned, "Next Min Tier", "Used when Custom Next Portal Filter is ON", "NextPortalMinTier")
+    tierSelector(owned, "Next Max Tier", "0 = unlimited", "NextPortalMaxTier")
+    configToggle(owned, "Next Portal Highest First", nil, "NextPortalHighFirst")
     makeTextInputCard(owned, "Name / ID Filter", "Blank matches any portal (synced with Portal Type)",
         function() return mainCfg.PortalItemFilter end,
         function(v)
@@ -24446,6 +25388,10 @@ local function buildMainTab()
     tierSelector(public, "Max Tier", "0 = unlimited", "JoinMaxTier")
     configToggle(cleanup, "Auto Delete Portals", nil, "AutoDeletePortals")
     tierSelector(cleanup, "Max Tier to Delete", "0 = no tier rule", "PortalDeleteMaxTier")
+    makeTextInputCard(cleanup, "Keep At Least N Portals", "0 = delete all matching; e.g. 3 keeps top 3",
+        function() return tostring(mainCfg.PortalDeleteKeepMin or 0) end,
+        function(v) mainCfg.PortalDeleteKeepMin = math.max(0, math.floor(tonumber(v) or 0)) end,
+        compact)
 
     local resultsLeft, resultsRight = makeColumns(results)
     local continueRun = makeGroup(resultsLeft, "ContinueRun", "Continue the run")
@@ -24463,6 +25409,25 @@ local function buildMainTab()
     configToggle(continueRun, "Auto Replay", nil, "AutoReplay")
     configToggle(finish, "Auto Leave After Match", nil, "AutoLeave")
     configToggle(rewards, "Claim First-Clear Rewards", "Claims in the lobby", "AutoClaimClearRewards")
+    configToggle(rewards, "Auto Pick Active Artifact Stage", "Follows the current rotating Artifact stage automatically", "ArtifactAutoSelectActive")
+    configToggle(rewards, "Stop Artifact When Grade Obtained", "Stops Artifact farming once target grade is in bag", "ArtifactStopOnGrade")
+    makeDropdownCard(rewards, "Artifact Target Grade", nil, function()
+        local gs = { "SSS", "SS+", "SS", "S+", "S", "S-", "A+", "A", "A-" }
+        local out = {}
+        for _, g in ipairs(gs) do table.insert(out, { value = g, label = g }) end
+        return out
+    end, function() return tostring(mainCfg.ArtifactStopGrade or "SSS") end, function(opt)
+        mainCfg.ArtifactStopGrade = tostring(opt.value or "SSS")
+    end, { compact = true, searchable = false })
+    configToggle(rewards, "Auto Delete Artifacts Under Grade", "Deletes unequipped artifacts below cutoff grade", "AutoDeleteArtifacts")
+    makeDropdownCard(rewards, "Delete Artifacts Under", nil, function()
+        local gs = { "S", "A+", "A", "A-", "B+", "B", "B-", "C+", "C", "D" }
+        local out = {}
+        for _, g in ipairs(gs) do table.insert(out, { value = g, label = "< " .. g }) end
+        return out
+    end, function() return tostring(mainCfg.ArtifactDeleteUnderGrade or "B-") end, function(opt)
+        mainCfg.ArtifactDeleteUnderGrade = tostring(opt.value or "B-")
+    end, { compact = true, searchable = false })
 end
 
 -- ============================================================================
@@ -24502,6 +25467,35 @@ local function buildPlacementTab()
         function() return placeCfg.AutoPlace end,
         function(v) placeCfg.AutoPlace = v end,
         { compact = true })
+    makeDropdownCard(area, "Auto Play Mode", "Smart auto-tunes Farm/DPS pacing by wave", function()
+        return {
+            { value = "Manual", label = "Manual Settings" },
+            { value = "Smart", label = "Smart Play Style" },
+        }
+    end, function() return tostring(placeCfg.AutoPlayMode or "Manual") end, function(opt)
+        placeCfg.AutoPlayMode = tostring(opt.value or "Manual")
+    end, { compact = true, searchable = false })
+    makeDropdownCard(area, "Smart Play Style", "Used when Auto Play Mode = Smart", function()
+        return {
+            { value = "Balanced", label = "Balanced (1 DPS -> Farms -> DPS)" },
+            { value = "Aggressive", label = "Aggressive (Rush DPS Early)" },
+            { value = "Economy", label = "Economy (Max Farms First)" },
+            { value = "Boss", label = "Boss Focus (Early Eco -> Boss DPS)" },
+        }
+    end, function() return tostring(placeCfg.SmartPlayStyle or "Balanced") end, function(opt)
+        placeCfg.SmartPlayStyle = tostring(opt.value or "Balanced")
+    end, { compact = true, searchable = false })
+    makeDropdownCard(area, "Place First", "Override which role gets placed first", function()
+        return {
+            { value = "Script Decides", label = "Script Decides" },
+            { value = "Farms", label = "Farms First" },
+            { value = "DPS", label = "DPS First" },
+            { value = "Hill", label = "Hill / Hybrid First" },
+            { value = "Ground", label = "Ground First" },
+        }
+    end, function() return tostring(placeCfg.PlaceFirst or "Script Decides") end, function(opt)
+        placeCfg.PlaceFirst = tostring(opt.value or "Script Decides")
+    end, { compact = true, searchable = false })
     slider(area, "Path Position", "TargetPathPos", 0, 1, 0.01, percent)
     slider(area, "Place Area Size", "AreaRadius", 10, 30, 1, function(value)
         return tostring(math.floor(value)) .. " st"
@@ -26701,6 +27695,10 @@ local function buildConfigTab()
         function() return webhookCfg.SendOnDungeonChest ~= false end,
         function(v) webhookCfg.SendOnDungeonChest = v end,
         { compact = true, accent = C.gold })
+    makeToggle(whNotif, "Notify Daily Quests Complete", "แจ้งเตือน Discord เมื่อทำ Daily Quests ครบทุกเควสแล้ว",
+        function() return webhookCfg.SendOnDailyQuestsComplete ~= false end,
+        function(v) webhookCfg.SendOnDailyQuestsComplete = v end,
+        { compact = true, accent = C.green })
 
     local testWhBtn = button(whNotif, "Test Webhook", UDim2.fromOffset(0, 0), UDim2.new(1, -2, 0, 40), C.accentSurface, C.purple, 12)
     testWhBtn.Name = "TestWebhook"
@@ -27293,12 +28291,16 @@ local function buildEventsTab()
     end, { compact = true, searchable = false })
     evToggle(stRunGrp, "Auto Enter Stadium Elevator", "วาร์ปลิฟต์จาก Lobby หลักเข้า Heaven's Stadium อัตโนมัติ", "AutoStadiumElevator", C.cyan)
     evToggle(stRunGrp, "Auto Next Floor / Replay", "จบด่านแล้วกดไปชั้นถัดไป (Climb) หรือเล่นซ้ำ (Fight/Training/Survival) ทันที", "AutoStadiumNextFloor", C.green)
+    evToggle(stRunGrp, "Auto Retry Failed Floor", "แพ้แล้วกดลองใหม่ชั้นเดิมอัตโนมัติ", "AutoStadiumRetry", C.gold)
 
     evToggle(stMatchGrp, "Auto Skip Horde", "กดข้าม Horde (Send Next Horde?) อัตโนมัติเพื่อเคลียร์ไวขึ้น", "AutoStadiumSkipHorde", C.gold)
     evToggle(stMatchGrp, "Auto Place & Repair Free Walls", "วางกำแพงฟรี 4-12 อันขวางดึงทางซอมบี้ตามเส้น _routes + ซ่อมกำแพงที่พัง", "AutoStadiumWalls", C.gold)
     evToggle(stMatchGrp, "Auto Place Stadium Defenses", "วาง Decoy / Pumpkin Mine / Air Cannon / Gummy / Sniper Tower ตามเส้นซอมบี้", "AutoStadiumDefenses", C.purple)
-    evToggle(stMatchGrp, "Auto Use Active Charms", "กดใช้สกิล Charm (เช่น Clockwork Round แช่แข็งซอมบี้) อัตโนมัติเมื่อพร้อม", "AutoStadiumCharms", C.cyan)
+    evToggle(stMatchGrp, "Auto Use Active Charms", "กดใช้สกิล Charm (เช่น Clockwork Round แช่แข็งซอมบี้) อัตโนมัติเมื่อมอนถึงเกณฑ์", "AutoStadiumCharms", C.cyan)
+    evNumInput(stMatchGrp, "Use Charm At Enemies >=", "8", "StadiumCharmMinEnemies")
     evToggle(stMatchGrp, "Auto-Equip Best 3 Charms", "สวม Charm 3 ช่องที่ดีที่สุดอัตโนมัติในล็อบบี้ (Secret > Mythic > Legendary + Roll%)", "AutoStadiumAutoEquipCharms", C.pink)
+    evToggle(stMatchGrp, "Auto Delete Low-Roll Charms", "ลบ Stadium Charm ที่ไม่ได้สวมและ Roll% ต่ำกว่าเกณฑ์อัตโนมัติ", "AutoStadiumDeleteCharms", C.red)
+    evNumInput(stMatchGrp, "Keep Charm Roll >= (%)", "70", "StadiumKeepCharmRollPct")
 
     evToggle(stShopGrp, "Auto Heal HP (Texture Gum)", "ใช้ Texture Gum ฮีล +25% HP อัตโนมัติเมื่อเลือดต่ำกว่าเกณฑ์", "AutoStadiumHeal", C.green)
     evNumInput(stShopGrp, "Heal Below HP (%)", "70", "StadiumHealBelowPct")
@@ -27458,6 +28460,8 @@ local function buildEventsTab()
     evNumInput(dCore, "Score: Wood Chest Room", "4", "RoomScoreWood")
     evNumInput(dCore, "Score: Money Room", "2", "RoomScoreMoney")
     evNumInput(dCore, "Score: Shop Room", "1", "RoomScoreShop")
+    evNumInput(dCore, "Score: Shrine Room", "1", "RoomScoreShrine")
+    evNumInput(dCore, "Lookahead Weight (0.0 - 1.0)", "0.9", "RoomLookaheadWeight")
 
     evToggle(dFilters, "Avoid Curse Rooms", "Penalizes curse rooms when choosing path", "AvoidCurseRooms", C.red)
     makeMultiDropdownCard(dFilters, "Curses To Avoid", "Empty = avoid all curses", function()
@@ -27695,7 +28699,7 @@ local function buildProgressionTab()
     end)
 
     exToggle(tGrp, "Auto Team Swap", "Loads assigned loadout slot per mode in lobby", "AutoTeamSwap", C.cyan)
-    local teamModes = { "Story", "Legend", "Raid", "Challenge", "Summer Hunt", "Dungeon", "Misty Village" }
+    local teamModes = { "Story", "Legend Stages", "Raid", "Artifact Stage", "Infinity Mansion", "Challenge", "Daily Challenge", "Portals", "Summer Hunt", "Dungeon", "Misty Village", "Heaven's Stadium" }
     local selectedTeamMode = "Story"
     makeDropdownCard(tGrp, "Mode", nil, function()
         local out = {}
@@ -27716,6 +28720,11 @@ local function buildProgressionTab()
         extrasCfg.TeamByMode = extrasCfg.TeamByMode or {}
         extrasCfg.TeamByMode[selectedTeamMode] = item.value ~= "" and tonumber(item.value) or nil
     end, { compact = true, searchable = false })
+
+    -- Daily Quests & 7-Step Farm Rerolls Route
+    exToggle(tGrp, "Auto Daily Quests", "วิ่งทำ Daily Quests อัตโนมัติ (Summon/Story/Challenge/Waves) จนครบ Daily Quests Complete!", "AutoDailyQuests", C.green)
+    exToggle(tGrp, "Auto Farm Rerolls (7-Step Route)", "วิ่งรูทฟาร์มโทเคนรีโรล 7 ขั้นตอนอัตโนมัติ (Daily -> DQ -> Gambler -> Merchant -> Dungeon -> Shibuya -> Summer)", "AutoFarmRerolls", C.gold)
+    exToggle(tGrp, "Include Step 6: Sacred Treasure", "เพิ่มขั้นตอนลง Shibuya หา Sacred Treasure เข้าไปในรูท Farm Rerolls", "FarmRerollsSacredTreasure")
 end
 
 -- ============================================================================
@@ -27974,6 +28983,7 @@ local function buildMiscTab()
     miscToggle(qGrp, "Auto Claim Battlepass", "Claims unlocked battlepass tiers", "AutoClaimBattlepass")
     miscToggle(qGrp, "Auto Claim Daily Reward", "Claims daily login reward automatically", "AutoClaimDailyReward")
     miscToggle(qGrp, "Auto Claim Level Rewards", "Claims account level milestone rewards", "AutoClaimLevelRewards")
+    miscToggle(qGrp, "Auto Claim Holiday Calendar", "กดรับรางวัล Holiday / Christmas Calendar อัตโนมัติทุกวัน", "AutoClaimHolidayCalendar", C.pink)
 
     makeTextInputCard(cGrp, "Code", "Enter code...",
         function() return miscCfg.CodeInput end,
@@ -28018,6 +29028,8 @@ local function buildMiscTab()
     end, function() return miscCfg.GoldShopItems end, function(set) miscCfg.GoldShopItems = set end,
     { compact = true, searchable = true })
     miscNumInput(goldGrp, "Keep Gold Minimum", "0", "KeepGold")
+    miscToggle(goldGrp, "Auto Buy Gambler's Shop", "ซื้อ Dungeon Key & Star Remnants จากร้าน Gambler อัตโนมัติด้วย Sacred Treasure", "AutoBuyGamblerShop", C.pink)
+    miscNumInput(goldGrp, "Keep Sacred Treasures", "0", "KeepSacredTreasures")
 
     miscToggle(sumGrp, "Auto Summon", "Pulls on selected banner automatically", "AutoSummon", C.purple)
     makeDropdownCard(sumGrp, "Banner", nil, function()

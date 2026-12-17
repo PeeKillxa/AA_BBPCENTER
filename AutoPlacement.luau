@@ -47,6 +47,11 @@ local DEFAULT_CONFIG = {
     MinRoadOffset = 3.0,
     PlaceFarms = true,
     AutoPlace = true,
+    AutoPlayMode = "Manual", -- Manual | Smart
+    SmartPlayStyle = "Balanced", -- Balanced | Aggressive | Economy | Boss
+    PlaceFirst = "Script Decides", -- Script Decides | Farms | DPS | Hill | Ground
+    ActivePreset = "Default",
+    AutoEquipPresetUnits = false,
     FarmsBeforeAttackers = false,
     HybridPreferHill = false,
     FaceRoad = true,
@@ -910,8 +915,24 @@ local function getEquippedSlots(core, cfg)
             end
         end
     end
+    local placeFirst = tostring(cfg.PlaceFirst or "Script Decides")
+    local function isHillUnit(u)
+        local d = u.def
+        if type(d) ~= "table" then return false end
+        return d.hill_unit == true or d.hybrid_placement == true or tostring(d.placement_type or ""):lower():find("hill", 1, true) ~= nil
+    end
     table.sort(result, function(a, b)
-        if cfg.FarmsBeforeAttackers and a.isFarm ~= b.isFarm then
+        if placeFirst == "Farms" and a.isFarm ~= b.isFarm then
+            return a.isFarm
+        elseif placeFirst == "DPS" and a.isFarm ~= b.isFarm then
+            return not a.isFarm
+        elseif placeFirst == "Hill" then
+            local ah, bh = (not a.isFarm) and isHillUnit(a), (not b.isFarm) and isHillUnit(b)
+            if ah ~= bh then return ah end
+        elseif placeFirst == "Ground" then
+            local ag, bg = (not a.isFarm) and (not isHillUnit(a)), (not b.isFarm) and (not isHillUnit(b))
+            if ag ~= bg then return ag end
+        elseif cfg.FarmsBeforeAttackers and a.isFarm ~= b.isFarm then
             return a.isFarm
         end
         if a.order ~= b.order then
@@ -2622,14 +2643,40 @@ function AutoPlace.Step(cfg)
     end
 
     local myAttackers = 0
+    local myFarms = 0
     for _, u in ipairs(placed) do
-        if u.isMine and u.model and not u.isFarm then
-            myAttackers += 1
+        if u.isMine and u.model then
+            if u.isFarm then myFarms += 1 else myAttackers += 1 end
         end
     end
     local curWave = AutoPlace.GetWave()
     local farmsSoldOut = state.soldFarms or (cfg.AutoSellFarmsAtWave == true and curWave >= (tonumber(cfg.SellFarmsWave) or 15))
     local allowFarms = (cfg.PlaceFarms ~= false) and not farmsSoldOut
+
+    -- Smart Play Style dynamic overlay (does not mutate saved user config)
+    if tostring(cfg.AutoPlayMode or "Manual") == "Smart" then
+        local style = tostring(cfg.SmartPlayStyle or "Balanced")
+        local eff = {}
+        for k, v in pairs(cfg) do eff[k] = v end
+        if style == "Aggressive" then
+            eff.FarmsBeforeAttackers = (myAttackers >= 2)
+            eff.UpgradeFarmsFirst = (myAttackers >= 3 and curWave >= 4)
+            eff.SmartFarmUpgrade = true
+        elseif style == "Economy" then
+            eff.FarmsBeforeAttackers = (myAttackers >= 1 or curWave <= 1)
+            eff.UpgradeFarmsFirst = true
+            eff.SmartFarmUpgrade = true
+        elseif style == "Boss" then
+            eff.FarmsBeforeAttackers = (myAttackers >= 1 and curWave <= 6)
+            eff.UpgradeFarmsFirst = (curWave <= 8)
+            eff.SmartFarmUpgrade = true
+        else -- Balanced
+            eff.FarmsBeforeAttackers = (myAttackers >= 1)
+            eff.UpgradeFarmsFirst = true
+            eff.SmartFarmUpgrade = true
+        end
+        cfg = eff
+    end
 
     local hasUnplacedFarm = false
     if cfg.AutoPlace ~= false and allowFarms and cfg.FarmsBeforeAttackers then
@@ -3040,6 +3087,114 @@ function AutoPlace.Stop()
         pcall(task.cancel, state.thread)
         state.thread = nil
     end
+end
+
+-- =========================================================================
+-- Auto Play Presets & Preset Team Auto-Equip
+-- =========================================================================
+local HttpService_AP = game:GetService("HttpService")
+local PRESETS_FILE = "AutoHub_AP_Presets.json"
+local presetsCache = nil
+
+local function loadPresetsDisk()
+    if type(presetsCache) == "table" then return presetsCache end
+    presetsCache = {}
+    if type(readfile) == "function" and (type(isfile) ~= "function" or isfile(PRESETS_FILE)) then
+        local ok, raw = pcall(readfile, PRESETS_FILE)
+        if ok and type(raw) == "string" and #raw > 2 then
+            local okJ, dec = pcall(function() return HttpService_AP:JSONDecode(raw) end)
+            if okJ and type(dec) == "table" then presetsCache = dec end
+        end
+    end
+    return presetsCache
+end
+
+local function savePresetsDisk()
+    if type(writefile) == "function" and type(presetsCache) == "table" then
+        pcall(function() writefile(PRESETS_FILE, HttpService_AP:JSONEncode(presetsCache)) end)
+    end
+end
+
+function AutoPlace.ListPresets()
+    local map = loadPresetsDisk()
+    local out = {}
+    for name in pairs(map) do table.insert(out, name) end
+    table.sort(out)
+    return out
+end
+
+function AutoPlace.GetPreset(name)
+    local map = loadPresetsDisk()
+    return map[tostring(name or "")]
+end
+
+function AutoPlace.SavePreset(name, cfgToSave, saveCurrentTeam)
+    name = tostring(name or ""):match("^%s*(.-)%s*$")
+    if name == "" then return false, "empty_name" end
+    local map = loadPresetsDisk()
+    local entry = type(map[name]) == "table" and map[name] or {}
+    local snap = {}
+    local srcCfg = type(cfgToSave) == "table" and cfgToSave or (state.cfg or DEFAULT_CONFIG)
+    for k, v in pairs(srcCfg) do
+        if type(v) == "boolean" or type(v) == "number" or type(v) == "string" or type(v) == "table" then
+            snap[k] = v
+        end
+    end
+    entry.config = snap
+    if saveCurrentTeam then
+        local teamUuids = {}
+        pcall(function()
+            local core = loadCore()
+            local eq = getEquippedUnits(core, DEFAULT_CONFIG)
+            for _, u in ipairs(eq) do
+                if u.uuid and u.uuid ~= "" then table.insert(teamUuids, u.uuid) end
+            end
+        end)
+        entry.team = teamUuids
+    end
+    map[name] = entry
+    savePresetsDisk()
+    return true, entry
+end
+
+function AutoPlace.DeletePreset(name)
+    local map = loadPresetsDisk()
+    if not map[tostring(name or "")] then return false end
+    map[tostring(name or "")] = nil
+    savePresetsDisk()
+    return true
+end
+
+function AutoPlace.EquipPresetTeam(name)
+    local map = loadPresetsDisk()
+    local entry = map[tostring(name or "")]
+    if type(entry) ~= "table" or type(entry.team) ~= "table" or #entry.team == 0 then
+        return false, "no_team_saved"
+    end
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local unequipAll = ep and ep:FindFirstChild("unequip_all")
+    local equipUnit = ep and ep:FindFirstChild("equip_unit")
+    if not equipUnit then return false, "remote_missing" end
+    if unequipAll then pcall(function() unequipAll:InvokeServer() end); task.wait(0.25) end
+    local okCount = 0
+    for _, uuid in ipairs(entry.team) do
+        local ok = pcall(function() equipUnit:InvokeServer(uuid) end)
+        if ok then okCount += 1 end
+        task.wait(0.15)
+    end
+    return okCount > 0, okCount
+end
+
+function AutoPlace.LoadPreset(name, equipTeam)
+    local map = loadPresetsDisk()
+    local entry = map[tostring(name or "")]
+    if type(entry) ~= "table" or type(entry.config) ~= "table" then return false, "not_found" end
+    AutoPlace.SetConfig(entry.config)
+    if equipTeam or entry.config.AutoEquipPresetUnits == true then
+        pcall(AutoPlace.EquipPresetTeam, name)
+    end
+    return true, entry.config
 end
 
 if type(getgenv) == "function" then

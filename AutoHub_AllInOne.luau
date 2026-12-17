@@ -25403,9 +25403,20 @@ local function normalizeOrderMap(orderTbl)
     return out
 end
 
-local function makeUnitOrderBoard(parent, orderTbl, opts)
+local function makeUnitOrderBoard(parent, orderSource, opts)
     opts = opts or {}
     local showCap = opts.showCap == true
+    local function getOrderTbl()
+        if type(orderSource) == "string" then
+            if type(placeCfg[orderSource]) ~= "table" then
+                placeCfg[orderSource] = { 1, 2, 3, 4, 5, 6 }
+            end
+            return placeCfg[orderSource]
+        elseif type(orderSource) == "function" then
+            return orderSource()
+        end
+        return orderSource
+    end
     local subtitleText = opts.subtitle
     if subtitleText and subtitleText ~= "" then
         label(parent, subtitleText, { 2, 0, 1, -4, 0, 16 }, 11, C.muted)
@@ -25554,6 +25565,7 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
 
         addConnection(upBtn.Activated, function()
             if posIdx <= 1 then return end
+            local orderTbl = getOrderTbl()
             local ordered = normalizeOrderMap(orderTbl)
             ordered[posIdx], ordered[posIdx - 1] = ordered[posIdx - 1], ordered[posIdx]
             for rIdx, sNum in ipairs(ordered) do
@@ -25563,6 +25575,7 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
         end)
         addConnection(downBtn.Activated, function()
             if posIdx >= 6 then return end
+            local orderTbl = getOrderTbl()
             local ordered = normalizeOrderMap(orderTbl)
             ordered[posIdx], ordered[posIdx + 1] = ordered[posIdx + 1], ordered[posIdx]
             for rIdx, sNum in ipairs(ordered) do
@@ -25610,6 +25623,7 @@ local function makeUnitOrderBoard(parent, orderTbl, opts)
     end
 
     paintBoard = function()
+        local orderTbl = getOrderTbl()
         local ordered = normalizeOrderMap(orderTbl)
         local eqMap = S.equippedUnits
         for posIdx, slotNum in ipairs(ordered) do
@@ -26378,7 +26392,7 @@ local function buildPlacementTab()
     rule(farms, "Place Farms", "PlaceFarms", "Include economy units")
     rule(farms, "Farms Before Attackers", "FarmsBeforeAttackers")
     local placeOrderGroup = makeGroup(rulesRight, "PlacementOrder", "Placement order (ลำดับการวางตัว)")
-    makeUnitOrderBoard(placeOrderGroup, placeCfg.SlotOrder, {
+    makeUnitOrderBoard(placeOrderGroup, "SlotOrder", {
         showCap = false,
         subtitle = "ตัวด้านบนสุด (#1) จะถูกวางลงสนามก่อนเสมอ (กด ▲/▼ เพื่อสลับลำดับ)",
     })
@@ -26769,7 +26783,7 @@ local function buildMatchTab()
     end)
 
     local upgradeCaps = makeGroup(upgradesRight, "UnitUpgradeOrder", "Upgrade order & max cap (ลำดับอัพตัว)")
-    makeUnitOrderBoard(upgradeCaps, placeCfg.SlotUpgradeOrder, {
+    makeUnitOrderBoard(upgradeCaps, "SlotUpgradeOrder", {
         showCap = true,
         subtitle = "เรียงลำดับตัวที่จะให้อัพก่อน (#1 ก่อนเสมอ) + เลือกขั้นสูงสุด (Max / 0 / 1..N)",
     })
@@ -28508,12 +28522,13 @@ local function importConfigCode(raw)
         repaintAll()
         onConfigCommit()
         return true, string.format("Imported %d XT settings (%d XT-only skipped)", applied, skipped)
-    elseif text:sub(1, 5) == "BBP1;" then
-        local jsonStr = text:sub(6)
+    elseif text:sub(1, 5) == "BBP1;" or text:sub(1, 5) == "BBP1:" or text:sub(1, 1) == "{" then
+        local jsonStr = (text:sub(1, 5) == "BBP1;" or text:sub(1, 5) == "BBP1:") and text:sub(6) or text
         local okJ, decoded = pcall(function() return HttpService:JSONDecode(jsonStr) end)
         if not okJ or not applyLoadedPayload(decoded) then
             return false, "Invalid BBP1 code"
         end
+        if type(UI.applyTheme) == "function" then UI.applyTheme(metaCfg.Theme or "Purple") end
         repaintAll()
         onConfigCommit()
         return true, "Imported BBP Center profile"
@@ -28860,7 +28875,7 @@ local function buildConfigTab()
     addConnection(copyCodeBtn.Activated, function()
         local payload = buildConfigPayload()
         if type(payload.webhook) == "table" then payload.webhook.WebhookUrl = "" end
-        local okE, encoded = pcall(function() return "BBP1:" .. HttpService:JSONEncode(payload) end)
+        local okE, encoded = pcall(function() return "BBP1;" .. HttpService:JSONEncode(payload) end)
         if okE and encoded then
             cfgCodeBox.Text = encoded
             if type(setclipboard) == "function" then pcall(setclipboard, encoded) end
@@ -28869,7 +28884,7 @@ local function buildConfigTab()
     end)
     addConnection(importCodeBtn.Activated, function()
         local raw = tostring(cfgCodeBox.Text or ""):match("^%s*(.-)%s*$")
-        if raw:sub(1, 5) == "BBP1:" then raw = raw:sub(6) end
+        if raw:sub(1, 5) == "BBP1:" or raw:sub(1, 5) == "BBP1;" then raw = raw:sub(6) end
         local okD, dec = pcall(function() return HttpService:JSONDecode(raw) end)
         if not okD or type(dec) ~= "table" then
             showMessage("Invalid Config Code")

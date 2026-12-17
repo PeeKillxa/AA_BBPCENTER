@@ -1137,7 +1137,11 @@ local function applyLoadedPayload(decoded)
         for k, defVal in pairs(defWebhook) do
             local v = decoded.webhook[k]
             if v ~= nil and type(v) == type(defVal) then
-                webhookCfg[k] = v
+                if k == "WebhookUrl" and v:match("^%s*$") then
+                    -- Keep target account's existing Discord WebhookUrl when imported config omitted it
+                else
+                    webhookCfg[k] = v
+                end
             end
         end
     end
@@ -7071,13 +7075,15 @@ local function encodeSerialPlace()
 end
 
 local function exportBBPCode()
+    local webhookOut = copyShallowDeep(webhookCfg)
+    webhookOut.WebhookUrl = ""
     local payload = {
         version = 3,
         place = encodeSerialPlace(),
         main = copyShallowDeep(mainCfg),
         meta = copyShallowDeep(metaCfg),
         summer = copyShallowDeep(summerCfg),
-        webhook = copyShallowDeep(webhookCfg),
+        webhook = webhookOut,
         misc = copyShallowDeep(miscCfg),
         events = copyShallowDeep(eventsCfg),
         extras = copyShallowDeep(extrasCfg),
@@ -9538,6 +9544,9 @@ local function applyWebPatch(payload)
         end
     end
     ENV._AP_AUTOLOAD_TELEPORT = metaCfg.AutoLoadTeleport
+    if type(payload.meta) == "table" and type(payload.meta.Theme) == "string" and type(UI.applyTheme) == "function" then
+        pcall(UI.applyTheme, metaCfg.Theme or "Purple")
+    end
     onConfigCommit()
     repaintAll()
     showMessage("Web: updated")
@@ -9633,6 +9642,22 @@ local function sendWebHeartbeat()
     end
 
     local inLobby = AutoMain and type(AutoMain.IsLobby) == "function" and AutoMain.IsLobby() or (game.PlaceId == 8304191830)
+    local eqOut = {}
+    if type(S.equippedUnits) == "table" then
+        for slotNum = 1, 6 do
+            local info = S.equippedUnits[slotNum]
+            if type(info) == "table" then
+                eqOut[tostring(slotNum)] = {
+                    slot = slotNum,
+                    id = tostring(info.id or ""),
+                    name = tostring(info.name or ("Slot " .. tostring(slotNum))),
+                    tag = tostring(info.tag or "GROUND"),
+                    maxUpg = tonumber(info.maxUpg) or nil,
+                    rarity = tonumber(info.rarity) or 3,
+                }
+            end
+        end
+    end
     local payload = {
         action = "heartbeat",
         user_id = LocalPlayer.UserId,
@@ -9646,7 +9671,7 @@ local function sendWebHeartbeat()
         job_id = tostring(game.JobId or ""),
         in_lobby = inLobby,
         map_name = cachedWebPlaceName ~= "" and cachedWebPlaceName or tostring(game.PlaceId),
-        hub_version = "BBP-WebRemote-1.0",
+        hub_version = "BBP-WebRemote-2.0",
         running = {
             main = S.mainRunning == true,
             place = S.placeRunning == true,
@@ -9656,6 +9681,7 @@ local function sendWebHeartbeat()
             events = S.eventsRunning == true,
             extras = S.extrasRunning == true,
         },
+        equipped_units = eqOut,
         config = buildConfigPayload(),
         ack_ids = pendingWebAckIds,
     }
@@ -9699,6 +9725,7 @@ local function sendWebHeartbeat()
                 elseif cmdType == "import_config" then
                     local cfgObj = type(cmdPayload.config) == "table" and cmdPayload.config or cmdPayload
                     if applyLoadedPayload(cfgObj) then
+                        if type(UI.applyTheme) == "function" then pcall(UI.applyTheme, metaCfg.Theme or "Purple") end
                         onConfigCommit()
                         repaintAll()
                         showMessage("Web: config imported")

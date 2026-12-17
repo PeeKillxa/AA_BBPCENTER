@@ -69,6 +69,12 @@ local DEFAULT_CONFIG = {
     HideSummonPopup = false,
     UnitsWanted = {}, -- set of unit ids -> true
     OnlyWithPityGems = false,
+    SummonFrontMode = false, -- Leave active farm match back to lobby when wanted unit hits hourly front banner
+    SummonLeaveModes = {},
+
+    -- Auto Open Capsules (Stars / Event Capsules via use_item)
+    AutoOpenCapsules = false,
+    CapsuleOpenItems = {}, -- empty = all owned Stars capsules; or set of item ids -> true
 
     -- Auto Sell Units (on hatch / in bag)
     AutoSellUnits = false,
@@ -208,6 +214,8 @@ local function getRemotes()
         RedeemCode = r("redeem_code"),
         BuyGoldShop = r("buy_gold_shop_item"),
         BuyGamblerShop = r("buy_madoka_shop_item"),
+        UseItem = r("use_item"),
+        BackToLobby = r("teleport_back_to_lobby"),
         BuyFromBanner = r("buy_from_banner"),
         SellUnits = r("sell_units"),
         SellSkins = r("sell_skins") or r("sell_unique_items"),
@@ -1165,6 +1173,69 @@ local function stepGamblerShop(cfg, remotes)
     end
 end
 
+local function stepOpenCapsules(cfg, remotes)
+    if not cfg.AutoOpenCapsules or cfg.DryRun or not remotes.UseItem then return end
+    if os.clock() < (state.nextCapsuleAt or 0) then return end
+    state.nextCapsuleAt = os.clock() + 4.0
+
+    local data = loadGameData()
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or nil
+    if type(norm) ~= "table" then return end
+    local wanted = type(cfg.CapsuleOpenItems) == "table" and cfg.CapsuleOpenItems or {}
+    local anyWanted = next(wanted) ~= nil
+
+    for itemId, qty in pairs(norm) do
+        local cnt = tonumber(qty) or 0
+        if cnt > 0 then
+            local def = data.Items and data.Items[itemId]
+            local isCap = (type(def) == "table" and (def.item_group == "Stars" or tostring(def.name or ""):lower():find("capsule", 1, true) ~= nil))
+                or tostring(itemId):lower():find("capsule", 1, true) ~= nil
+            local want = isCap and ((not anyWanted) or wanted[itemId] == true or (type(def) == "table" and def.name and wanted[def.name] == true))
+            if want then
+                state.status = "Open Capsule: " .. tostring(type(def) == "table" and def.name or itemId) .. " (x" .. tostring(cnt) .. ")"
+                invokeRemote(remotes.UseItem, itemId, { use10 = false, use_all = true })
+                state.nextCapsuleAt = os.clock() + 2.0
+                return
+            end
+        end
+    end
+end
+
+local function stepBannerLeaveWatch(cfg, remotes)
+    if not cfg.SummonFrontMode or cfg.DryRun or not remotes.BackToLobby then return end
+    if AutoMisc.IsLobby() then return end
+    if os.clock() < (state.nextBannerWatchAt or 0) then return end
+    state.nextBannerWatchAt = os.clock() + 20.0
+
+    local wanted = type(cfg.UnitsWanted) == "table" and cfg.UnitsWanted or {}
+    if next(wanted) == nil then return end
+    local data = loadGameData()
+    local ssc = data.SummonServiceClient
+    local curBanners = type(ssc) == "table" and (ssc.current_banners or ssc.banners or ssc.banner_data) or nil
+    if type(curBanners) ~= "table" then return end
+
+    local hitWanted = false
+    for _, b in pairs(curBanners) do
+        if type(b) == "table" then
+            for _, field in ipairs({ b.featured, b.front, b.mythic, b.unit, b.units }) do
+                if type(field) == "string" and wanted[field] then hitWanted = true; break
+                elseif type(field) == "table" then
+                    for k, v in pairs(field) do
+                        if (type(v) == "string" and wanted[v]) or wanted[k] then hitWanted = true; break end
+                    end
+                end
+                if hitWanted then break end
+            end
+        end
+        if hitWanted then break end
+    end
+    if hitWanted then
+        state.status = "Wanted Unit On Banner -> Lobby!"
+        invokeRemote(remotes.BackToLobby)
+    end
+end
+
 function AutoMisc.Step(userCfg)
     local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
     local remotes = getRemotes()
@@ -1174,10 +1245,12 @@ function AutoMisc.Step(userCfg)
         stepQuests(cfg, remotes)
         stepGoldShop(cfg, remotes)
         stepGamblerShop(cfg, remotes)
+        stepOpenCapsules(cfg, remotes)
         stepSummon(cfg, remotes)
         stepSellUnits(cfg, remotes)
         stepSellSkins(cfg, remotes)
     else
+        stepBannerLeaveWatch(cfg, remotes)
         state.lobbyQuestsDone = false
         state.questWaitSince = 0
         state.triedGoldShopSlot = {}

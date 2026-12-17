@@ -6846,8 +6846,18 @@ local DEFAULT_CONFIG = {
     AutoCommander = false, -- erwin / commander
     AutoWindsong = false,  -- wendy / wenda / windsong
     AutoElfy = false,      -- leafa_evolved / elfy / sylph
+    AutoBuffRebuff = false,
     BuffInterval = 0.8,
     BuffStaggerDelay = 15.0,
+    -- Special Unit AI (Griffith / Mahoraga / Adaptation)
+    AutoGriffith = false,
+    GriffithStart = "All Units Placed", -- All Units Placed | At Wave
+    GriffithWave = 10,
+    AutoMahoraga = false,
+    MahoragaMode = "Off", -- Off | BOSS | DEF | ATK
+    MahoragaBossMode = "BOSS", -- Off | BOSS | DEF | ATK
+    AutoAdapt = false,
+    AdaptOrder = {}, -- preferred adaptation names in order (empty = first available)
     -- Wave Sell Triggers
     AutoSellFarmsAtWave = false,
     SellFarmsWave = 15,
@@ -9386,7 +9396,128 @@ function AutoPlace.Step(cfg)
         return nil
     end
 
+local MAHO_MODE_MAP = { BOSS = 1, DEF = 2, ATK = 3 }
+
+local function hasAliveBossEnemy()
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local bh = pgui and pgui:FindFirstChild("BossHealth")
+    if bh and bh:IsA("ScreenGui") and bh.Enabled then return true end
+    local uf = workspace:FindFirstChild("_UNITS")
+    if uf then
+        for _, u in ipairs(uf:GetChildren()) do
+            local st = u:FindFirstChild("_stats")
+            local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
+            if not (plr and plr.Value) then
+                local isBoss = u:GetAttribute("is_boss") == true or u.Name:lower():find("boss", 1, true) ~= nil
+                if isBoss then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function stepSpecialUnits(core, cfg, placed, equipped, countByUuid)
+    if not (cfg.AutoGriffith or cfg.AutoMahoraga or cfg.AutoAdapt) then return end
+    local now = os.clock()
+    if now < (state.nextSpecialUnitAt or 0) then return end
+    state.nextSpecialUnitAt = now + 1.25
+
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local activeRF = core.AbilityRF or (ep and ep:FindFirstChild("use_active_attack"))
+    local customRF = ep and ep:FindFirstChild("use_custom_unit_control")
+    local curWave = AutoPlace.GetWave()
+    local bossAlive = cfg.AutoMahoraga and hasAliveBossEnemy() or false
+
+    -- Determine if all non-farm units are placed (for Griffith "All Units Placed")
+    local allUnitsPlaced = true
+    if cfg.AutoGriffith and tostring(cfg.GriffithStart or "All Units Placed") == "All Units Placed" then
+        for _, ue in ipairs(equipped or {}) do
+            if not ue.isFarm and not tostring(ue.id or ""):lower():find("griffith", 1, true) then
+                if (countByUuid[ue.uuid] or 0) < (tonumber(ue.cap) or 1) then
+                    allUnitsPlaced = false
+                    break
+                end
+            end
+        end
+    end
+
+    for _, u in ipairs(placed or {}) do
+        if u.isMine and u.model and u.model.Parent then
+            local idLow = tostring(u.id or u.model.Name or ""):lower()
+
+            -- 1. Auto Griffith Sacrifice / Eclipse
+            if cfg.AutoGriffith and idLow:find("griffith", 1, true) and activeRF then
+                local startMode = tostring(cfg.GriffithStart or "All Units Placed")
+                local waveReady = (startMode == "At Wave" and curWave >= (tonumber(cfg.GriffithWave) or 10))
+                    or (startMode == "All Units Placed" and allUnitsPlaced and curWave >= 2)
+                if waveReady and not state.griffithUsedModels then state.griffithUsedModels = setmetatable({}, { __mode = "k" }) end
+                if waveReady and not state.griffithUsedModels[u.model] then
+                    local okG = pcall(function() activeRF:InvokeServer(u.model) end)
+                    if okG then
+                        state.griffithUsedModels[u.model] = true
+                        flashAction("Griffith Sacrifice!", "buff", 2.0)
+                    end
+                end
+            end
+
+            -- 2. Auto Mahoraga Mode Switching (_mahoragamode: 1=BOSS, 2=DEF, 3=ATK)
+            if cfg.AutoMahoraga and idLow:find("mahoraga", 1, true) and activeRF then
+                local wantName = bossAlive and tostring(cfg.MahoragaBossMode or "BOSS") or tostring(cfg.MahoragaMode or "Off")
+                local wantNum = MAHO_MODE_MAP[wantName]
+                if wantNum then
+                    local curMode = tonumber(u.model:GetAttribute("_mahoragamode")) or 1
+                    if curMode ~= wantNum then
+                        pcall(function() activeRF:InvokeServer(u.model) end)
+                        flashAction("Mahoraga -> " .. wantName, "buff", 1.5)
+                        return
+                    end
+                end
+            end
+
+            -- 3. Auto Mahoraga Adaptation (use_custom_unit_control)
+            if cfg.AutoAdapt and idLow:find("mahoraga", 1, true) and customRF then
+                local completed = u.model:GetAttribute("_mahoraga_completed")
+                if not completed then
+                    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+                    local prompt = pgui and pgui:FindFirstChild("MahoragaAdaptationPrompt", true)
+                    local btns = prompt and prompt.Visible and prompt:FindFirstChild("Buttons", true)
+                    if btns then
+                        local avail = {}
+                        for _, child in ipairs(btns:GetChildren()) do
+                            if child:IsA("Frame") and not u.model:GetAttribute(child.Name) then
+                                table.insert(avail, child.Name)
+                            end
+                        end
+                        if #avail > 0 then
+                            local pick = avail[1]
+                            if type(cfg.AdaptOrder) == "table" and #cfg.AdaptOrder > 0 then
+                                local foundPref = false
+                                for _, pref in ipairs(cfg.AdaptOrder) do
+                                    local pLow = tostring(pref):lower()
+                                    for _, av in ipairs(avail) do
+                                        if av:lower():find(pLow, 1, true) then
+                                            pick = av
+                                            foundPref = true
+                                            break
+                                        end
+                                    end
+                                    if foundPref then break end
+                                end
+                            end
+                            pcall(function() customRF:InvokeServer(u.model, pick) end)
+                            flashAction("Adapted: " .. tostring(pick), "buff", 2.0)
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
     stepBuffs(core, cfg, placed)
+    stepSpecialUnits(core, cfg, placed, equipped, countByUuid)
     stepTargetPriority(core, cfg, equipped, placed)
 
     local leakAct = stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, globalCountById, yen)
@@ -10013,6 +10144,8 @@ local DEFAULT_CONFIG = {
     AutoChallenge = false,
     ChallengeJoinMode = "Global", -- Global | Own Pod (Friends) | Own Pod (Public) | Find Match
     ChallengeOncePerReset = true,
+    AutoDailyRaid = false,
+    DailyRaidWorlds = {}, -- set of raid world ids to rotate daily
     ModeAutoJoin = {}, -- [modeKey] = boolean
     ModeTargets = {},  -- [modeKey] = { WorldId, Act, LevelId, Difficulty, FriendsOnly, FindMatch, MansionRoom, MansionDifficulty, JoinLastAct, JoinLastRoom, WorldSkip }
 
@@ -16331,6 +16464,12 @@ local DEFAULT_CONFIG = {
     HideSummonPopup = false,
     UnitsWanted = {}, -- set of unit ids -> true
     OnlyWithPityGems = false,
+    SummonFrontMode = false, -- Leave active farm match back to lobby when wanted unit hits hourly front banner
+    SummonLeaveModes = {},
+
+    -- Auto Open Capsules (Stars / Event Capsules via use_item)
+    AutoOpenCapsules = false,
+    CapsuleOpenItems = {}, -- empty = all owned Stars capsules; or set of item ids -> true
 
     -- Auto Sell Units (on hatch / in bag)
     AutoSellUnits = false,
@@ -16470,6 +16609,8 @@ local function getRemotes()
         RedeemCode = r("redeem_code"),
         BuyGoldShop = r("buy_gold_shop_item"),
         BuyGamblerShop = r("buy_madoka_shop_item"),
+        UseItem = r("use_item"),
+        BackToLobby = r("teleport_back_to_lobby"),
         BuyFromBanner = r("buy_from_banner"),
         SellUnits = r("sell_units"),
         SellSkins = r("sell_skins") or r("sell_unique_items"),
@@ -17427,6 +17568,69 @@ local function stepGamblerShop(cfg, remotes)
     end
 end
 
+local function stepOpenCapsules(cfg, remotes)
+    if not cfg.AutoOpenCapsules or cfg.DryRun or not remotes.UseItem then return end
+    if os.clock() < (state.nextCapsuleAt or 0) then return end
+    state.nextCapsuleAt = os.clock() + 4.0
+
+    local data = loadGameData()
+    local sess = getSession()
+    local norm = sess and sess.profile_data and sess.profile_data.inventory and sess.profile_data.inventory.normal_items or nil
+    if type(norm) ~= "table" then return end
+    local wanted = type(cfg.CapsuleOpenItems) == "table" and cfg.CapsuleOpenItems or {}
+    local anyWanted = next(wanted) ~= nil
+
+    for itemId, qty in pairs(norm) do
+        local cnt = tonumber(qty) or 0
+        if cnt > 0 then
+            local def = data.Items and data.Items[itemId]
+            local isCap = (type(def) == "table" and (def.item_group == "Stars" or tostring(def.name or ""):lower():find("capsule", 1, true) ~= nil))
+                or tostring(itemId):lower():find("capsule", 1, true) ~= nil
+            local want = isCap and ((not anyWanted) or wanted[itemId] == true or (type(def) == "table" and def.name and wanted[def.name] == true))
+            if want then
+                state.status = "Open Capsule: " .. tostring(type(def) == "table" and def.name or itemId) .. " (x" .. tostring(cnt) .. ")"
+                invokeRemote(remotes.UseItem, itemId, { use10 = false, use_all = true })
+                state.nextCapsuleAt = os.clock() + 2.0
+                return
+            end
+        end
+    end
+end
+
+local function stepBannerLeaveWatch(cfg, remotes)
+    if not cfg.SummonFrontMode or cfg.DryRun or not remotes.BackToLobby then return end
+    if AutoMisc.IsLobby() then return end
+    if os.clock() < (state.nextBannerWatchAt or 0) then return end
+    state.nextBannerWatchAt = os.clock() + 20.0
+
+    local wanted = type(cfg.UnitsWanted) == "table" and cfg.UnitsWanted or {}
+    if next(wanted) == nil then return end
+    local data = loadGameData()
+    local ssc = data.SummonServiceClient
+    local curBanners = type(ssc) == "table" and (ssc.current_banners or ssc.banners or ssc.banner_data) or nil
+    if type(curBanners) ~= "table" then return end
+
+    local hitWanted = false
+    for _, b in pairs(curBanners) do
+        if type(b) == "table" then
+            for _, field in ipairs({ b.featured, b.front, b.mythic, b.unit, b.units }) do
+                if type(field) == "string" and wanted[field] then hitWanted = true; break
+                elseif type(field) == "table" then
+                    for k, v in pairs(field) do
+                        if (type(v) == "string" and wanted[v]) or wanted[k] then hitWanted = true; break end
+                    end
+                end
+                if hitWanted then break end
+            end
+        end
+        if hitWanted then break end
+    end
+    if hitWanted then
+        state.status = "Wanted Unit On Banner -> Lobby!"
+        invokeRemote(remotes.BackToLobby)
+    end
+end
+
 function AutoMisc.Step(userCfg)
     local cfg = userCfg and mergeConfig(userCfg) or state.cfg or DEFAULT_CONFIG
     local remotes = getRemotes()
@@ -17436,10 +17640,12 @@ function AutoMisc.Step(userCfg)
         stepQuests(cfg, remotes)
         stepGoldShop(cfg, remotes)
         stepGamblerShop(cfg, remotes)
+        stepOpenCapsules(cfg, remotes)
         stepSummon(cfg, remotes)
         stepSellUnits(cfg, remotes)
         stepSellSkins(cfg, remotes)
     else
+        stepBannerLeaveWatch(cfg, remotes)
         state.lobbyQuestsDone = false
         state.questWaitSince = 0
         state.triedGoldShopSlot = {}
@@ -17588,6 +17794,8 @@ local DEFAULT_CONFIG = {
     AutoBuyDefenses = false,
     AutoPlaceDefenses = false,
     AutoRepairDefenses = false,
+    AutoBuyVillageShop = false,
+    VillageShopItems = {},
     AutoPutScarletOre = false,
     AutoCollectSwords = false,
     AutoUpgradeForge = false,
@@ -17608,6 +17816,7 @@ local DEFAULT_CONFIG = {
     MapsToAvoid = {}, -- set of map display names -> true
     MapScores = {}, -- optional per-map penalty overrides
     StopAfterLosses = 0,
+    DungeonAllAvoided = "Pick Least Bad", -- Pick Least Bad | Pause And Leave | Pause
     AutoLeaveDungeon = false,
     AutoOpenChests = true,
     OpenChestsAt = {}, -- set of "Room 20" etc.
@@ -17659,7 +17868,16 @@ local DEFAULT_CONFIG = {
     StadiumKeepGums = 5,
     AutoStadiumBuyBuckets = false, -- Spend leftover Tickets on Candy Buckets
     AutoStadiumBuyTeacups = false, -- Spend leftover Tickets on Fortune Teacups
+    AutoStadiumBuyPhantomStar = false, -- Auto buy Phantom Star (capsule_halloween3) in Stadium Shop
     AutoStadiumSurvivalRewards = true, -- Auto claim weekly Survival leaderboard rewards
+    -- Advanced Stadium XT v0.9.7 Parity+
+    AutoStadiumMoveUnits = false, -- Auto reposition DPS units via arena_move_unit toward active zombie clusters
+    StadiumMoveMinEnemies = 3,
+    AutoStadiumCraftPortal = false, -- Auto craft Phantom Thief's Portal from 12 Phantom Pages (use_item arena_secret_shard)
+    AutoStadiumBossPortal = false, -- Auto open & start Zombified Boss Portal (portal_item__arena_challenge)
+    AutoStadiumSecretPortal = false, -- Auto open & start Phantom Thief's Portal (portal_item__arena_secret)
+    StadiumPortalOrder = "Phantom Thief's Portal", -- Phantom Thief's Portal | Zombified Boss Portal
+    AutoStadiumChallenges = false, -- Auto challenge Magician / Pink Gunner NPCs (open_magician_rematch)
 }
 
 local state = {
@@ -17826,6 +18044,11 @@ local function getRemotes()
         ArenaCharmEquip = r("arena_charm_equip"),
         ArenaCharmActive = r("use_arena_charm_active"),
         ArenaPlaceWall = r("request_place_arena_wall"),
+        ArenaMoveUnit = r("arena_move_unit"),
+        OpenMagicianRematch = r("open_magician_rematch"),
+        UseItem = r("use_item"),
+        UsePortal = r("use_portal"),
+        BuyGeneric = r("buy_item_generic"),
         VoteSkipHorde = r("vote_skip_horde"),
         SpawnUnit = r("spawn_unit"),
     }
@@ -18223,6 +18446,27 @@ local function stepMistyLobby(cfg, remotes)
                     end
                 end
                 return
+            end
+        end
+    end
+
+    -- Auto Buy Misty Village Shop items (request_buy_village_shop)
+    if cfg.AutoBuyVillageShop and not cfg.DryRun and remotes.VillageShop and os.clock() >= (state.nextVShopAt or 0) then
+        state.nextVShopAt = os.clock() + 10.0
+        local vsUI = data.GUIService and (data.GUIService.village_shop_ui or data.GUIService.VillageShopUI)
+        local offers = type(vsUI) == "table" and vsUI.offers or nil
+        if type(offers) == "table" then
+            local wanted = type(cfg.VillageShopItems) == "table" and cfg.VillageShopItems or {}
+            local anyWanted = next(wanted) ~= nil
+            for idx, offer in ipairs(offers) do
+                if type(offer) == "table" and offer.item_id and not offer.purchased and not offer.bought then
+                    local oid = tostring(offer.item_id)
+                    if (not anyWanted) or wanted[oid] == true then
+                        invokeRemote(remotes.VillageShop, idx, oid)
+                        state.status = "Village Shop: Bought " .. oid
+                        return
+                    end
+                end
             end
         end
     end
@@ -18685,6 +18929,19 @@ local function stepDungeon(cfg, remotes)
             end
         end
         if bestChoice then
+            local allAvoidedPolicy = tostring(cfg.DungeonAllAvoided or "Pick Least Bad")
+            if bestScore <= -4000 and allAvoidedPolicy ~= "Pick Least Bad" then
+                state.status = "Dungeon: All 3 doors avoided (" .. allAvoidedPolicy .. ")"
+                if allAvoidedPolicy == "Pause And Leave" and not cfg.DryRun then
+                    if inLobby then
+                        invokeRemote(remotes.DungeonQuit)
+                    else
+                        invokeRemote(remotes.BackToLobby)
+                        state.nextDungeonAt = os.clock() + 5.0
+                    end
+                end
+                return
+            end
             state.enterTries = (state.enterTries or 0) + 1
             if not inLobby and state.enterTries >= 4 then
                 state.status = "Dungeon Next -> Lobby"
@@ -19134,6 +19391,92 @@ local function stepStadiumLobby(cfg, remotes)
             state.status = "Stadium: " .. state.stadiumStatus
             return
         end
+    end
+
+    -- 2c. Auto Craft Phantom Thief's Portal (12 Phantom Pages -> portal_item__arena_secret)
+    if cfg.AutoStadiumCraftPortal and not cfg.DryRun and remotes.UseItem then
+        local shards = tonumber(norm.arena_secret_shard) or 0
+        if shards >= 12 and os.clock() >= (state.nextStadiumCraftAt or 0) then
+            state.nextStadiumCraftAt = os.clock() + 5.0
+            invokeRemote(remotes.UseItem, "arena_secret_shard")
+            state.stadiumStatus = "Crafted Phantom Thief's Portal!"
+            state.status = "Stadium: " .. state.stadiumStatus
+            return
+        end
+    end
+
+    -- 2d. Auto Buy Phantom Star (capsule_halloween3) with Candies
+    if cfg.AutoStadiumBuyPhantomStar and not cfg.DryRun and os.clock() >= (state.nextPhantomBuyAt or 0) then
+        state.nextPhantomBuyAt = os.clock() + 15.0
+        local arenaShop = data and data.ArenaShopServiceClient
+        local stock = type(arenaShop) == "table" and arenaShop.shop_items_for_sale or nil
+        if type(stock) == "table" and remotes.ArenaShopBuy then
+            for slotKey, entry in pairs(stock) do
+                local id = type(entry) == "table" and tostring(entry.id or slotKey) or tostring(slotKey)
+                if id == "capsule_halloween3" or id:lower():find("phantom", 1, true) then
+                    invokeRemote(remotes.ArenaShopBuy, slotKey)
+                    state.stadiumStatus = "Bought Phantom Star"
+                    state.status = "Stadium: " .. state.stadiumStatus
+                    return
+                end
+            end
+        end
+    end
+
+    -- 2e. Auto Open & Start Owned Stadium Boss / Secret Portals (Highest Candies/Hour!)
+    if (cfg.AutoStadiumBossPortal or cfg.AutoStadiumSecretPortal) and not cfg.DryRun and remotes.UsePortal and os.clock() >= (state.nextStadiumPortalAt or 0) then
+        local _, sessP = getStadiumContext()
+        local invP = sessP and sessP.inventory and sessP.inventory.inventory_profile_data
+        local bossUuid, secretUuid = nil, nil
+        if type(invP) == "table" and type(invP.unique_items) == "table" then
+            for _, it in ipairs(invP.unique_items) do
+                local iid = type(it) == "table" and tostring(it.item_id or "") or ""
+                local uid = type(it) == "table" and tostring(it.uuid or "") or ""
+                if uid ~= "" then
+                    if iid == "portal_item__arena_challenge" and not bossUuid then bossUuid = uid
+                    elseif iid == "portal_item__arena_secret" and not secretUuid then secretUuid = uid end
+                end
+            end
+        end
+        local wantSecretFirst = tostring(cfg.StadiumPortalOrder or "Phantom Thief's Portal"):lower():find("phantom", 1, true) ~= nil
+        local pickUuid, pickName = nil, nil
+        if wantSecretFirst then
+            if cfg.AutoStadiumSecretPortal and secretUuid then pickUuid, pickName = secretUuid, "Phantom Thief's Portal"
+            elseif cfg.AutoStadiumBossPortal and bossUuid then pickUuid, pickName = bossUuid, "Zombified Boss Portal" end
+        else
+            if cfg.AutoStadiumBossPortal and bossUuid then pickUuid, pickName = bossUuid, "Zombified Boss Portal"
+            elseif cfg.AutoStadiumSecretPortal and secretUuid then pickUuid, pickName = secretUuid, "Phantom Thief's Portal" end
+        end
+        if pickUuid then
+            state.nextStadiumPortalAt = os.clock() + 8.0
+            local ownedLob = findOwnedPortalLobbyName(data)
+            if ownedLob then
+                invokeRemote(remotes.StartGame, ownedLob)
+                return
+            end
+            invokeRemote(remotes.UsePortal, pickUuid, { friends_only = true })
+            state.stadiumStatus = "Opening " .. pickName
+            state.status = "Stadium: " .. state.stadiumStatus
+            for _ = 1, 10 do
+                task.wait(0.25)
+                ownedLob = findOwnedPortalLobbyName(data)
+                if ownedLob then break end
+            end
+            if ownedLob then invokeRemote(remotes.StartGame, ownedLob) end
+            return
+        end
+    end
+
+    -- 2f. Auto Stadium NPC Challenges (Magician / Pink Gunner rematch, 10-min retry cooldown)
+    if cfg.AutoStadiumChallenges and not cfg.DryRun and remotes.OpenMagicianRematch and os.clock() >= (state.nextStadiumChalAt or 0) then
+        state.nextStadiumChalAt = os.clock() + 600
+        local okM = invokeRemote(remotes.OpenMagicianRematch)
+        if not okM then
+            invokeRemote(remotes.OpenMagicianRematch, "heavens_arena_challenge_gunner")
+        end
+        state.stadiumStatus = "Started Stadium NPC Challenge"
+        state.status = "Stadium: " .. state.stadiumStatus
+        return
     end
 
     -- 2b. Auto Delete low-roll unequipped Stadium Charms
@@ -19623,6 +19966,64 @@ local function stepStadiumMatch(cfg, remotes)
             end
         end
 
+        -- B4. Auto Move Units (arena_move_unit) toward active zombie clusters when units are idle/out of range
+        if cfg.AutoStadiumMoveUnits and not cfg.DryRun and remotes.ArenaMoveUnit and curWave >= 1 and now >= (state.nextStadiumMoveAt or 0) then
+            state.nextStadiumMoveAt = now + 4.0
+            local unitsFolder = workspace:FindFirstChild("_UNITS")
+            local enemies, myDps = {}, {}
+            if unitsFolder then
+                for _, u in ipairs(unitsFolder:GetChildren()) do
+                    local st = u:FindFirstChild("_stats")
+                    local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
+                    local okP, piv = pcall(function() return u:GetPivot().Position end)
+                    if okP and typeof(piv) == "Vector3" then
+                        if not (plr and plr.Value) then
+                            table.insert(enemies, piv)
+                        elseif plr.Value == LocalPlayer or tostring(plr.Value) == LocalPlayer.Name then
+                            local idObj = st and st:FindFirstChild("id")
+                            local uid = idObj and tostring(idObj.Value or ""):lower() or ""
+                            local isFarm = uid:find("bulma", 1, true) or uid:find("speedwagon", 1, true) or uid:find("takoda", 1, true)
+                            local rngObj = st and st:FindFirstChild("range")
+                            local rng = (rngObj and rngObj:IsA("ValueBase") and tonumber(rngObj.Value)) or 22
+                            if not isFarm then
+                                table.insert(myDps, { model = u, pos = piv, range = rng })
+                            end
+                        end
+                    end
+                end
+            end
+            local minEn = math.max(1, math.floor(tonumber(cfg.StadiumMoveMinEnemies) or 3))
+            if #enemies >= minEn and #myDps > 0 then
+                local cx, cy, cz = 0, 0, 0
+                for _, ep in ipairs(enemies) do cx += ep.X; cy += ep.Y; cz += ep.Z end
+                local centroid = Vector3.new(cx / #enemies, cy / #enemies, cz / #enemies)
+                for _, d in ipairs(myDps) do
+                    local inRange = false
+                    for _, ep in ipairs(enemies) do
+                        if (Vector3.new(ep.X - d.pos.X, 0, ep.Z - d.pos.Z)).Magnitude <= (d.range + 2) then
+                            inRange = true
+                            break
+                        end
+                    end
+                    if not inRange then
+                        local dir = Vector3.new(centroid.X - d.pos.X, 0, centroid.Z - d.pos.Z)
+                        if dir.Magnitude > 8 then
+                            local targetPos = centroid - dir.Unit * math.min(10, d.range * 0.55)
+                            local pc = data and data.PlacementCore
+                            local hit = (pc and type(pc.raycast) == "function")
+                                and select(2, pcall(pc.raycast, Vector3.new(targetPos.X, d.pos.Y + 40, targetPos.Z), Vector3.new(0, -100, 0))) or nil
+                            local gp = hit and Vector3.new(targetPos.X, hit.Position.Y, targetPos.Z) or Vector3.new(targetPos.X, d.pos.Y, targetPos.Z)
+                            local okM = invokeRemote(remotes.ArenaMoveUnit, d.model, CFrame.new(gp))
+                            if okM then
+                                state.stadiumStatus = "Moved Unit -> Zombies (" .. tostring(#enemies) .. ")"
+                                break
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
         state.stadiumStatus = string.format("%s F%s · W%d",
             tostring(hac and hac.mode_name and hac.mode_name(ld._heavens_arena_mode) or (ld._heavens_arena_mode or "Climb")),
             tostring(ld._heavens_arena_floor or "?"),
@@ -19973,6 +20374,8 @@ local DEFAULT_CONFIG = {
     -- Priority & Teams
     JoinPriority = DEFAULT_JOIN_PRIORITY,
     BackToLobbyOnDailyReset = false,
+    PrioFailLosses = 0, -- 0 = disabled; skip mode in priority after N consecutive losses
+    PrioFailModes = {}, -- set of mode names eligible for loss-skip
     AutoTeamSwap = false,
     TeamByMode = {}, -- [modeName] = "Keep" or slot "1".."6"
 
@@ -20383,6 +20786,36 @@ local function playMacroInMatch(cfg, remotes)
         task.wait(delaySec)
     end
     state.status = "Macro Finished (" .. state.stepTotal .. ")"
+end
+
+function AutoExtras.RecordMatchOutcome(modeName, won)
+    modeName = tostring(modeName or "")
+    if modeName == "" then return end
+    state.consecLosses = state.consecLosses or {}
+    if type(ENV) == "table" then
+        ENV._AA_PRIO_SKIP_MODES = type(ENV._AA_PRIO_SKIP_MODES) == "table" and ENV._AA_PRIO_SKIP_MODES or {}
+    end
+    if won then
+        state.consecLosses[modeName] = 0
+        if type(ENV) == "table" then ENV._AA_PRIO_SKIP_MODES[modeName] = nil end
+        return
+    end
+    local cfg = state.cfg or DEFAULT_CONFIG
+    local limit = math.max(0, math.floor(tonumber(cfg.PrioFailLosses) or 0))
+    if limit <= 0 then return end
+    local eligible = type(cfg.PrioFailModes) ~= "table" or next(cfg.PrioFailModes) == nil or cfg.PrioFailModes[modeName] == true
+    if not eligible then return end
+    local cnt = (state.consecLosses[modeName] or 0) + 1
+    state.consecLosses[modeName] = cnt
+    if cnt >= limit and type(ENV) == "table" then
+        ENV._AA_PRIO_SKIP_MODES[modeName] = true
+        state.status = string.format("Priority Skip: %s (%d losses)", modeName, cnt)
+    end
+end
+
+function AutoExtras.ResetFailSkips()
+    state.consecLosses = {}
+    if type(ENV) == "table" then ENV._AA_PRIO_SKIP_MODES = {} end
 end
 
 function AutoExtras.EnsureTeamForMode(modeName)
@@ -20946,8 +21379,17 @@ local function makeDefaultPlaceCfg()
         AutoCommander = false,
         AutoWindsong = false,
         AutoElfy = false,
+        AutoBuffRebuff = false,
         BuffInterval = 0.8,
         BuffStaggerDelay = 15.0,
+        AutoGriffith = false,
+        GriffithStart = "All Units Placed",
+        GriffithWave = 10,
+        AutoMahoraga = false,
+        MahoragaMode = "Off",
+        MahoragaBossMode = "BOSS",
+        AutoAdapt = false,
+        AdaptOrder = {},
         AutoSellFarmsAtWave = false,
         SellFarmsWave = 15,
         AutoSellAllAtWave = false,
@@ -20982,6 +21424,8 @@ local function makeDefaultMainCfg()
         AutoChallenge = false,
         ChallengeJoinMode = "Global",
         ChallengeOncePerReset = true,
+        AutoDailyRaid = false,
+        DailyRaidWorlds = {},
         ModeAutoJoin = {},
         ModeTargets = {},
         AutoStartLobby = true,
@@ -21131,6 +21575,10 @@ local function makeDefaultMiscCfg()
         HideSummonPopup = false,
         UnitsWanted = {},
         OnlyWithPityGems = false,
+        SummonFrontMode = false,
+        SummonLeaveModes = {},
+        AutoOpenCapsules = false,
+        CapsuleOpenItems = {},
         AutoSellUnits = false,
         AutoSellRarities = { Rare = true, Epic = true },
         KeepShiny = true,
@@ -21162,6 +21610,8 @@ local function makeDefaultEventsCfg()
         AutoBuyDefenses = false,
         AutoPlaceDefenses = false,
         AutoRepairDefenses = false,
+        AutoBuyVillageShop = false,
+        VillageShopItems = {},
         AutoPutScarletOre = false,
         AutoCollectSwords = false,
         AutoUpgradeForge = false,
@@ -21178,6 +21628,7 @@ local function makeDefaultEventsCfg()
         AvoidMapRooms = false,
         MapsToAvoid = {},
         StopAfterLosses = 0,
+        DungeonAllAvoided = "Pick Least Bad",
         AutoLeaveDungeon = false,
         AutoOpenChests = true,
         OpenChestsAt = {},
@@ -21223,7 +21674,15 @@ local function makeDefaultEventsCfg()
         StadiumKeepGums = 5,
         AutoStadiumBuyBuckets = false,
         AutoStadiumBuyTeacups = false,
+        AutoStadiumBuyPhantomStar = false,
         AutoStadiumSurvivalRewards = true,
+        AutoStadiumMoveUnits = false,
+        StadiumMoveMinEnemies = 3,
+        AutoStadiumCraftPortal = false,
+        AutoStadiumBossPortal = false,
+        AutoStadiumSecretPortal = false,
+        StadiumPortalOrder = "Phantom Thief's Portal",
+        AutoStadiumChallenges = false,
     }
 end
 
@@ -21260,6 +21719,8 @@ end
             "Evolve", "Worthiness", "Cursed Womb", "Story",
         },
         BackToLobbyOnDailyReset = false,
+        PrioFailLosses = 0,
+        PrioFailModes = {},
         AutoTeamSwap = false,
         TeamByMode = {},
         ActiveMacro = "",
@@ -26056,6 +26517,38 @@ local function buildMatchTab()
     placeToggle(support, "Commander", "Erwin", "AutoCommander", C.cyan)
     placeToggle(support, "Windsong", "Wendy / Wenda", "AutoWindsong", C.cyan)
     placeToggle(support, "Elfy", "Sylph / evolved Leafa", "AutoElfy", C.cyan)
+    placeToggle(support, "Auto Buff Rebuff", "Re-triggers support buffs right as cooldown finishes", "AutoBuffRebuff", C.cyan)
+    placeToggle(support, "Auto Griffith Sacrifice", "Triggers Griffith Eclipse automatically when ready", "AutoGriffith", C.purple)
+    makeDropdownCard(support, "Griffith Trigger", nil, function()
+        return {
+            { value = "All Units Placed", label = "All Units Placed" },
+            { value = "At Wave", label = "At Wave" },
+        }
+    end, function() return tostring(placeCfg.GriffithStart or "All Units Placed") end, function(opt)
+        placeCfg.GriffithStart = tostring(opt.value or "All Units Placed")
+    end, { compact = true, searchable = false })
+    placeToggle(support, "Auto Mahoraga Mode", "Switches Mahoraga wheel automatically (Normal vs Boss)", "AutoMahoraga", C.gold)
+    makeDropdownCard(support, "Mahoraga Normal Mode", nil, function()
+        return {
+            { value = "Off", label = "Off" },
+            { value = "BOSS", label = "BOSS (Strongest)" },
+            { value = "DEF", label = "DEF (First)" },
+            { value = "ATK", label = "ATK (Range)" },
+        }
+    end, function() return tostring(placeCfg.MahoragaMode or "Off") end, function(opt)
+        placeCfg.MahoragaMode = tostring(opt.value or "Off")
+    end, { compact = true, searchable = false })
+    makeDropdownCard(support, "Mahoraga Boss Mode", nil, function()
+        return {
+            { value = "Off", label = "Off" },
+            { value = "BOSS", label = "BOSS (Strongest)" },
+            { value = "DEF", label = "DEF (First)" },
+            { value = "ATK", label = "ATK (Range)" },
+        }
+    end, function() return tostring(placeCfg.MahoragaBossMode or "BOSS") end, function(opt)
+        placeCfg.MahoragaBossMode = tostring(opt.value or "BOSS")
+    end, { compact = true, searchable = false })
+    placeToggle(support, "Auto Mahoraga Adaptation", "Automatically selects Mahoraga adaptation upgrades", "AutoAdapt", C.green)
 
     makeSlider(buffTiming, "Buff Check Interval", 0.3, 3.0, 0.1,
         function() return placeCfg.BuffInterval end,
@@ -26954,6 +27447,10 @@ local function applyXTConfig(parsed)
         buff_erwin = { placeCfg, "AutoCommander" },
         buff_wenda = { placeCfg, "AutoWindsong" },
         buff_elfy = { placeCfg, "AutoElfy" },
+        buff_rebuff = { placeCfg, "AutoBuffRebuff" },
+        griffin_on = { placeCfg, "AutoGriffith" },
+        adapt_on = { placeCfg, "AutoAdapt" },
+        ap_auto_equip = { placeCfg, "AutoEquipPresetUnits" },
         match_start = { placeCfg, "AutoStart" },
         match_skip = { placeCfg, "AutoSkip" },
         sell_farm_wave = { placeCfg, "AutoSellFarmsAtWave" },
@@ -26965,7 +27462,10 @@ local function applyXTConfig(parsed)
         join_last_room = { mainCfg, "JoinLastRoom" },
         join_portal = { mainCfg, "AutoJoinOtherPortals" },
         auto_portal_delete = { mainCfg, "AutoDeletePortals" },
+        auto_raid_daily = { mainCfg, "AutoDailyRaid" },
         artifact_claim = { mainCfg, "AutoClaimClearRewards" },
+        artifact_stop = { mainCfg, "ArtifactStopOnGrade" },
+        auto_artifact_delete = { mainCfg, "AutoDeleteArtifacts" },
         vote_lose_wave = { mainCfg, "VoteLoseAtWave" },
         leave_wave = { mainCfg, "AutoLeaveAtWave" },
         match_replay = { mainCfg, "AutoReplay" },
@@ -26987,6 +27487,25 @@ local function applyXTConfig(parsed)
         event_card_cash = { summerCfg, "BestForEventCurrency" },
         auto_charm_delete = { summerCfg, "AutoDeleteCharms" },
 
+        auto_stadium = { eventsCfg, "AutoStadium" },
+        stadium_next = { eventsCfg, "AutoStadiumNextFloor" },
+        stadium_retry = { eventsCfg, "AutoStadiumRetry" },
+        stadium_chal = { eventsCfg, "AutoStadiumChallenges" },
+        arena_heal = { eventsCfg, "AutoStadiumHeal" },
+        arena_boost = { eventsCfg, "AutoStadiumUseBuckets" },
+        arena_def = { eventsCfg, "AutoStadiumDefenses" },
+        arena_repair = { eventsCfg, "AutoStadiumWalls" },
+        arena_charm = { eventsCfg, "AutoStadiumAutoEquipCharms" },
+        arena_charm_use = { eventsCfg, "AutoStadiumCharms" },
+        auto_arena_charm_delete = { eventsCfg, "AutoStadiumDeleteCharms" },
+        arena_shop = { eventsCfg, "AutoStadiumShop" },
+        arena_survival_claim = { eventsCfg, "AutoStadiumSurvivalRewards" },
+        arena_move = { eventsCfg, "AutoStadiumMoveUnits" },
+        arena_portal_craft = { eventsCfg, "AutoStadiumCraftPortal" },
+        arena_portal_boss = { eventsCfg, "AutoStadiumBossPortal" },
+        arena_portal_secret = { eventsCfg, "AutoStadiumSecretPortal" },
+        phantom_buy = { eventsCfg, "AutoStadiumBuyPhantomStar" },
+        vshop_buy = { eventsCfg, "AutoBuyVillageShop" },
         auto_misty = { eventsCfg, "AutoJoinMistyVillage" },
         auto_etower = { eventsCfg, "AutoJoinEventTower" },
         etower_next = { eventsCfg, "AutoNextEventFloor" },
@@ -27006,6 +27525,16 @@ local function applyXTConfig(parsed)
         womb_farm = { eventsCfg, "AutoFarmKeys" },
         womb_use = { eventsCfg, "AutoCursedWomb" },
 
+        auto_dquest = { extrasCfg, "AutoDailyQuests" },
+        dquest_claim = { extrasCfg, "DQ_ClaimDone" },
+        dquest_story = { extrasCfg, "DQ_PlayStory" },
+        dquest_chal = { extrasCfg, "DQ_PlayChallenge" },
+        dquest_wave = { extrasCfg, "DQ_PlayWave" },
+        dquest_summon = { extrasCfg, "DQ_PlaySummon" },
+        dquest_multi_on = { extrasCfg, "DQ_PlayMultiplayer" },
+        dquest_kills_on = { extrasCfg, "DQ_PlayKills" },
+        auto_reroll = { extrasCfg, "AutoFarmRerolls" },
+        reroll_treasure = { extrasCfg, "FarmRerollsSacredTreasure" },
         auto_relics = { extrasCfg, "AutoRelics" },
         auto_evolve = { extrasCfg, "AutoEvolve" },
         auto_worthiness = { extrasCfg, "AutoWorthiness" },
@@ -27021,6 +27550,10 @@ local function applyXTConfig(parsed)
         quest_battlepass = { miscCfg, "AutoClaimBattlepass" },
         quest_daily = { miscCfg, "AutoClaimDailyReward" },
         quest_level = { miscCfg, "AutoClaimLevelRewards" },
+        quest_holiday = { miscCfg, "AutoClaimHolidayCalendar" },
+        auto_gamble_shop = { miscCfg, "AutoBuyGamblerShop" },
+        auto_open_capsules = { miscCfg, "AutoOpenCapsules" },
+        summon_front_mode = { miscCfg, "SummonFrontMode" },
         auto_redeem_codes = { miscCfg, "AutoRedeemAllCodes" },
         auto_gold_shop = { miscCfg, "AutoBuyGoldShop" },
         auto_summon = { miscCfg, "AutoSummon" },
@@ -27036,6 +27569,11 @@ local function applyXTConfig(parsed)
         hide_units_fx = { miscCfg, "HideUnitsEffects" },
         hide_map = { miscCfg, "DeleteMap" },
         black_screen = { miscCfg, "BlackScreen" },
+
+        webhook_match_end = { webhookCfg, "Enabled" },
+        webhook_dungeon_chests = { webhookCfg, "SendOnDungeonChest" },
+        webhook_dquest = { webhookCfg, "SendOnDailyQuestsComplete" },
+        webhook_ping_secret = { webhookCfg, "PingOnRareDrop" },
     }
 
     local NUM_MAP = {
@@ -27068,6 +27606,15 @@ local function applyXTConfig(parsed)
         dungeon_worth_shop = { eventsCfg, "RoomScoreShop", -500, 500, 1, true },
         dungeon_leave_losses = { eventsCfg, "StopAfterLosses", 0, 100, 1, true },
         womb_keys = { eventsCfg, "KeysBeforeCursedWomb", 1, 100, 1, true },
+        dungeon_worth_shrine = { eventsCfg, "RoomScoreShrine", -500, 500, 1, true },
+        arena_charm_crowd = { eventsCfg, "StadiumCharmMinEnemies", 1, 50, 1, true },
+        arena_move_min = { eventsCfg, "StadiumMoveMinEnemies", 1, 50, 1, true },
+        arena_repair_pct = { eventsCfg, "StadiumWallRepairBelowPct", 10, 95, 1, true },
+        next_portal_min_tier = { mainCfg, "NextPortalMinTier", 0, 20, 1, true },
+        next_portal_max_tier = { mainCfg, "NextPortalMaxTier", 0, 20, 1, true },
+        griffin_wave = { placeCfg, "GriffithWave", 1, 100, 1, true },
+        prio_fail_losses = { extrasCfg, "PrioFailLosses", 0, 50, 1, true },
+        gamble_keep = { miscCfg, "KeepSacredTreasures", 0, 1e6, 1, true },
         relic_want = { extrasCfg, "CraftUntilHave", 1, 99, 1, true },
         macro_delay = { extrasCfg, "StepDelayMs", 50, 5000, 1, true },
         gold_keep = { miscCfg, "KeepGold", 0, 1e9, 1, true },
@@ -27076,22 +27623,26 @@ local function applyXTConfig(parsed)
 
     local TEAM_KEY_TO_MODE = {
         team_story = "Story",
-        team_legend = "Legend",
+        team_legend = "Legend Stages",
         team_raid = "Raid",
         team_challenge = "Challenge",
         team_summer = "Summer Hunt",
         team_dungeon = "Dungeon",
         team_misty = "Misty Village",
-        team_mansion = "Mansion",
+        team_mansion = "Infinity Mansion",
         team_daily = "Daily Challenge",
-        team_portal = "Portal",
-        team_artifact = "Artifact",
+        team_portal = "Portals",
+        team_artifact = "Artifact Stage",
         team_etower = "Event Tower",
+        team_stadium = "Heaven's Stadium",
     }
 
     local PRIO_SLUG_MAP = {
+        reroll = "Farm Reroll",
         daily = "Daily Challenge",
+        dquest = "Daily Quests",
         challenge = "Challenge",
+        stadium = "Heaven's Stadium",
         summer = "Summer Hunt",
         dungeon = "Dungeon",
         misty = "Misty Village",
@@ -27269,6 +27820,102 @@ local function applyXTConfig(parsed)
                 matched = true
             elseif k == "dungeon_buy_items" then
                 eventsCfg.DungeonItemsToBuy = resolveSet(v, evc and evc.DungeonItems)
+                matched = true
+            elseif k == "dungeon_all_avoided" and type(v) == "string" then
+                local low = v:lower()
+                eventsCfg.DungeonAllAvoided = low:find("leave") and "Pause And Leave" or (low:find("pause") and "Pause" or "Pick Least Bad")
+                matched = true
+            elseif k == "dungeon_shrine_curses" then
+                eventsCfg.ShrineCursesToAccept = resolveSet(v, evc and evc.Curses)
+                matched = true
+            elseif k == "dungeon_shrine_want" then
+                eventsCfg.ShrineRewardsToAccept = resolveSet(v)
+                matched = true
+            elseif k == "stadium_mode" and type(v) == "string" then
+                local low = v:lower()
+                eventsCfg.StadiumMode = low:find("train") and "Training"
+                    or (low:find("surv") and "Survival")
+                    or (low:find("fight") and "Fight")
+                    or (low:find("climb") and "Climb")
+                    or "Smart"
+                matched = true
+            elseif k == "stadium_surv_join" and type(v) == "string" then
+                local low = v:lower()
+                eventsCfg.StadiumSurvivalJoinMode = low:find("only") and "Join Open Only (Free)"
+                    or (low:find("solo") and "Host Solo")
+                    or (low:find("host") and "Join Open (Fallback Host)")
+                    or "Join Open (Fallback Host)"
+                matched = true
+            elseif k == "arena_portal_order" and type(v) == "string" then
+                eventsCfg.StadiumPortalOrder = trim(v)
+                matched = true
+            elseif k == "artifact_stop_grade" and type(v) == "string" then
+                mainCfg.ArtifactStopGrade = trim(v)
+                matched = true
+            elseif k == "artifact_del_grade" and type(v) == "string" then
+                mainCfg.ArtifactDeleteUnderGrade = trim(v)
+                matched = true
+            elseif k == "portal_lanes" then
+                mainCfg.PortalLanes = resolveSet(v)
+                matched = true
+            elseif k == "next_portal_lanes" then
+                mainCfg.NextPortalLanes = resolveSet(v)
+                matched = true
+            elseif k == "next_portal_order" and type(v) == "string" then
+                mainCfg.NextPortalHighFirst = (v:lower() ~= "lowest tier")
+                mainCfg.NextPortalUseCustom = true
+                matched = true
+            elseif k == "autoplay_mode" and type(v) == "string" then
+                placeCfg.AutoPlayMode = v:lower():find("smart") and "Smart" or "Manual"
+                matched = true
+            elseif k == "smart_style" and type(v) == "string" then
+                placeCfg.SmartPlayStyle = trim(v)
+                matched = true
+            elseif k == "smart_first" and type(v) == "string" then
+                placeCfg.PlaceFirst = trim(v)
+                matched = true
+            elseif k == "griffin_start" and type(v) == "string" then
+                placeCfg.GriffithStart = v:lower():find("wave") and "At Wave" or "All Units Placed"
+                matched = true
+            elseif k == "maho_mode" and type(v) == "string" then
+                local up = trim(v):upper()
+                placeCfg.MahoragaMode = (up == "BOSS" or up == "DEF" or up == "ATK") and up or "Off"
+                if placeCfg.MahoragaMode ~= "Off" then placeCfg.AutoMahoraga = true end
+                matched = true
+            elseif k == "maho_boss_mode" and type(v) == "string" then
+                local up = trim(v):upper()
+                placeCfg.MahoragaBossMode = (up == "BOSS" or up == "DEF" or up == "ATK") and up or "Off"
+                matched = true
+            elseif k == "adapt_order" and type(v) == "table" then
+                placeCfg.AdaptOrder = copyShallowDeep(v)
+                matched = true
+            elseif k == "capsule_open_items" then
+                miscCfg.CapsuleOpenItems = resolveSet(v)
+                matched = true
+            elseif k == "gamble_buy_items" then
+                miscCfg.GamblerShopItems = resolveSet(v)
+                matched = true
+            elseif k == "vshop_items" then
+                eventsCfg.VillageShopItems = resolveSet(v)
+                matched = true
+            elseif k == "raid_daily_pick" then
+                mainCfg.DailyRaidWorlds = resolveSet(v, st and st.RaidWorlds)
+                matched = true
+            elseif k == "prio_fail_modes" then
+                extrasCfg.PrioFailModes = resolveSet(v)
+                matched = true
+            elseif k == "ui_theme" and type(v) == "string" then
+                local low = v:lower()
+                if low:find("cyan") or low:find("emerald") or low:find("ocean") or low:find("blue") then
+                    metaCfg.Theme = "Cyan"
+                elseif low:find("gold") or low:find("amber") or low:find("sun") then
+                    metaCfg.Theme = "Gold"
+                elseif low:find("mono") or low:find("white") or low:find("dark") then
+                    metaCfg.Theme = "Mono"
+                else
+                    metaCfg.Theme = "Purple"
+                end
+                if type(UI.applyTheme) == "function" then pcall(UI.applyTheme, metaCfg.Theme) end
                 matched = true
             elseif k == "relic_pick" then
                 extrasCfg.RelicsToCraft = resolveSet(v, exc and exc.Relics)
@@ -28529,8 +29176,23 @@ local function buildEventsTab()
     evToggle(stRunGrp, "Auto Enter Stadium Elevator", "วาร์ปลิฟต์จาก Lobby หลักเข้า Heaven's Stadium อัตโนมัติ", "AutoStadiumElevator", C.cyan)
     evToggle(stRunGrp, "Auto Next Floor / Replay", "จบด่านแล้วกดไปชั้นถัดไป (Climb) หรือเล่นซ้ำ (Fight/Training/Survival) ทันที", "AutoStadiumNextFloor", C.green)
     evToggle(stRunGrp, "Auto Retry Failed Floor", "แพ้แล้วกดลองใหม่ชั้นเดิมอัตโนมัติ", "AutoStadiumRetry", C.gold)
+    evToggle(stRunGrp, "Auto Craft Phantom Portal (12 Pages)", "คราฟต์ Phantom Thief's Portal อัตโนมัติเมื่อสะสมครบ 12 Phantom Pages", "AutoStadiumCraftPortal", C.pink)
+    evToggle(stRunGrp, "Auto Run Zombified Boss Portal", "เปิดและลง Zombified Boss Portal อัตโนมัติ (~22,500+ Candies/รอบ!)", "AutoStadiumBossPortal", C.gold)
+    evToggle(stRunGrp, "Auto Run Phantom Thief's Portal", "เปิดและลง Phantom Thief's Portal อัตโนมัติในล็อบบี้", "AutoStadiumSecretPortal", C.purple)
+    makeDropdownCard(stRunGrp, "Stadium Portal Order", nil, function()
+        return {
+            { value = "Phantom Thief's Portal", label = "Phantom Thief's Portal First" },
+            { value = "Zombified Boss Portal", label = "Zombified Boss Portal First" },
+        }
+    end, function() return tostring(eventsCfg.StadiumPortalOrder or "Phantom Thief's Portal") end, function(opt)
+        eventsCfg.StadiumPortalOrder = tostring(opt.value or "Phantom Thief's Portal")
+    end, { compact = true, searchable = false })
+    evToggle(stRunGrp, "Auto Stadium NPC Challenges", "ท้าสู้ Magician / Pink Gunner อัตโนมัติ (คูลดาวน์ลองใหม่ทุก 10 นาที)", "AutoStadiumChallenges", C.cyan)
 
     evToggle(stMatchGrp, "Auto Skip Horde", "กดข้าม Horde (Send Next Horde?) อัตโนมัติเพื่อเคลียร์ไวขึ้น", "AutoStadiumSkipHorde", C.gold)
+    evToggle(stMatchGrp, "Auto Move DPS Units (arena_move_unit)", "ย้ายตัว DPS ไปหากลุ่มซอมบี้อัตโนมัติเมื่อมอนย้ายฝั่ง", "AutoStadiumMoveUnits", C.cyan)
+    evNumInput(stMatchGrp, "Move Unit Min Enemies", "3", "StadiumMoveMinEnemies")
+    evToggle(stMatchGrp, "Auto Buy Phantom Star (Candies)", "ซื้อ Phantom Star จากร้าน Stadium อัตโนมัติ", "AutoStadiumBuyPhantomStar", C.pink)
     evToggle(stMatchGrp, "Auto Place & Repair Free Walls", "วางกำแพงฟรี 4-12 อันขวางดึงทางซอมบี้ตามเส้น _routes + ซ่อมกำแพงที่พัง", "AutoStadiumWalls", C.gold)
     evToggle(stMatchGrp, "Auto Place Stadium Defenses", "วาง Decoy / Pumpkin Mine / Air Cannon / Gummy / Sniper Tower ตามเส้นซอมบี้", "AutoStadiumDefenses", C.purple)
     evToggle(stMatchGrp, "Auto Use Active Charms", "กดใช้สกิล Charm (เช่น Clockwork Round แช่แข็งซอมบี้) อัตโนมัติเมื่อมอนถึงเกณฑ์", "AutoStadiumCharms", C.cyan)
@@ -28673,6 +29335,7 @@ local function buildEventsTab()
     evToggle(forgeGrp, "Auto Buy Defenses", "Buys village defenses in Swordsmith shop", "AutoBuyDefenses")
     evToggle(forgeGrp, "Auto Place Defenses", "Equips & places defenses automatically", "AutoPlaceDefenses")
     evToggle(forgeGrp, "Auto Repair Defenses", "Repairs damaged village defenses in match", "AutoRepairDefenses", C.green)
+    evToggle(forgeGrp, "Auto Buy Village Shop", "ซื้อของในร้าน Misty Village Shop อัตโนมัติ", "AutoBuyVillageShop", C.gold)
     evToggle(forgeGrp, "Auto Put Scarlet Ore", "Inserts Scarlet Ore into Blacksmith forge", "AutoPutScarletOre")
     evToggle(forgeGrp, "Auto Collect Swords", "Collects finished forged swords", "AutoCollectSwords")
     evToggle(forgeGrp, "Auto Upgrade Forge", "Upgrades Blacksmith forge when affordable", "AutoUpgradeForge")
@@ -28693,6 +29356,15 @@ local function buildEventsTab()
     evToggle(dCore, "Auto Dungeon", "Starts runs & picks highest-scoring rooms", "AutoDungeon", C.purple)
     evToggle(dCore, "Auto Leave Dungeon", "Exits after loss limit or completion", "AutoLeaveDungeon")
     evNumInput(dCore, "Stop After Losses", "0 = Unlimited", "StopAfterLosses")
+    makeDropdownCard(dCore, "When All 3 Doors Avoided", "เลือกวิธีรับมือเมื่อทั้ง 3 ประตูติด Curse/Map ที่เลี่ยงไว้", function()
+        return {
+            { value = "Pick Least Bad", label = "Pick Least Bad (คะแนนติดลบน้อยสุด)" },
+            { value = "Pause And Leave", label = "Pause And Leave (หยุดและออก)" },
+            { value = "Pause", label = "Pause (หยุดรอคนเลือก)" },
+        }
+    end, function() return tostring(eventsCfg.DungeonAllAvoided or "Pick Least Bad") end, function(opt)
+        eventsCfg.DungeonAllAvoided = tostring(opt.value or "Pick Least Bad")
+    end, { compact = true, searchable = false })
     evNumInput(dCore, "Score: Gold Chest Room", "64", "RoomScoreGold")
     evNumInput(dCore, "Score: Wood Chest Room", "4", "RoomScoreWood")
     evNumInput(dCore, "Score: Money Room", "2", "RoomScoreMoney")
@@ -29267,8 +29939,10 @@ local function buildMiscTab()
     miscNumInput(goldGrp, "Keep Gold Minimum", "0", "KeepGold")
     miscToggle(goldGrp, "Auto Buy Gambler's Shop", "ซื้อ Dungeon Key & Star Remnants จากร้าน Gambler อัตโนมัติด้วย Sacred Treasure", "AutoBuyGamblerShop", C.pink)
     miscNumInput(goldGrp, "Keep Sacred Treasures", "0", "KeepSacredTreasures")
+    miscToggle(goldGrp, "Auto Open Star Capsules", "เปิด Star Fruit / Event Capsules ในกระเป๋าอัตโนมัติ (use_item use_all)", "AutoOpenCapsules", C.cyan)
 
     miscToggle(sumGrp, "Auto Summon", "Pulls on selected banner automatically", "AutoSummon", C.purple)
+    miscToggle(sumGrp, "Leave Match When Wanted On Banner", "เด้งกลับล็อบบี้อัตโนมัติเมื่อตัวที่ต้องการโผล่หน้าตู้รายชั่วโมง", "SummonFrontMode", C.gold)
     makeDropdownCard(sumGrp, "Banner", nil, function()
         local list = (S.miscCatalog and S.miscCatalog.Banners) or { "Legacy", "MistyVillage", "Summer2026", "EventClover" }
         local out = {}

@@ -71,6 +71,8 @@ local DEFAULT_CONFIG = {
     -- Priority & Teams
     JoinPriority = DEFAULT_JOIN_PRIORITY,
     BackToLobbyOnDailyReset = false,
+    PrioFailLosses = 0, -- 0 = disabled; skip mode in priority after N consecutive losses
+    PrioFailModes = {}, -- set of mode names eligible for loss-skip
     AutoTeamSwap = false,
     TeamByMode = {}, -- [modeName] = "Keep" or slot "1".."6"
 
@@ -481,6 +483,36 @@ local function playMacroInMatch(cfg, remotes)
         task.wait(delaySec)
     end
     state.status = "Macro Finished (" .. state.stepTotal .. ")"
+end
+
+function AutoExtras.RecordMatchOutcome(modeName, won)
+    modeName = tostring(modeName or "")
+    if modeName == "" then return end
+    state.consecLosses = state.consecLosses or {}
+    if type(ENV) == "table" then
+        ENV._AA_PRIO_SKIP_MODES = type(ENV._AA_PRIO_SKIP_MODES) == "table" and ENV._AA_PRIO_SKIP_MODES or {}
+    end
+    if won then
+        state.consecLosses[modeName] = 0
+        if type(ENV) == "table" then ENV._AA_PRIO_SKIP_MODES[modeName] = nil end
+        return
+    end
+    local cfg = state.cfg or DEFAULT_CONFIG
+    local limit = math.max(0, math.floor(tonumber(cfg.PrioFailLosses) or 0))
+    if limit <= 0 then return end
+    local eligible = type(cfg.PrioFailModes) ~= "table" or next(cfg.PrioFailModes) == nil or cfg.PrioFailModes[modeName] == true
+    if not eligible then return end
+    local cnt = (state.consecLosses[modeName] or 0) + 1
+    state.consecLosses[modeName] = cnt
+    if cnt >= limit and type(ENV) == "table" then
+        ENV._AA_PRIO_SKIP_MODES[modeName] = true
+        state.status = string.format("Priority Skip: %s (%d losses)", modeName, cnt)
+    end
+end
+
+function AutoExtras.ResetFailSkips()
+    state.consecLosses = {}
+    if type(ENV) == "table" then ENV._AA_PRIO_SKIP_MODES = {} end
 end
 
 function AutoExtras.EnsureTeamForMode(modeName)

@@ -89,8 +89,18 @@ local DEFAULT_CONFIG = {
     AutoCommander = false, -- erwin / commander
     AutoWindsong = false,  -- wendy / wenda / windsong
     AutoElfy = false,      -- leafa_evolved / elfy / sylph
+    AutoBuffRebuff = false,
     BuffInterval = 0.8,
     BuffStaggerDelay = 15.0,
+    -- Special Unit AI (Griffith / Mahoraga / Adaptation)
+    AutoGriffith = false,
+    GriffithStart = "All Units Placed", -- All Units Placed | At Wave
+    GriffithWave = 10,
+    AutoMahoraga = false,
+    MahoragaMode = "Off", -- Off | BOSS | DEF | ATK
+    MahoragaBossMode = "BOSS", -- Off | BOSS | DEF | ATK
+    AutoAdapt = false,
+    AdaptOrder = {}, -- preferred adaptation names in order (empty = first available)
     -- Wave Sell Triggers
     AutoSellFarmsAtWave = false,
     SellFarmsWave = 15,
@@ -2629,7 +2639,128 @@ function AutoPlace.Step(cfg)
         return nil
     end
 
+local MAHO_MODE_MAP = { BOSS = 1, DEF = 2, ATK = 3 }
+
+local function hasAliveBossEnemy()
+    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+    local bh = pgui and pgui:FindFirstChild("BossHealth")
+    if bh and bh:IsA("ScreenGui") and bh.Enabled then return true end
+    local uf = workspace:FindFirstChild("_UNITS")
+    if uf then
+        for _, u in ipairs(uf:GetChildren()) do
+            local st = u:FindFirstChild("_stats")
+            local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
+            if not (plr and plr.Value) then
+                local isBoss = u:GetAttribute("is_boss") == true or u.Name:lower():find("boss", 1, true) ~= nil
+                if isBoss then return true end
+            end
+        end
+    end
+    return false
+end
+
+local function stepSpecialUnits(core, cfg, placed, equipped, countByUuid)
+    if not (cfg.AutoGriffith or cfg.AutoMahoraga or cfg.AutoAdapt) then return end
+    local now = os.clock()
+    if now < (state.nextSpecialUnitAt or 0) then return end
+    state.nextSpecialUnitAt = now + 1.25
+
+    local ep = ReplicatedStorage:FindFirstChild("endpoints")
+    ep = ep and ep:FindFirstChild("client_to_server")
+    local activeRF = core.AbilityRF or (ep and ep:FindFirstChild("use_active_attack"))
+    local customRF = ep and ep:FindFirstChild("use_custom_unit_control")
+    local curWave = AutoPlace.GetWave()
+    local bossAlive = cfg.AutoMahoraga and hasAliveBossEnemy() or false
+
+    -- Determine if all non-farm units are placed (for Griffith "All Units Placed")
+    local allUnitsPlaced = true
+    if cfg.AutoGriffith and tostring(cfg.GriffithStart or "All Units Placed") == "All Units Placed" then
+        for _, ue in ipairs(equipped or {}) do
+            if not ue.isFarm and not tostring(ue.id or ""):lower():find("griffith", 1, true) then
+                if (countByUuid[ue.uuid] or 0) < (tonumber(ue.cap) or 1) then
+                    allUnitsPlaced = false
+                    break
+                end
+            end
+        end
+    end
+
+    for _, u in ipairs(placed or {}) do
+        if u.isMine and u.model and u.model.Parent then
+            local idLow = tostring(u.id or u.model.Name or ""):lower()
+
+            -- 1. Auto Griffith Sacrifice / Eclipse
+            if cfg.AutoGriffith and idLow:find("griffith", 1, true) and activeRF then
+                local startMode = tostring(cfg.GriffithStart or "All Units Placed")
+                local waveReady = (startMode == "At Wave" and curWave >= (tonumber(cfg.GriffithWave) or 10))
+                    or (startMode == "All Units Placed" and allUnitsPlaced and curWave >= 2)
+                if waveReady and not state.griffithUsedModels then state.griffithUsedModels = setmetatable({}, { __mode = "k" }) end
+                if waveReady and not state.griffithUsedModels[u.model] then
+                    local okG = pcall(function() activeRF:InvokeServer(u.model) end)
+                    if okG then
+                        state.griffithUsedModels[u.model] = true
+                        flashAction("Griffith Sacrifice!", "buff", 2.0)
+                    end
+                end
+            end
+
+            -- 2. Auto Mahoraga Mode Switching (_mahoragamode: 1=BOSS, 2=DEF, 3=ATK)
+            if cfg.AutoMahoraga and idLow:find("mahoraga", 1, true) and activeRF then
+                local wantName = bossAlive and tostring(cfg.MahoragaBossMode or "BOSS") or tostring(cfg.MahoragaMode or "Off")
+                local wantNum = MAHO_MODE_MAP[wantName]
+                if wantNum then
+                    local curMode = tonumber(u.model:GetAttribute("_mahoragamode")) or 1
+                    if curMode ~= wantNum then
+                        pcall(function() activeRF:InvokeServer(u.model) end)
+                        flashAction("Mahoraga -> " .. wantName, "buff", 1.5)
+                        return
+                    end
+                end
+            end
+
+            -- 3. Auto Mahoraga Adaptation (use_custom_unit_control)
+            if cfg.AutoAdapt and idLow:find("mahoraga", 1, true) and customRF then
+                local completed = u.model:GetAttribute("_mahoraga_completed")
+                if not completed then
+                    local pgui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+                    local prompt = pgui and pgui:FindFirstChild("MahoragaAdaptationPrompt", true)
+                    local btns = prompt and prompt.Visible and prompt:FindFirstChild("Buttons", true)
+                    if btns then
+                        local avail = {}
+                        for _, child in ipairs(btns:GetChildren()) do
+                            if child:IsA("Frame") and not u.model:GetAttribute(child.Name) then
+                                table.insert(avail, child.Name)
+                            end
+                        end
+                        if #avail > 0 then
+                            local pick = avail[1]
+                            if type(cfg.AdaptOrder) == "table" and #cfg.AdaptOrder > 0 then
+                                local foundPref = false
+                                for _, pref in ipairs(cfg.AdaptOrder) do
+                                    local pLow = tostring(pref):lower()
+                                    for _, av in ipairs(avail) do
+                                        if av:lower():find(pLow, 1, true) then
+                                            pick = av
+                                            foundPref = true
+                                            break
+                                        end
+                                    end
+                                    if foundPref then break end
+                                end
+                            end
+                            pcall(function() customRF:InvokeServer(u.model, pick) end)
+                            flashAction("Adapted: " .. tostring(pick), "buff", 2.0)
+                            return
+                        end
+                    end
+                end
+            end
+        end
+    end
+end
+
     stepBuffs(core, cfg, placed)
+    stepSpecialUnits(core, cfg, placed, equipped, countByUuid)
     stepTargetPriority(core, cfg, equipped, placed)
 
     local leakAct = stepLeakDefense(core, cfg, equipped, placed, countByUuid, countById, globalCountById, yen)

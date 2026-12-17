@@ -47,6 +47,8 @@ local DEFAULT_CONFIG = {
     AutoBuyDefenses = false,
     AutoPlaceDefenses = false,
     AutoRepairDefenses = false,
+    AutoBuyVillageShop = false,
+    VillageShopItems = {},
     AutoPutScarletOre = false,
     AutoCollectSwords = false,
     AutoUpgradeForge = false,
@@ -67,6 +69,7 @@ local DEFAULT_CONFIG = {
     MapsToAvoid = {}, -- set of map display names -> true
     MapScores = {}, -- optional per-map penalty overrides
     StopAfterLosses = 0,
+    DungeonAllAvoided = "Pick Least Bad", -- Pick Least Bad | Pause And Leave | Pause
     AutoLeaveDungeon = false,
     AutoOpenChests = true,
     OpenChestsAt = {}, -- set of "Room 20" etc.
@@ -118,7 +121,16 @@ local DEFAULT_CONFIG = {
     StadiumKeepGums = 5,
     AutoStadiumBuyBuckets = false, -- Spend leftover Tickets on Candy Buckets
     AutoStadiumBuyTeacups = false, -- Spend leftover Tickets on Fortune Teacups
+    AutoStadiumBuyPhantomStar = false, -- Auto buy Phantom Star (capsule_halloween3) in Stadium Shop
     AutoStadiumSurvivalRewards = true, -- Auto claim weekly Survival leaderboard rewards
+    -- Advanced Stadium XT v0.9.7 Parity+
+    AutoStadiumMoveUnits = false, -- Auto reposition DPS units via arena_move_unit toward active zombie clusters
+    StadiumMoveMinEnemies = 3,
+    AutoStadiumCraftPortal = false, -- Auto craft Phantom Thief's Portal from 12 Phantom Pages (use_item arena_secret_shard)
+    AutoStadiumBossPortal = false, -- Auto open & start Zombified Boss Portal (portal_item__arena_challenge)
+    AutoStadiumSecretPortal = false, -- Auto open & start Phantom Thief's Portal (portal_item__arena_secret)
+    StadiumPortalOrder = "Phantom Thief's Portal", -- Phantom Thief's Portal | Zombified Boss Portal
+    AutoStadiumChallenges = false, -- Auto challenge Magician / Pink Gunner NPCs (open_magician_rematch)
 }
 
 local state = {
@@ -285,6 +297,11 @@ local function getRemotes()
         ArenaCharmEquip = r("arena_charm_equip"),
         ArenaCharmActive = r("use_arena_charm_active"),
         ArenaPlaceWall = r("request_place_arena_wall"),
+        ArenaMoveUnit = r("arena_move_unit"),
+        OpenMagicianRematch = r("open_magician_rematch"),
+        UseItem = r("use_item"),
+        UsePortal = r("use_portal"),
+        BuyGeneric = r("buy_item_generic"),
         VoteSkipHorde = r("vote_skip_horde"),
         SpawnUnit = r("spawn_unit"),
     }
@@ -682,6 +699,27 @@ local function stepMistyLobby(cfg, remotes)
                     end
                 end
                 return
+            end
+        end
+    end
+
+    -- Auto Buy Misty Village Shop items (request_buy_village_shop)
+    if cfg.AutoBuyVillageShop and not cfg.DryRun and remotes.VillageShop and os.clock() >= (state.nextVShopAt or 0) then
+        state.nextVShopAt = os.clock() + 10.0
+        local vsUI = data.GUIService and (data.GUIService.village_shop_ui or data.GUIService.VillageShopUI)
+        local offers = type(vsUI) == "table" and vsUI.offers or nil
+        if type(offers) == "table" then
+            local wanted = type(cfg.VillageShopItems) == "table" and cfg.VillageShopItems or {}
+            local anyWanted = next(wanted) ~= nil
+            for idx, offer in ipairs(offers) do
+                if type(offer) == "table" and offer.item_id and not offer.purchased and not offer.bought then
+                    local oid = tostring(offer.item_id)
+                    if (not anyWanted) or wanted[oid] == true then
+                        invokeRemote(remotes.VillageShop, idx, oid)
+                        state.status = "Village Shop: Bought " .. oid
+                        return
+                    end
+                end
             end
         end
     end
@@ -1144,6 +1182,19 @@ local function stepDungeon(cfg, remotes)
             end
         end
         if bestChoice then
+            local allAvoidedPolicy = tostring(cfg.DungeonAllAvoided or "Pick Least Bad")
+            if bestScore <= -4000 and allAvoidedPolicy ~= "Pick Least Bad" then
+                state.status = "Dungeon: All 3 doors avoided (" .. allAvoidedPolicy .. ")"
+                if allAvoidedPolicy == "Pause And Leave" and not cfg.DryRun then
+                    if inLobby then
+                        invokeRemote(remotes.DungeonQuit)
+                    else
+                        invokeRemote(remotes.BackToLobby)
+                        state.nextDungeonAt = os.clock() + 5.0
+                    end
+                end
+                return
+            end
             state.enterTries = (state.enterTries or 0) + 1
             if not inLobby and state.enterTries >= 4 then
                 state.status = "Dungeon Next -> Lobby"
@@ -1593,6 +1644,92 @@ local function stepStadiumLobby(cfg, remotes)
             state.status = "Stadium: " .. state.stadiumStatus
             return
         end
+    end
+
+    -- 2c. Auto Craft Phantom Thief's Portal (12 Phantom Pages -> portal_item__arena_secret)
+    if cfg.AutoStadiumCraftPortal and not cfg.DryRun and remotes.UseItem then
+        local shards = tonumber(norm.arena_secret_shard) or 0
+        if shards >= 12 and os.clock() >= (state.nextStadiumCraftAt or 0) then
+            state.nextStadiumCraftAt = os.clock() + 5.0
+            invokeRemote(remotes.UseItem, "arena_secret_shard")
+            state.stadiumStatus = "Crafted Phantom Thief's Portal!"
+            state.status = "Stadium: " .. state.stadiumStatus
+            return
+        end
+    end
+
+    -- 2d. Auto Buy Phantom Star (capsule_halloween3) with Candies
+    if cfg.AutoStadiumBuyPhantomStar and not cfg.DryRun and os.clock() >= (state.nextPhantomBuyAt or 0) then
+        state.nextPhantomBuyAt = os.clock() + 15.0
+        local arenaShop = data and data.ArenaShopServiceClient
+        local stock = type(arenaShop) == "table" and arenaShop.shop_items_for_sale or nil
+        if type(stock) == "table" and remotes.ArenaShopBuy then
+            for slotKey, entry in pairs(stock) do
+                local id = type(entry) == "table" and tostring(entry.id or slotKey) or tostring(slotKey)
+                if id == "capsule_halloween3" or id:lower():find("phantom", 1, true) then
+                    invokeRemote(remotes.ArenaShopBuy, slotKey)
+                    state.stadiumStatus = "Bought Phantom Star"
+                    state.status = "Stadium: " .. state.stadiumStatus
+                    return
+                end
+            end
+        end
+    end
+
+    -- 2e. Auto Open & Start Owned Stadium Boss / Secret Portals (Highest Candies/Hour!)
+    if (cfg.AutoStadiumBossPortal or cfg.AutoStadiumSecretPortal) and not cfg.DryRun and remotes.UsePortal and os.clock() >= (state.nextStadiumPortalAt or 0) then
+        local _, sessP = getStadiumContext()
+        local invP = sessP and sessP.inventory and sessP.inventory.inventory_profile_data
+        local bossUuid, secretUuid = nil, nil
+        if type(invP) == "table" and type(invP.unique_items) == "table" then
+            for _, it in ipairs(invP.unique_items) do
+                local iid = type(it) == "table" and tostring(it.item_id or "") or ""
+                local uid = type(it) == "table" and tostring(it.uuid or "") or ""
+                if uid ~= "" then
+                    if iid == "portal_item__arena_challenge" and not bossUuid then bossUuid = uid
+                    elseif iid == "portal_item__arena_secret" and not secretUuid then secretUuid = uid end
+                end
+            end
+        end
+        local wantSecretFirst = tostring(cfg.StadiumPortalOrder or "Phantom Thief's Portal"):lower():find("phantom", 1, true) ~= nil
+        local pickUuid, pickName = nil, nil
+        if wantSecretFirst then
+            if cfg.AutoStadiumSecretPortal and secretUuid then pickUuid, pickName = secretUuid, "Phantom Thief's Portal"
+            elseif cfg.AutoStadiumBossPortal and bossUuid then pickUuid, pickName = bossUuid, "Zombified Boss Portal" end
+        else
+            if cfg.AutoStadiumBossPortal and bossUuid then pickUuid, pickName = bossUuid, "Zombified Boss Portal"
+            elseif cfg.AutoStadiumSecretPortal and secretUuid then pickUuid, pickName = secretUuid, "Phantom Thief's Portal" end
+        end
+        if pickUuid then
+            state.nextStadiumPortalAt = os.clock() + 8.0
+            local ownedLob = findOwnedPortalLobbyName(data)
+            if ownedLob then
+                invokeRemote(remotes.StartGame, ownedLob)
+                return
+            end
+            invokeRemote(remotes.UsePortal, pickUuid, { friends_only = true })
+            state.stadiumStatus = "Opening " .. pickName
+            state.status = "Stadium: " .. state.stadiumStatus
+            for _ = 1, 10 do
+                task.wait(0.25)
+                ownedLob = findOwnedPortalLobbyName(data)
+                if ownedLob then break end
+            end
+            if ownedLob then invokeRemote(remotes.StartGame, ownedLob) end
+            return
+        end
+    end
+
+    -- 2f. Auto Stadium NPC Challenges (Magician / Pink Gunner rematch, 10-min retry cooldown)
+    if cfg.AutoStadiumChallenges and not cfg.DryRun and remotes.OpenMagicianRematch and os.clock() >= (state.nextStadiumChalAt or 0) then
+        state.nextStadiumChalAt = os.clock() + 600
+        local okM = invokeRemote(remotes.OpenMagicianRematch)
+        if not okM then
+            invokeRemote(remotes.OpenMagicianRematch, "heavens_arena_challenge_gunner")
+        end
+        state.stadiumStatus = "Started Stadium NPC Challenge"
+        state.status = "Stadium: " .. state.stadiumStatus
+        return
     end
 
     -- 2b. Auto Delete low-roll unequipped Stadium Charms
@@ -2075,6 +2212,64 @@ local function stepStadiumMatch(cfg, remotes)
                                     end
                                     if placed then break end
                                 end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+
+        -- B4. Auto Move Units (arena_move_unit) toward active zombie clusters when units are idle/out of range
+        if cfg.AutoStadiumMoveUnits and not cfg.DryRun and remotes.ArenaMoveUnit and curWave >= 1 and now >= (state.nextStadiumMoveAt or 0) then
+            state.nextStadiumMoveAt = now + 4.0
+            local unitsFolder = workspace:FindFirstChild("_UNITS")
+            local enemies, myDps = {}, {}
+            if unitsFolder then
+                for _, u in ipairs(unitsFolder:GetChildren()) do
+                    local st = u:FindFirstChild("_stats")
+                    local plr = st and (st:FindFirstChild("player") or st:FindFirstChild("owner"))
+                    local okP, piv = pcall(function() return u:GetPivot().Position end)
+                    if okP and typeof(piv) == "Vector3" then
+                        if not (plr and plr.Value) then
+                            table.insert(enemies, piv)
+                        elseif plr.Value == LocalPlayer or tostring(plr.Value) == LocalPlayer.Name then
+                            local idObj = st and st:FindFirstChild("id")
+                            local uid = idObj and tostring(idObj.Value or ""):lower() or ""
+                            local isFarm = uid:find("bulma", 1, true) or uid:find("speedwagon", 1, true) or uid:find("takoda", 1, true)
+                            local rngObj = st and st:FindFirstChild("range")
+                            local rng = (rngObj and rngObj:IsA("ValueBase") and tonumber(rngObj.Value)) or 22
+                            if not isFarm then
+                                table.insert(myDps, { model = u, pos = piv, range = rng })
+                            end
+                        end
+                    end
+                end
+            end
+            local minEn = math.max(1, math.floor(tonumber(cfg.StadiumMoveMinEnemies) or 3))
+            if #enemies >= minEn and #myDps > 0 then
+                local cx, cy, cz = 0, 0, 0
+                for _, ep in ipairs(enemies) do cx += ep.X; cy += ep.Y; cz += ep.Z end
+                local centroid = Vector3.new(cx / #enemies, cy / #enemies, cz / #enemies)
+                for _, d in ipairs(myDps) do
+                    local inRange = false
+                    for _, ep in ipairs(enemies) do
+                        if (Vector3.new(ep.X - d.pos.X, 0, ep.Z - d.pos.Z)).Magnitude <= (d.range + 2) then
+                            inRange = true
+                            break
+                        end
+                    end
+                    if not inRange then
+                        local dir = Vector3.new(centroid.X - d.pos.X, 0, centroid.Z - d.pos.Z)
+                        if dir.Magnitude > 8 then
+                            local targetPos = centroid - dir.Unit * math.min(10, d.range * 0.55)
+                            local pc = data and data.PlacementCore
+                            local hit = (pc and type(pc.raycast) == "function")
+                                and select(2, pcall(pc.raycast, Vector3.new(targetPos.X, d.pos.Y + 40, targetPos.Z), Vector3.new(0, -100, 0))) or nil
+                            local gp = hit and Vector3.new(targetPos.X, hit.Position.Y, targetPos.Z) or Vector3.new(targetPos.X, d.pos.Y, targetPos.Z)
+                            local okM = invokeRemote(remotes.ArenaMoveUnit, d.model, CFrame.new(gp))
+                            if okM then
+                                state.stadiumStatus = "Moved Unit -> Zombies (" .. tostring(#enemies) .. ")"
+                                break
                             end
                         end
                     end

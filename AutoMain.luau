@@ -46,6 +46,8 @@ local DEFAULT_CONFIG = {
     AutoChallenge = false,
     ChallengeJoinMode = "Global", -- Global | Own Pod (Friends) | Own Pod (Public) | Find Match
     ChallengeOncePerReset = true,
+    AutoDailyRaid = false,
+    DailyRaidWorlds = {}, -- set of raid world ids to rotate daily
     ModeAutoJoin = {}, -- [modeKey] = boolean
     ModeTargets = {},  -- [modeKey] = { WorldId, Act, LevelId, Difficulty, FriendsOnly, FindMatch, MansionRoom, MansionDifficulty, JoinLastAct, JoinLastRoom, WorldSkip }
 
